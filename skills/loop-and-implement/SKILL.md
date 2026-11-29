@@ -166,7 +166,7 @@ refused (`run_plan_fixed`); the same value is accepted.
   one attempt of each package. Once a screen run passed on the code as it is
   now, and that code never failed a gating check, the next full run of it is
   its final run (`final_run_due`): the plan's attempts, the packages that
-  failed before first, stopping at the first package that fails unless
+  failed before first, starting no further package once one has failed unless
   `--all-packages` is given. A final review is not waited for before it, only
   before acceptance. Only a passing final run can be accepted. One failed
   final run means that code can never be accepted; a second one stops the

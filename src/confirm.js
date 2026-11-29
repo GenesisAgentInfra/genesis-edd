@@ -418,7 +418,9 @@ function runPlan(repo, name, state) {
     // Fixtures make no model call, so the cost of one is left to the baseline.
     estimate: estimates.map((entry) => ({ attempts: entry.attempts, baseline_minutes: entry.full.minutes, screen_minutes: entry.screen.minutes,
       final_minutes: entry.final.minutes, cost_usd: null })),
-    basis: estimates[0].basis, ...(estimates[0].run_overhead ? { run_overhead: estimates[0].run_overhead } : {}), estimate_missing: missing, not_counted: NOT_COUNTED,
+    basis: estimates[0].basis, ...(estimates[0].run_overhead ? { run_overhead: estimates[0].run_overhead } : {}),
+    // How many packages the estimate takes to run at the same time, when more than one.
+    ...(estimates[0].jobs ? { jobs: estimates[0].jobs } : {}), estimate_missing: missing, not_counted: NOT_COUNTED,
     budget: budgetFor(confirmed, tier.proposed),
     confirmed,
   };
@@ -826,7 +828,8 @@ function mustShowOf(state, lines, mustDecide, plan) {
     run_plan: [{ tier: { proposed: plan.tier.proposed, eligible: plan.tier.eligible, reasons: plan.tier.reasons, ...(plan.tier.requested ? { requested: plan.tier.requested } : {}) },
       agent: plan.agent, model: plan.model,
       attempts: { needed: plan.attempts_needed, live: plan.live, undeclared: plan.undeclared, ...(plan.proposal ? { proposal: plan.proposal, strength: plan.strength } : {}) },
-      estimate: plan.estimate, basis: plan.basis, ...(plan.run_overhead ? { run_overhead: plan.run_overhead } : {}), estimate_missing: plan.estimate_missing, not_counted: plan.not_counted,
+      estimate: plan.estimate, basis: plan.basis, ...(plan.run_overhead ? { run_overhead: plan.run_overhead } : {}), ...(plan.jobs ? { jobs: plan.jobs } : {}),
+      estimate_missing: plan.estimate_missing, not_counted: plan.not_counted,
       budget: plan.budget, cost_cap: typeof plan.budget?.max_cost_usd === 'number' ? plan.budget.max_cost_usd : null }],
     adapters: ownAdapters(state),
     rebound: reboundPackages(state),

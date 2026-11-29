@@ -57,11 +57,34 @@ requirements:`)
 - **THEN** 本次提交发送的成功通知数量为一
 - **AND** 本次提交发送的失败通知数量为零
 `;
+// The two requirements plus a third, so the project has three packages and a
+// run of two at a time needs a second wave.
+const THREE = `${TWO
+  .replace('requirements:', `  retry:
+    kind: user
+    ref: "example:report-notifications/retry"
+    quote: "报告提交超时的时候，发一条重试通知。"
+requirements:`)
+  .replace('    state: explicit', `    state: explicit
+  REQ-submit-timeout:
+    source: retry
+    state: explicit`)}
+### Requirement: REQ-submit-timeout 提交超时时发送一条重试通知
+
+系统 MUST 在报告提交超时时发送一条重试通知。
+
+#### Scenario: 提交超时
+
+- **WHEN** 报告提交超时
+- **THEN** 本次提交发送的重试通知数量为一
+`;
 // spec option of readyProject -> Spec text. 'example' is the shipped example as is.
-export const SPECS = { example: EXAMPLE, two: TWO };
+export const SPECS = { example: EXAMPLE, two: TWO, three: THREE };
 
 // Packages and check ids of the default ('two') project. 'example' has only the first.
 export const PACKAGES = { 'submit-failure-s1': ['c1'], 'submit-success-s1': ['c1', 'c2'] };
+// Those of the 'three' project, in the order runs take them.
+export const THREE_PACKAGES = { 'submit-failure-s1': ['c1'], 'submit-success-s1': ['c1', 'c2'], 'submit-timeout-s1': ['c1'] };
 
 // Results with the same value for every check of every package.
 export function everyCheck(value, packages = PACKAGES) {
@@ -73,15 +96,17 @@ export const BEFORE = { 'submit-failure-s1': { c1: 'fail' }, 'submit-success-s1'
 export const AFTER = everyCheck('pass');
 
 // Fake Docker for tests. `docker info` reports a running daemon unless
-// FAKE_DOCKER_DOWN is set. Every other command goes to DOCKER_OBJECTS (below),
-// which lists and removes compose containers, networks and volumes.
+// FAKE_DOCKER_DOWN is set: its version, then its CPU count, which is
+// FAKE_DOCKER_NCPU, 1 when that is not set and missing when it is empty. Every
+// other command goes to DOCKER_OBJECTS (below), which lists and removes
+// compose containers, networks and volumes.
 const dockerScript = (objects) => `#!/bin/sh
 if [ -n "\${FAKE_DOCKER_DOWN:-}" ]; then
   echo "Cannot connect to the Docker daemon (fake)" >&2
   exit 1
 fi
 if [ "$1" = "info" ]; then
-  echo "27.0.0-fake"
+  echo "27.0.0-fake \${FAKE_DOCKER_NCPU-1}"
   exit 0
 fi
 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(objects)} "$@"
@@ -127,7 +152,7 @@ process.stdout.write(lines.join('\\n') + (lines.length ? '\\n' : ''));
 const GIT_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES',
   'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'];
 const GIT_SETTINGS = [['maintenance.auto', 'false'], ['gc.auto', '0']];
-const ENV_KEYS = ['GENESIS_EDD_HARBOR', 'GENESIS_EDD_PROGRESS', 'PATH', 'FAKE_HARBOR_LOG', 'FAKE_DOCKER_DOWN', 'FAKE_DOCKER_OBJECTS', 'FAKE_DOCKER_LOG', ...GIT_KEYS];
+const ENV_KEYS = ['GENESIS_EDD_HARBOR', 'GENESIS_EDD_PROGRESS', 'PATH', 'FAKE_HARBOR_LOG', 'FAKE_HARBOR_MEET', 'FAKE_DOCKER_DOWN', 'FAKE_DOCKER_NCPU', 'FAKE_DOCKER_OBJECTS', 'FAKE_DOCKER_LOG', ...GIT_KEYS];
 let active = null;
 
 const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
@@ -138,9 +163,21 @@ const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split
 // again in the same test returns the same handle. Run progress on stderr is
 // off (GENESIS_EDD_PROGRESS=0) unless the test turns it on.
 //   tools.directory        a folder of this test, removed when it ends
-//   tools.calls()          every Harbor call so far: [{ argv, env }]
+//   tools.calls()          every Harbor call that ended so far, in the order they
+//                          ended: [{ argv, env, started_ms, finished_ms, id,
+//                          beside }], beside being the ids of the calls that
+//                          ran at the same time
 //   tools.runs()           only the `run` calls
+//   tools.meet({ id: n })  every `run` call of package id ends only once n
+//                          calls, itself among them, were running at one time;
+//                          'id/<fixture>' and 'id/_probe' name one call of eval
+//                          check. Give every call of a wave the size of the
+//                          wave and they overlap, or fail after 30 seconds;
+//                          meet() asks nothing again
 //   tools.docker(false)    every Docker command exits 1 until docker(true)
+//   tools.dockerCpus(n)    the CPUs `docker info` reports (1 unless a test says
+//                          otherwise, so packages run one after another);
+//                          dockerCpus(null) makes it report none
 //   tools.dockerObjects(o) the compose objects Docker holds: { containers:
 //                          [{ id, project }], networks, volumes }; with no
 //                          argument, what it holds now
@@ -166,7 +203,9 @@ export function useFakeTools(t) {
   process.env.FAKE_HARBOR_LOG = log;
   process.env.FAKE_DOCKER_OBJECTS = objects;
   process.env.FAKE_DOCKER_LOG = dockerLog;
+  delete process.env.FAKE_HARBOR_MEET;
   delete process.env.FAKE_DOCKER_DOWN;
+  delete process.env.FAKE_DOCKER_NCPU;
   for (const key of GIT_KEYS) delete process.env[key];
   const gitConfig = path.join(directory, 'gitconfig');
   writeFileSync(gitConfig, '');
@@ -184,6 +223,13 @@ export function useFakeTools(t) {
     docker(running) {
       if (running) delete process.env.FAKE_DOCKER_DOWN;
       else process.env.FAKE_DOCKER_DOWN = '1';
+    },
+    dockerCpus(count) {
+      process.env.FAKE_DOCKER_NCPU = count === null ? '' : String(count);
+    },
+    meet(counts) {
+      if (counts) process.env.FAKE_HARBOR_MEET = JSON.stringify(counts);
+      else delete process.env.FAKE_HARBOR_MEET;
     },
     dockerObjects(given) {
       if (given === undefined) return existsSync(objects) ? readJSON(objects) : { containers: [], networks: [], volumes: [] };
@@ -404,7 +450,8 @@ finish
 // A project whose packages are proven by `eval check` and ready to run.
 // Options (defaults first):
 //   mode: 'existing' | 'new'        project mode for init and the Spec
-//   spec: 'two' | 'example'         two packages (PACKAGES), or the example's one
+//   spec: 'two' | 'example'         two packages (PACKAGES), the example's one, or
+//         | 'three'                 three (THREE_PACKAGES)
 //   results: BEFORE                 initial app/results.json
 //   unconnected: []                 package ids left with the template instruction.md
 //                                   (awaiting_integration, skipped by runs)
@@ -534,6 +581,8 @@ let templateFolder = null;
 const FAKE_HARBOR_COMMAND = JSON.stringify([process.execPath, FAKE_HARBOR]);
 // Variables useFakeTools sets for every test, or that hold a path of the test.
 const PER_TEST = new Set(['GENESIS_EDD_HARBOR', 'GENESIS_EDD_PROGRESS', 'FAKE_HARBOR_LOG', 'FAKE_DOCKER_DOWN', 'FAKE_DOCKER_OBJECTS', 'FAKE_DOCKER_LOG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'PATH']);
+// FAKE_DOCKER_NCPU is not among them: a project built with another CPU count
+// ran its checks with other jobs, so it is another template.
 
 // Numbers, strings, booleans, null, and arrays and plain objects of them.
 function plainData(value) {

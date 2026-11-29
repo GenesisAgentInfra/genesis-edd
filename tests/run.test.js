@@ -626,7 +626,7 @@ test('a run hands Harbor the package, agent, model and attempts, and the applica
   const calls = tools.runs().slice(-2).sort((a, b) => valueOf(a.argv, '-p').localeCompare(valueOf(b.argv, '-p')));
   assert.deepEqual(calls.map((call) => call.argv), [[FAILURE, '2'], [SUCCESS, '1']].map(([id, attempts]) => ['run', '-p', path.join(root, 'evals', id),
     '-a', 'other_agent:OtherAgent', '-k', attempts, '-n', '1', '-o', path.join(base.directory, id, 'logs'), '--job-name', 'harbor', '--quiet',
-    '-m', 'synthetic/model-1', '--yes']));
+    '-m', 'synthetic/model-1', '--yes', '--extra-docker-compose', path.join(base.directory, id, 'stop-grace.compose.yaml')]));
   for (const call of calls) {
     assert.equal(call.env.GENESIS_EDD_REPO, repo);
     assert.equal(call.env.GENESIS_EDD_HARNESS, kit);
@@ -636,7 +636,9 @@ test('a run hands Harbor the package, agent, model and attempts, and the applica
   assert.deepEqual(readRecord(base).run.environment_ref, { harbor: FAKE_HARBOR_VERSION, agent: 'other_agent:OtherAgent',
     model: 'synthetic/model-1', attempts: 2, attempts_by_case: { [FAILURE]: 2, [SUCCESS]: 1 },
     run_plan: { attempts: 2, pass_rule: 'all', agent: 'other_agent:OtherAgent', model: 'synthetic/model-1', source: 'confirmation', confirmation: confirmation.id, tier: 'full' },
-    dependencies: { [FAILURE]: [LIVE_DEPENDENCY], [SUCCESS]: [] } });
+    dependencies: { [FAILURE]: [LIVE_DEPENDENCY], [SUCCESS]: [] },
+    // The fake Docker reports one CPU, so the packages ran one after another.
+    jobs: 1, jobs_from: 'docker', ran_alone: [], stop_grace: { period: '0s', kept: {} } });
   // --yes passed every host variable the packages declare.
   assert.equal(readRecord(base).run.host_env.mode, 'all');
 

@@ -25,7 +25,9 @@ iterating, and run `npm test` before a commit.
   Helpers more than one of them use are in `helpers/loop.js`.
 - `run.test.js` covers runs and their comparison; `run-code.test.js` the base
   record and the code identity, `run-plan.test.js` the run plan,
-  `run-ledger.test.js` trials, the run index and runs a change lock refuses.
+  `run-ledger.test.js` trials, the run index and runs a change lock refuses,
+  `run-jobs.test.js` packages that run at the same time (`--jobs`), the ones
+  that run alone, and the overlay that stops a trial's containers.
   Shared helpers are in `helpers/run.js`.
 - `helpers/edd.js` holds the synthetic project, the fake Harbor and the fake
   Docker. `readyProject` builds each distinct set of options once per test
@@ -40,6 +42,23 @@ Nothing needs Docker, Harbor, a network or a model. The fake Harbor reads
 lists and removes the compose objects a test gives it with
 `tools.dockerObjects()`. Run progress on stderr is off unless a test calls
 `tools.progress(true)`.
+
+The fake Docker reports one CPU, so packages run one after another unless a
+test passes `jobs` or calls `tools.dockerCpus(n)`; `tools.dockerCpus(null)`
+makes it report none. Nothing in the fake Harbor takes time unless a test
+asks: `"$wait_ms": n` in a case's object of `app/results.json`, or on a
+fixture in `checks.json`, makes each attempt of that call wait n
+milliseconds, for a test of a call that hangs. Every call is logged when it
+ends, with its `id` and, under `beside`, the ids of the calls that ran at the
+same time; the fake reads that from the order in which calls started and
+ended, not from a clock. A test that expects calls to overlap makes them wait
+for each other with `tools.meet({ "<case>": n })`: each call of that package
+ends only once n calls were running at one time, and fails after 30 seconds
+if they never are. Give every call of a wave the size of the wave, so that
+none ends before all have started. Do not assert an overlap from `started_ms`
+and `finished_ms`, which depend on how fast the machine is.
+`spec: 'three'` gives a project with three packages (`THREE_PACKAGES`), enough
+for a second wave at two jobs.
 
 ## The user's decisions
 

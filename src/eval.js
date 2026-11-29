@@ -433,6 +433,72 @@ export function sealedOf(directory) {
   ...(stands.length ? { warning: `task.toml sets network_mode = "no-network", so Harbor puts ${stands.join(', ')}, which ${stands.length === 1 ? 'sets' : 'set'} no network of ${stands.length === 1 ? 'its' : 'their'} own, behind its egress sidecar, and main cannot reach ${stands.length === 1 ? 'it' : 'them'} by name: the run most likely errors. A package sealed in environment/docker-compose.yaml keeps network_mode = "public" in task.toml` } : {}) };
 }
 
+// What a package's own environment/docker-compose.yaml says of two things a
+// run needs to know: which services it may stop without a grace period, and
+// what in the file belongs to the host or carries a fixed name, so that two
+// packages running at the same time could not each have their own.
+// { services, graceful, shared }. services are main, which Harbor always
+// declares, and the services of the file. graceful are those that set a
+// stop_grace_period of their own or take one from a service they extend; one
+// that extends a service of another file may take one, so it counts too.
+// shared lists host_ports, container_name, image_name (a fixed image name on
+// a service the file builds, or on main, which Harbor builds from
+// environment/Dockerfile), host_network (the host's network, the network of
+// a container named outside the project, or a network_mode a variable
+// fills), host_mount (a host path mounted writable, as a mount or as the
+// device of a volume), volume_name and network_name (a fixed name, or an
+// external one), and compose_include, compose_extends (a service of another
+// file) or compose_unreadable where the settings cannot all be read. Read-only.
+export function composeFacts(directory) {
+  const file = path.join(directory, 'environment/docker-compose.yaml');
+  if (!existsSync(file)) return { services: ['main'], graceful: [], shared: [] };
+  const { compose, error } = readCompose(file);
+  if (error || !record(compose)) return { services: ['main'], graceful: [], shared: ['compose_unreadable'] };
+  const services = record(compose.services) ? compose.services : {};
+  const set = (value) => value !== undefined && value !== null;
+  const hostPath = (value) => typeof value === 'string' && /^[./~$]/.test(value);
+  // HOST:CONTAINER publishes a host port; CONTAINER alone takes a free one.
+  const publishes = (port) => (typeof port === 'string' ? /[:$]/.test(port) : record(port) && set(port.published));
+  const writable = (volume) => {
+    if (typeof volume === 'string') {
+      const parts = volume.split(':');
+      return parts.length > 1 && hostPath(parts[0]) && !(parts.length > 2 && parts.at(-1).split(',').includes('ro'));
+    }
+    return record(volume) && (volume.type === 'bind' || (volume.type === undefined && hostPath(volume.source))) && volume.read_only !== true;
+  };
+  const shared = new Set(compose.include !== undefined ? ['compose_include'] : []);
+  // The service of this file a service extends, by name; false when it
+  // extends a service of another file, null when it extends none.
+  const parentOf = (service) => (!set(service.extends) ? null : typeof service.extends === 'string' ? service.extends
+    : record(service.extends) && !set(service.extends.file) && typeof service.extends.service === 'string' ? service.extends.service : false);
+  // Whether a service has a stop_grace_period: its own, or one of a service
+  // it extends, as far as this file says. Unknown counts as yes.
+  const keepsGrace = (id, seen = new Set()) => {
+    const service = record(services[id]) ? services[id] : {};
+    if (set(service.stop_grace_period)) return true;
+    const parent = parentOf(service);
+    if (parent === null) return false;
+    return parent === false || seen.has(id) || keepsGrace(parent, new Set([...seen, id]));
+  };
+  const graceful = [];
+  for (const [id, given] of Object.entries(services)) {
+    const service = record(given) ? given : {};
+    if (parentOf(service) === false) shared.add('compose_extends');
+    if (keepsGrace(id)) graceful.push(id);
+    if (Array.isArray(service.ports) && service.ports.some(publishes)) shared.add('host_ports');
+    if (set(service.container_name)) shared.add('container_name');
+    // Harbor builds main from environment/Dockerfile whatever the file says.
+    if (set(service.image) && (set(service.build) || id === 'main')) shared.add('image_name');
+    if (typeof service.network_mode === 'string' && (service.network_mode === 'host' || service.network_mode.startsWith('container:') || service.network_mode.includes('$'))) shared.add('host_network');
+    if (Array.isArray(service.volumes) && service.volumes.some(writable)) shared.add('host_mount');
+  }
+  if (Object.values(record(compose.volumes) ? compose.volumes : {}).some((entry) => record(entry) && record(entry.driver_opts) && set(entry.driver_opts.device))) shared.add('host_mount');
+  for (const [key, reason] of [['volumes', 'volume_name'], ['networks', 'network_name']]) {
+    if (Object.values(record(compose[key]) ? compose[key] : {}).some((entry) => record(entry) && (set(entry.name) || Boolean(entry.external)))) shared.add(reason);
+  }
+  return { services: [...new Set(['main', ...Object.keys(services)])], graceful, shared: [...shared] };
+}
+
 // The packages that can reach outside networks but declare no live
 // dependency, of those whose environment is written: rule V, which every
 // checks confirmation holds them to. A package without a finished

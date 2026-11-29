@@ -285,8 +285,10 @@ traps you met.
 - `edd eval sync <change> [--case <id>]...` writes the shipped helper and the
   kit's `verifier/` into packages where they differ, and removes copies under
   a step's `tests/`. It changes those packages.
-- `edd eval check <change> [--case <id>]... [--timeout <minutes>]` proves
-  packages one at a time through Harbor in local Docker:
+- `edd eval check <change> [--case <id>]... [--timeout <minutes>] [--jobs <n>]`
+  proves each package through Harbor in local Docker, with up to `--jobs`
+  Harbor calls at the same time (by default the CPUs Docker reports, at most
+  4):
   - it runs each fixture in the agent's place, then the real verifier;
   - in the light tier, it also runs the probe with Harbor's nop agent;
   - a fixture `eval validate` lists in `code_patches` is applied to a copy

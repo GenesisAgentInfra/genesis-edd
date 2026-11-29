@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
-  PROBE_FOLDER, casesDigests, checksConfirmation, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
+  PROBE_FOLDER, casesDigests, checksConfirmation, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   validateEval,
 } from './eval.js';
@@ -36,7 +37,9 @@ function harborCommand() {
   return command;
 }
 
-// Docker and Harbor as they are on this machine. Read-only.
+// Docker and Harbor as they are on this machine: Harbor's version line, whether
+// Docker runs, and the CPUs Docker reports (cpus), null when it does not say.
+// Read-only.
 export function runTools() {
   const gaps = [];
   const [bin, ...rest] = harborCommand();
@@ -49,12 +52,15 @@ export function runTools() {
     gaps.push({ code: 'harbor_missing', kind: 'technical', owner: 'agent', layer: 'machine',
       message: `Harbor could not be run as \`${[bin, ...rest].join(' ')}\`${reason ? `: ${reason}.` : '.'} genesis-edd runs Harbor 0.27.0 (\`uv tool install harbor==0.27.0\`), or the command GENESIS_EDD_HARBOR names.` });
   }
-  const docker = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], { encoding: 'utf8', timeout: 30_000 }).status === 0;
+  const info = spawnSync('docker', ['info', '--format', '{{.ServerVersion}} {{.NCPU}}'], { encoding: 'utf8', timeout: 30_000 });
+  const docker = info.status === 0;
+  const counted = docker ? Number(String(info.stdout ?? '').trim().split(/\s+/)[1]) : NaN;
+  const cpus = Number.isInteger(counted) && counted >= 1 ? counted : null;
   if (!docker) {
     gaps.push({ code: 'docker_unavailable', kind: 'technical', owner: 'agent', layer: 'machine',
       message: 'Docker is not running on this machine. A run that cannot reach Docker is no result of the code and records nothing.' });
   }
-  return { harbor, docker, gaps };
+  return { harbor, docker, cpus, gaps };
 }
 
 // A gap as this module reports it: without the skill and workflow pointers
@@ -1133,7 +1139,15 @@ export const shownCost = (value) => `$${value >= 0.01 || value === 0 ? value.toF
 // than the time of its attempts, so with a baseline at hand an estimate from
 // attempts adds the baseline's per-run overhead, its wall time less the time
 // of its attempts, to each run, and says so in run_overhead ({ minutes,
-// baseline }). Read-only.
+// baseline }). Packages that run at the same time take less than the sum of
+// their attempts, so an estimate from attempts divides the time of the
+// packages that can overlap by how many of them run at once, and counts in
+// full the ones that run alone. It takes that number, and which packages ran
+// alone, from the records it rests on: the latest of the loop's runs given
+// that records them, else the baseline, else the last eval check of the
+// ready packages; a record that does not say ran one at a time. jobs
+// ({ value, from, alone }) says so whenever the number is above 1. This is
+// the least such a run takes, never more. Read-only.
 export function estimateRuns(repo, name, { base = null, plan = null, cases = [], runs = null } = {}) {
   const root = eddDirectory(repo, name);
   const ready = cases.filter((item) => item.integration?.state === 'ready');
@@ -1161,9 +1175,26 @@ export function estimateRuns(repo, name, { base = null, plan = null, cases = [],
     const atCheck = perAttempt(checked(item.id));
     return [item.id, atCheck ? { ...atCheck, basis: 'eval_check' } : null];
   }));
+  // How many packages ran at the same time, and which ran alone, as a run
+  // record or the last eval check of the ready packages says.
+  const overlapOf = (record) => (Number.isInteger(record?.environment_ref?.jobs)
+    ? { value: record.environment_ref.jobs, from: record.run_id, alone: (record.environment_ref.ran_alone ?? []).map((entry) => entry.case) } : null);
+  const checkedOverlap = () => {
+    const records = ready.map((item) => { try { return [item.id, readJSON(path.join(root, 'checks', item.id, 'check.json'))]; } catch { return [item.id, null]; } });
+    return { value: Math.max(1, ...records.map(([, last]) => (Number.isInteger(last?.jobs) ? last.jobs : 1))), from: 'eval_check',
+      alone: records.filter(([, last]) => Array.isArray(last?.ran_alone) && last.ran_alone.length).map(([id]) => id) };
+  };
+  const overlap = (runs ?? []).map(overlapOf).findLast(Boolean) ?? (base?.is_baseline ? overlapOf(base) : null) ?? checkedOverlap();
+  // The minutes of packages run that way: those that run alone in full, the
+  // others divided by how many of them run at once.
+  const folded = (entries) => {
+    const together = entries.filter((entry) => !overlap.alone.includes(entry.id));
+    const sum = (list) => list.reduce((total, entry) => total + entry.minutes, 0);
+    return sum(entries.filter((entry) => overlap.alone.includes(entry.id))) + sum(together) / Math.max(1, Math.min(overlap.value, together.length));
+  };
   // A run of count(item) attempts of each ready package. Its cost leaves out
   // the packages whose adapter reported none.
-  const run = (count) => ({ minutes: tenths(ready.reduce((total, item) => total + figures[item.id].minutes * count(item), 0)),
+  const run = (count) => ({ minutes: tenths(folded(ready.map((item) => ({ id: item.id, minutes: figures[item.id].minutes * count(item) })))),
     cost_usd: sumOf(ready.map((item) => (figures[item.id].cost_usd === null ? null : figures[item.id].cost_usd * count(item))), money) });
   const once = () => 1;
   const planned = (item) => attemptsFor(item, plan);
@@ -1176,13 +1207,21 @@ export function estimateRuns(repo, name, { base = null, plan = null, cases = [],
   if (ready.length && ready.every((item) => figures[item.id])) {
     const basis = ready.every((item) => figures[item.id].basis === 'loop_attempts') ? 'loop_attempts'
       : ready.every((item) => figures[item.id].basis === 'baseline_attempts') ? 'baseline_attempts' : 'eval_check';
-    // What the baseline's run took beyond its attempts, never below 0.
+    // What the baseline's run took beyond its attempts, never below 0. A
+    // baseline whose packages overlapped took, for them, its waves one after
+    // another, each as long as its longest package.
     const usage = base?.is_baseline ? runUsage(path.join(root, 'runs'), base) : null;
-    const overhead = isNumber(usage?.minutes) && isNumber(usage?.attempt_minutes) ? tenths(Math.max(0, usage.minutes - usage.attempt_minutes)) : 0;
+    const ranAs = base?.is_baseline ? overlapOf(base) : null;
+    const queue = [...(base?.cases ?? [])];
+    let waves = 0;
+    while (ranAs?.value > 1 && queue.length) waves += Math.max(...nextWave(queue, ranAs.value, (item) => ranAs.alone.includes(item.id)).map((item) => item.usage?.minutes ?? 0));
+    const attemptMinutes = ranAs?.value > 1 ? waves : usage?.attempt_minutes;
+    const overhead = isNumber(usage?.minutes) && isNumber(attemptMinutes) ? tenths(Math.max(0, usage.minutes - attemptMinutes)) : 0;
     const withOverhead = (entry) => (overhead ? { ...entry, minutes: tenths(entry.minutes + overhead) } : entry);
     const final = withOverhead(run(planned));
     return { basis,
       ...(overhead ? { run_overhead: { minutes: overhead, baseline: base.run_id } } : {}),
+      ...(overlap.value > 1 ? { jobs: { value: overlap.value, from: overlap.from, alone: overlap.alone.filter((id) => ready.some((item) => item.id === id)) } } : {}),
       per_attempt: Object.fromEntries(ready.map((item) => {
         const { minutes, cost_usd: cost, basis: from } = figures[item.id];
         return [item.id, { minutes: tenths(minutes), cost_usd: cost === null ? null : money(cost), basis: from }];
@@ -1212,23 +1251,107 @@ export const confirmedPlan = (plan) => `${plan.attempts === null || plan.attempt
 export const declare = (ids) => `${ids.join(', ')} ${ids.length === 1 ? 'declares' : 'declare'}`;
 const they = (ids) => (ids.length === 1 ? 'it' : 'they');
 
-function runCase(harbor, item, checks, target, options) {
+// How many packages run at the same time: --jobs, else the CPUs Docker
+// reports, at most 4, else 1 when Docker does not say. Never the host's own
+// cores, which Docker may not have. { value, from: flag, docker or fallback }.
+const DEFAULT_JOBS_LIMIT = 4;
+function checkJobs(options) {
+  if (options.jobs !== undefined && (!Number.isInteger(options.jobs) || options.jobs < 1)) throw new Error('--jobs is a whole number of 1 or more.');
+}
+const jobsOf = (options, tools) => (options.jobs !== undefined ? { value: options.jobs, from: 'flag' }
+  : tools?.cpus ? { value: Math.min(DEFAULT_JOBS_LIMIT, tools.cpus), from: 'docker' } : { value: 1, from: 'fallback' });
+
+// Why a package never runs beside another: a live dependency, whose service
+// may limit how fast it is called, unless --jobs was given; and what its
+// compose file takes from the host or names for good (composeFacts), which
+// two packages running at once could not each have. [] when it may overlap.
+const aloneReasons = (directory, dependencies, jobs) => [...(jobs.from !== 'flag' && isLive(dependencies) ? ['live_dependency'] : []),
+  ...composeFacts(directory).shared];
+
+// The next wave of a queue, taken off its front: up to jobs entries that may
+// overlap, or one entry that runs alone. The order of the queue is kept.
+function nextWave(queue, jobs, alone) {
+  if (queue.length && alone(queue[0])) return queue.splice(0, 1);
+  let count = 0;
+  while (count < queue.length && count < jobs && !alone(queue[count])) count += 1;
+  return queue.splice(0, count);
+}
+
+// The Compose file every Harbor call gets after the package's own
+// (--extra-docker-compose). It sets stop_grace_period to 0s on main and on
+// every other service the package's compose file declares, so the end of a
+// trial does not wait out a container whose main process ignores the stop
+// signal. A service that sets a stop_grace_period of its own is left out and
+// keeps it. The file is written in the folder of the call, never in a
+// package or the kit, so no digest covers it. { file (null when no service
+// is left), services, kept }.
+const STOP_GRACE = '0s';
+function stopOverlay(directory, target) {
+  const { services, graceful } = composeFacts(directory);
+  const stopped = services.filter((id) => !graceful.includes(id));
+  if (!stopped.length) return { file: null, services: [], kept: graceful };
+  const file = path.join(target, 'stop-grace.compose.yaml');
+  writeFileSync(file, stringify({ services: Object.fromEntries(stopped.map((id) => [id, { stop_grace_period: STOP_GRACE }])) }));
+  return { file, services: stopped, kept: graceful };
+}
+// What a record says of the overlays its Harbor calls got: the period, and
+// the services of each package that kept their own.
+const stopGraceOf = (calls) => ({ period: STOP_GRACE,
+  kept: Object.fromEntries(calls.filter((call) => call.overlay.kept.length).map((call) => [call.id, call.overlay.kept])) });
+
+// One Harbor call of a package, ready to start: the command, what its
+// environment adds to this process's and leaves out of it, its timeout and
+// the file its output goes to. Its folder gets the stop overlay.
+function harborCall(harbor, item, target, options) {
   const logs = path.join(target, 'logs');
   mkdirSync(logs, { recursive: true });
   const attempts = options.attempts ?? 1;
-  const [bin, ...rest] = harbor;
-  const result = spawnSync(bin, [...rest, 'run', '-p', item.directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
-    '-o', logs, '--job-name', 'harbor', '--quiet',
-    ...(options.model ? ['-m', options.model] : []), ...(options.yes ? ['--yes'] : [])], {
-    encoding: 'utf8', timeout: options.timeout * attempts * 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  const overlay = stopOverlay(item.directory, target);
+  return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay, log: path.join(logs, 'harbor.log'),
+    command: [...harbor, 'run', '-p', item.directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
+      '-o', logs, '--job-name', 'harbor', '--quiet',
+      ...(options.model ? ['-m', options.model] : []), ...(options.yes ? ['--yes'] : []),
+      ...(overlay.file ? ['--extra-docker-compose', overlay.file] : [])],
+    timeout_ms: options.timeout * attempts * 60_000,
+    // Host variables the user did not allow (--allow-env) are left out.
+    unset: options.withheld ?? [],
     // GENESIS_EDD_REPO lets a package build its image from the application as it
     // is now; GENESIS_EDD_HARNESS lets it use the kit's shared environment files.
-    // Host variables the user did not allow (--allow-env) are left out.
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !(options.withheld ?? []).includes(key))), ...options.env,
-      GENESIS_EDD_REPO: options.repo, GENESIS_EDD_HARNESS: options.harness,
-      PYTHONPATH: [options.harness, ...(options.modules ?? []), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
-  });
-  writeFileSync(path.join(logs, 'harbor.log'), `${result.stdout ?? ''}${result.stderr ?? ''}`);
+    env: { ...options.env, GENESIS_EDD_REPO: options.repo, GENESIS_EDD_HARNESS: options.harness,
+      PYTHONPATH: [options.harness, ...(options.modules ?? []), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) } };
+}
+
+// Runs Harbor calls, up to jobs of them at the same time, and waits for all
+// of them. The CLI itself does one thing at a time, so a helper process
+// (pool.mjs) starts the calls, stops one that passes its timeout without
+// touching the others, and writes each one's output to its logs/harbor.log.
+// [{ status, timed_out }] in the order given; status is null for a call that
+// could not be started. A helper that ends without saying how every call
+// ended leaves nothing to record: calls it started may still run and write
+// results later. Those are told to stop, and this throws, so the run or
+// check (what) stays unfinished.
+function runCalls(calls, jobs, what) {
+  const pool = spawnSync(process.execPath, [path.join(ROOT, 'src/pool.mjs')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    input: JSON.stringify({ jobs, children: calls.map(({ command, env, unset, timeout_ms: timeout, log }) => ({ command, env, unset, timeout_ms: timeout, log })) }) });
+  const said = String(pool.stdout ?? '').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+  const results = said.at(-1);
+  if (Array.isArray(results) && results.length === calls.length) return results;
+  const left = new Map(said.filter((entry) => Number.isInteger(entry?.started) && Number.isInteger(entry.pid) && entry.pid > 1).map((entry) => [entry.started, entry.pid]));
+  for (const entry of said) if (Number.isInteger(entry?.ended)) left.delete(entry.ended);
+  for (const pid of left.values()) {
+    // Each call runs in a process group of its own, named by its pid.
+    try { process.kill(-pid, 'SIGTERM'); } catch { /* it has ended */ }
+  }
+  const reason = `The helper that starts Harbor ended before it could say how its calls ended (${pool.signal ? `signal ${pool.signal}` : saidBy(pool)}).`;
+  for (const call of calls) { try { appendFileSync(call.log, `${reason}\n`); } catch { /* the error says it */ } }
+  const ids = (indexes) => [...new Set(indexes.map((index) => calls[index]?.id).filter(Boolean))].join(', ');
+  throw new Error(`${reason}${left.size ? ` Its calls that were still running (${ids([...left.keys()])}) were told to stop.` : ''} Nothing is recorded for ${ids(calls.map((call, index) => index))}, and this ${what} is left unfinished.`);
+}
+
+// What a Harbor call left: every attempt with its results, read from the
+// trial folders, and the package's combined results, written beside them.
+function readCase(call, item, checks, result) {
+  const { target, logs, attempts } = call;
   const job = path.join(logs, 'harbor');
   // Each trial's result.json is read once. Attempts follow the order the
   // trials started in, or their names when a trial does not say.
@@ -1246,8 +1369,8 @@ function runCase(harbor, item, checks, target, options) {
   let execution = { status: 'completed' };
   // Stopped at the timeout, Harbor may still write a result for the trial it
   // was in, recording only that it was cancelled. The timeout is the cause.
-  if (result.error?.code === 'ETIMEDOUT') {
-    execution = { status: 'error', reason: `Harbor did not finish within ${options.timeout * attempts} minutes and was stopped. Raise --timeout, or find what hangs in logs/.` };
+  if (result.timed_out) {
+    execution = { status: 'error', reason: `Harbor did not finish within ${call.timeout * attempts} minutes and was stopped. Raise --timeout, or find what hangs in logs/.` };
   } else if (trials.length < attempts) {
     execution = { status: 'error', reason: `Harbor produced ${trials.length} of ${attempts} trial results (exit ${result.status}). See logs/harbor.log.` };
   }
@@ -1809,9 +1932,9 @@ export function changeLock(repo, name, { spec } = {}) {
 // { run_digest, probe_digest, checked_at, agent, execution, results,
 // unexpected, ok, usage }. probe_digest is the run digest without harness.json
 // and the adapter modules, which the nop agent never runs.
-function probePackage(repo, item, directory, checks, target, options) {
-  const outcome = runCase(harborCommand(), { id: item.id, directory }, checks, target, {
-    agent: 'nop', yes: options.yes === true, withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo });
+const probeCall = (repo, item, directory, target, options) => harborCall(harborCommand(), { id: item.id, directory }, target, {
+  agent: 'nop', yes: options.yes === true, withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo });
+function probeRecord(item, checks, outcome) {
   const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
   const unexpected = checks.filter((check) => check.role === 'gating' && check.kind !== CODE_KIND && got[check.id] !== 'unknown').map((check) => ({ check: check.id, result: got[check.id] }));
   return { run_digest: item.run_digest, probe_digest: item.probe_digest ?? null, checked_at: new Date().toISOString(), agent: 'nop', execution: outcome.execution,
@@ -1830,30 +1953,28 @@ const patchFixture = (item, fixture) => Array.isArray(item?.code_patches) && ite
 // code as it is now, outside the project, with the current .genesis/edd/ and
 // openspec/ over it; Harbor's nop agent in the evaluated agent's place; and
 // the package's verifier run there, as it runs the project's own tests
-// against that code. The project and its .git are not written.
-function runPatchFixture(repo, item, directory, checks, target, fixture, options) {
+// against that code. The project and its .git are not written. { call } for
+// Harbor, or { outcome } when the code could not be patched; either way
+// { scratch }, the folder of the copy, to remove once the call has ended.
+function patchFixtureCall(repo, item, directory, checks, target, fixture, options) {
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-fixture-')));
-  try {
-    const file = fixturePatch(directory, fixture);
-    const copied = file ? copyCurrentCode(repo, scratch) : { error: `no patch of ${fixture.name} is under tests/fixtures/` };
-    const applied = copied.error ? null : spawnSync('git', [...PATCH_CONFIG, 'apply', '--whitespace=nowarn', file],
-      { cwd: copied.tree, encoding: 'utf8', env: { ...outsideGit(), GIT_CEILING_DIRECTORIES: scratch } });
-    const reason = copied.error ? `the application code could not be copied: ${copied.error}` : applied.status !== 0 ? `the patch does not apply to the code as it is: ${saidBy(applied)}` : null;
-    if (reason) {
-      mkdirSync(path.join(target, 'logs'), { recursive: true });
-      return { id: item.id, execution: { status: 'error', reason }, results: checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] };
-    }
-    overlayCurrent(repo, copied.tree);
-    return runCase(harborCommand(), { id: item.id, directory }, checks, target, {
-      agent: 'nop', yes: options.yes === true, withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo: copied.tree });
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+  const file = fixturePatch(directory, fixture);
+  const copied = file ? copyCurrentCode(repo, scratch) : { error: `no patch of ${fixture.name} is under tests/fixtures/` };
+  const applied = copied.error ? null : spawnSync('git', [...PATCH_CONFIG, 'apply', '--whitespace=nowarn', file],
+    { cwd: copied.tree, encoding: 'utf8', env: { ...outsideGit(), GIT_CEILING_DIRECTORIES: scratch } });
+  const reason = copied.error ? `the application code could not be copied: ${copied.error}` : applied.status !== 0 ? `the patch does not apply to the code as it is: ${saidBy(applied)}` : null;
+  if (reason) {
+    mkdirSync(path.join(target, 'logs'), { recursive: true });
+    return { scratch, outcome: { id: item.id, execution: { status: 'error', reason }, results: checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] } };
   }
+  overlayCurrent(repo, copied.tree);
+  return { scratch, call: harborCall(harborCommand(), { id: item.id, directory }, target, {
+    agent: 'nop', yes: options.yes === true, withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo: copied.tree }) };
 }
 
 // Proves each finished package's verifier before any real run: every fixture
 // script takes the agent's place, then the verifier runs through Harbor exactly
-// as it will in a run. In the light tier the probe runs too (probePackage). A
+// as it will in a run. In the light tier the probe runs too (probeRecord). A
 // package is ready only while this record matches it: its fixtures by the
 // proof digest, which covers every file but harness.json and the adapter
 // modules at the kit's root, and its probe by the run digest. Each fixture is
@@ -1861,15 +1982,18 @@ function runPatchFixture(repo, item, directory, checks, target, fixture, options
 // or changed since, such as a reviewer's counterexample, runs alone, and the
 // probe is not run again. Neither fixtures nor the probe run the adapter, so
 // an edit to it alone keeps both proofs and runs nothing.
-// Packages are checked one by one: a package that cannot be checked is
-// listed with why, and the others go on. Its digests and files are read
-// again after its trials: a package or kit changed meanwhile records no
-// proof (package_changed_during_check). A package whose shared verifier code
+// Each package is checked and recorded by itself: a package that cannot be
+// checked is listed with why, and the others go on. The Harbor calls of the
+// fixtures and probes run up to --jobs at the same time, as a run's packages
+// do. A package's digests and files are read again after its trials: a
+// package or kit changed meanwhile records no proof
+// (package_changed_during_check). A package whose shared verifier code
 // differs from the kit's is refused (shared_code_mismatch). A package written
 // against a Spec draft can be proved.
 const COVERAGE_GAPS = ['integration_pending', 'scenario_uncovered', 'requirement_uncovered', 'then_uncovered', 'case_draft', 'cases_missing'];
 
 export function checkEval(repo, name, options = {}) {
+  checkJobs(options);
   allowedNames(options);
   const evals = validateEval(repo, name);
   // --case names one package or several.
@@ -1912,13 +2036,16 @@ export function checkEval(repo, name, options = {}) {
     .map((item) => ({ case: item.id, ...(unfit.has(item.id) ? { reason: 'invalid', gaps: unfit.get(item.id) } : { reason: 'not_finished' }),
       missing: missingOf(item), detail: item.integration?.detail ?? [] }));
   const host = hostEnvironment(finished.map((item) => path.join(root, 'evals', item.id)), options);
-  // Docker and Harbor are needed once a fixture or a probe has to run.
+  // Docker and Harbor are needed once a fixture or a probe has to run. Docker
+  // then says how many Harbor calls run at the same time, unless --jobs does.
   let toolsReady = false;
+  let jobs = jobsOf(options, null);
   const needTools = () => {
     if (toolsReady) return;
     const tools = runTools();
     if (tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
     ignoreRecords(repo);
+    jobs = jobsOf(options, tools);
     toolsReady = true;
   };
   // A package in checks.json 1.1 is proved by its probe in either tier; its
@@ -1930,7 +2057,9 @@ export function checkEval(repo, name, options = {}) {
   // A judge check stays diagnostic in a proof unless a confirmation of this
   // export made it gating.
   const latest = evals.spec && finished.length ? checksConfirmation(repo, name, evals.spec).latest : null;
-  const cases = finished.map((item, position) => {
+  // What a package's check is made of: the fixtures and the probe it keeps
+  // from its last record, and a Harbor call for each one that has to run.
+  const prepare = (item, position) => {
     const directory = path.join(root, 'evals', item.id);
     const declared = readJSON(path.join(directory, 'tests/checks.json'));
     const checks = countedChecks(item.id, declared.checks, latest?.judge_gating);
@@ -1964,23 +2093,38 @@ export function checkEval(repo, name, options = {}) {
     }
     progress(`eval check ${item.id}: started (${position + 1}/${finished.length}, ${toRun.length} fixture${toRun.length === 1 ? '' : 's'} to run${probeNeeded && !keepProbe ? ' and the probe' : ''})`);
     const steps = Array.isArray(item.steps) ? item.steps : [];
-    const ran = new Map(toRun.map((fixture) => {
-      const outcome = patchFixture(item, fixture)
-        ? runPatchFixture(repo, item, directory, checks, path.join(target, fixture.name), fixture, run)
-        : runCase(harborCommand(), { id: item.id, directory }, checks, path.join(target, fixture.name), {
+    const entry = { item, directory, declared, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures,
+      // Why none of its Harbor calls runs beside another, if so.
+      alone: jobs.value > 1 ? aloneReasons(directory, declared.dependencies, jobs) : [], tasks: [] };
+    // Each task opens its Harbor call when its wave starts, or has its
+    // outcome at once when the call cannot be made.
+    for (const fixture of toRun) {
+      const folder = path.join(target, fixture.name);
+      entry.tasks.push({ entry, name: fixture.name, open: () => (patchFixture(item, fixture)
+        ? patchFixtureCall(repo, item, directory, checks, folder, fixture, run)
+        : { call: harborCall(harborCommand(), { id: item.id, directory }, folder, {
           agent: 'genesis_fixture:FixtureAgent', yes: host.yes, withheld: host.withheld, timeout: options.timeout ?? 30,
           harness: kit, repo, modules: [path.join(ROOT, 'src/harbor')],
           // A package with steps gives the fixture agent every step and the
           // folder of the fixtures, where each step has a script of its own.
           env: { GENESIS_EDD_FIXTURE: path.join(directory, 'tests/fixtures', `${fixture.name}.sh`), GENESIS_EDD_FIXTURE_NAME: fixture.name,
-            GENESIS_EDD_FIXTURE_DIR: path.join(directory, 'tests/fixtures'), ...(steps.length ? { GENESIS_EDD_STEPS: JSON.stringify(steps) } : {}) } });
+            GENESIS_EDD_FIXTURE_DIR: path.join(directory, 'tests/fixtures'), ...(steps.length ? { GENESIS_EDD_STEPS: JSON.stringify(steps) } : {}) } }) }) });
+    }
+    if (probeNeeded && !keepProbe) entry.tasks.push({ entry, name: PROBE_FOLDER, open: () => ({ call: probeCall(repo, item, directory, path.join(target, PROBE_FOLDER), run) }) });
+    return entry;
+  };
+  // The record of a package once its Harbor calls have ended.
+  const settle = ({ item, directory, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, alone, tasks }) => {
+    const outcomeOf = (taskName) => tasks.find((task) => task.name === taskName).outcome;
+    const ran = new Map(toRun.map((fixture) => {
+      const outcome = outcomeOf(fixture.name);
       const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
       return [fixture.name, { name: fixture.name, expect: fixture.expect, got, execution: outcome.execution,
         ok: outcome.execution.status === 'completed' && Object.entries(fixture.expect).every(([id, result]) => got[id] === result), attempts: outcome.attempts,
         fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}) }];
     }));
     const fixtures = declaredFixtures.map((fixture) => ran.get(fixture.name) ?? kept.get(fixture.name));
-    const probe = keepProbe ? last.probe : probeNeeded ? probePackage(repo, item, directory, checks, path.join(target, PROBE_FOLDER), run) : null;
+    const probe = keepProbe ? last.probe : probeNeeded ? probeRecord(item, checks, outcomeOf(PROBE_FOLDER)) : null;
     // What the fixtures took together, from their attempts; the probe keeps its own.
     const usage = toRun.length ? usageOf([...ran.values()].flatMap((fixture) => fixture.attempts ?? [])) : last?.usage ?? usageOf([]);
     // The package and the kit as they are after its trials, by content and by
@@ -1992,10 +2136,18 @@ export function checkEval(repo, name, options = {}) {
       return [...(typeof own === 'string' ? [`${item.id}/ (${own})`] : (own ?? []).map((file) => `${item.id}/${file}`)), ...changed.kit.map((file) => `kit/${file}`)];
     })(), ...restamped(stamps, directory).map((file) => `${item.id}/${file}`), ...restamped(kitStamps, kit).map((file) => `kit/${file}`)])].sort();
     const changedDuring = moved.length > 0 || after.task_digest[item.id] !== before.task_digest[item.id];
+    // How its Harbor calls ran: how many calls could run at the same time,
+    // why this package's ran alone if they did, and that Harbor stopped the
+    // containers without a grace period, except the services that set their
+    // own. A check that ran nothing keeps what its last record says.
+    const called = tasks.flatMap((task) => (task.call ? [task.call] : []));
+    const ranAs = tasks.length ? { jobs: jobs.value, ...(alone.length ? { ran_alone: alone } : {}),
+      ...(called.length ? { stop_grace: { period: STOP_GRACE, kept: called[0].overlay.kept } } : {}) }
+      : Object.fromEntries(['jobs', 'ran_alone', 'stop_grace'].filter((key) => last?.[key] !== undefined).map((key) => [key, last[key]]));
     const summary = { schema_version: '1.1', case: item.id, checked_at: new Date().toISOString(), task_digest: item.task_digest, run_digest: item.run_digest,
       proof_digest: item.proof_digest ?? null,
       passed: fixtures.every((fixture) => fixture.ok) && (!probeNeeded || probe?.ok === true), fixtures: fixtures.map(({ attempts, ...fixture }) => fixture), usage,
-      ...(probe ? { probe } : {}), host_env: { mode: host.mode, names: host.names } };
+      ...(probe ? { probe } : {}), host_env: { mode: host.mode, names: host.names }, ...ranAs };
     progress(`eval check ${item.id}: finished, ${changedDuring ? 'package changed during the check' : summary.passed ? 'proved' : 'not proved'}`);
     // The record is replaced; writeJSON never overwrites a file. A package
     // that changed during its trials keeps no record: what ran is no one
@@ -2004,7 +2156,41 @@ export function checkEval(repo, name, options = {}) {
     if (changedDuring) return { ...summary, passed: false, package_changed_during_check: true, changed_files: moved, probe_needed: probeNeeded, recorded: false };
     writeJSON(path.join(target, 'check.json'), summary);
     return { ...summary, probe_needed: probeNeeded, recorded: true, kept_fixtures: [...kept.keys()], ran_fixtures: toRun.map((fixture) => fixture.name) };
-  });
+  };
+  // The Harbor calls of the packages run in waves, in their order: up to
+  // --jobs of them at the same time, whichever package they belong to, and a
+  // call of a package that must run alone by itself; with one job, one after
+  // another. A package is recorded once all of its calls have ended, in the
+  // order of the packages.
+  const cases = [];
+  const open = [];
+  const queue = [];
+  const scratch = [];
+  const settleDone = () => { while (open.length && open[0].tasks.every((task) => task.outcome)) cases.push(settle(open.shift())); };
+  try {
+    for (let position = 0; position < finished.length || queue.length;) {
+      while (queue.length < jobs.value && position < finished.length) {
+        const entry = prepare(finished[position], position);
+        position += 1;
+        open.push(entry);
+        queue.push(...entry.tasks);
+        settleDone();
+      }
+      const wave = nextWave(queue, jobs.value, (task) => task.entry.alone.length > 0);
+      for (const task of wave) {
+        const opened = task.open();
+        if (opened.scratch) scratch.push(opened.scratch);
+        Object.assign(task, { call: opened.call ?? null, outcome: opened.outcome ?? null });
+      }
+      const begun = wave.filter((task) => task.call);
+      const ended = begun.length ? runCalls(begun.map((task) => task.call), jobs.value, 'check') : [];
+      for (const [index, task] of begun.entries()) task.outcome = readCase(task.call, { id: task.entry.item.id, directory: task.entry.directory }, task.entry.checks, ended[index]);
+      for (const folder of scratch.splice(0)) rmSync(folder, { recursive: true, force: true });
+      settleDone();
+    }
+  } finally {
+    for (const folder of scratch) rmSync(folder, { recursive: true, force: true });
+  }
   const passed = (cases.length > 0 || current.length > 0) && cases.every((item) => item.passed) && !refused.length;
   const probeErrored = cases.filter((item) => item.probe_needed && item.probe && item.probe.execution?.status !== 'completed').map((item) => item.case);
   const probeJudged = cases.filter((item) => item.probe_needed && item.probe?.unexpected?.length).map((item) => item.case);
@@ -2020,6 +2206,8 @@ export function checkEval(repo, name, options = {}) {
     // wrong; never its expectation); a package changed while it was checked.
     failed: { probe_judged: probeJudged, probe_errored: probeErrored, fixture_failed: fixtureFailed, package_changed_during_check: changedDuring },
     host_env: { mode: host.mode, names: host.names, withheld: host.withheld },
+    // How many Harbor calls could run at the same time, once any ran.
+    ...(toolsReady ? { jobs: jobs.value } : {}),
     suggestion: null,
   };
 }
@@ -2123,6 +2311,7 @@ function recordRun(repo, name, options, held) {
     throw new Error('--approved-by and --ref go together: who approved what this run costs, and where they said so.');
   }
   if (options.allPackages && side !== 'head') throw new Error('--all-packages belongs to a head run: a final run then runs every package after a failure.');
+  checkJobs(options);
   allowedNames(options);
   const evals = validateEval(repo, name);
   const root = eddDirectory(repo, name);
@@ -2506,6 +2695,10 @@ function recordRun(repo, name, options, held) {
     tools = runTools();
     if (tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
   }
+  // How many packages run at the same time, and the packages that run alone
+  // whatever that number is, each with why.
+  const jobs = executes ? jobsOf(options, tools) : null;
+  const alone = new Map(jobs?.value > 1 ? order.map((item) => [item.id, aloneReasons(item.directory, item.dependencies, jobs)]).filter(([, reasons]) => reasons.length) : []);
   // Which host variables Harbor may read for these packages.
   const host = hostEnvironment(order.map((item) => item.directory), options);
   // The start code rebuilt outside the project, before any run folder: a
@@ -2610,37 +2803,50 @@ function recordRun(repo, name, options, held) {
     appendDecision(root, { type: 'cost_approval', by: approval.by, ref: approval.ref, run_id: runId, side, spec: spec.sha256,
       cases: order.map((item) => item.id), model: model ?? null, attempts: perCase });
   }
-  // Packages run one at a time. A final run stops at the first package whose
-  // gating checks failed in an attempt that completed: that code can no
-  // longer be accepted, so the rest would only spend time, unless
-  // --all-packages asks for every package, which spends the loop's budget
-  // the same way. Every package builds from the application as it is when
-  // that package runs, so after each one the code, the packages and the kit
-  // are read again, by content and by when each file was last written: an
-  // edit put back before the run ends still shows.
+  // Packages run in waves, in their order: up to --jobs of them at the same
+  // time, each as a Harbor job of its own, and a package that must run alone
+  // by itself; with one job, one after another. A final run starts no
+  // further wave once a package's gating checks failed in an attempt that
+  // completed: that code can no longer be accepted, so the rest would only
+  // spend time, unless --all-packages asks for every package, which spends
+  // the loop's budget the same way. Every package builds from the
+  // application as it is when that package runs, so after each wave the
+  // code, the packages and the kit are read again, by content and by when
+  // each file was last written, for every package of the wave: an edit put
+  // back before the run ends still shows.
   const look = executes ? watchRun(repo, name, code.snapshot, evalStart, rebuilt) : null;
   const codeMoves = [];
   const packageMoves = {};
   const kitMoves = new Set();
   const outcomes = [];
   const projects = {};
+  const calls = [];
   const running = executes ? order : [];
-  for (const [position, item] of running.entries()) {
+  const queue = [...running];
+  while (queue.length) {
+    const wave = nextWave(queue, jobs.value, (item) => alone.has(item.id));
     const stopped = role === 'final' && !options.allPackages ? outcomes.find((outcome) => failedValidly(outcome, cases.find((entry) => entry.id === outcome.id).checks)) : null;
     if (stopped) {
-      skipped.push({ case: item.id, reason: 'final_stopped', after: stopped.id });
+      skipped.push(...wave.map((item) => ({ case: item.id, reason: 'final_stopped', after: stopped.id })));
       continue;
     }
-    progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${position + 1}/${running.length}, ${times(perCase[item.id])})`);
-    // A baseline on the rebuilt start code builds every image from that folder.
-    const outcome = runCase(harborCommand(), item, item.checks, path.join(directory, item.id),
-      { agent: agentOf(item), model, yes: host.yes, withheld: host.withheld, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
-    outcomes.push(outcome);
-    projects[item.id] = trialProjects(path.join(directory, item.id));
-    const gate = outcome.summary.gating;
-    progress(`run ${runId}: ${item.id} finished, ${outcome.execution.status}, gating ${gate.pass} pass, ${gate.fail} fail, ${gate.unknown} unknown`);
+    const begun = wave.map((item) => {
+      progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${running.indexOf(item) + 1}/${running.length}, ${times(perCase[item.id])})`);
+      // A baseline on the rebuilt start code builds every image from that folder.
+      return harborCall(harborCommand(), item, path.join(directory, item.id),
+        { agent: agentOf(item), model, yes: host.yes, withheld: host.withheld, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+    });
+    calls.push(...begun);
+    const ended = runCalls(begun, jobs.value, 'run');
+    for (const [index, item] of wave.entries()) {
+      const outcome = readCase(begun[index], item, item.checks, ended[index]);
+      outcomes.push(outcome);
+      projects[item.id] = trialProjects(path.join(directory, item.id));
+      const gate = outcome.summary.gating;
+      progress(`run ${runId}: ${item.id} finished, ${outcome.execution.status}, gating ${gate.pass} pass, ${gate.fail} fail, ${gate.unknown} unknown`);
+    }
     const seen = look();
-    if (seen.code) codeMoves.push(item.id);
+    if (seen.code) codeMoves.push(...wave.map((item) => item.id));
     for (const [id, files] of Object.entries(seen.packages)) packageMoves[id] = [...new Set([...(packageMoves[id] ?? []), ...files])].sort();
     for (const file of seen.kit) kitMoves.add(file);
   }
@@ -2746,7 +2952,14 @@ function recordRun(repo, name, options, held) {
     environment_ref: { harbor: tools.harbor, agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
       ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
       attempts_by_case: executes ? Object.fromEntries(ran.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
-      dependencies: Object.fromEntries(ready.map((item) => [item.id, item.dependencies])) },
+      dependencies: Object.fromEntries(ready.map((item) => [item.id, item.dependencies])),
+      // How many packages could run at the same time and where the number
+      // came from (flag, docker or fallback), the packages that ran alone
+      // whatever it was, each with why, and that Harbor stopped every
+      // container without a grace period, except the services that set
+      // their own.
+      ...(executes ? { jobs: jobs.value, jobs_from: jobs.from, ran_alone: ran.filter((item) => alone.has(item.id)).map((item) => ({ case: item.id, reasons: alone.get(item.id) })),
+        stop_grace: stopGraceOf(calls) } : {}) },
     map_ref: evals.map ?? null,
     // The compose projects Harbor ran each package's trials in, as
     // `run cleanup` removes them.
@@ -2890,6 +3103,7 @@ function recordRun(repo, name, options, held) {
     run_id: runId, directory, side, scope: record.scope, role, execution_status: status, verdict: record.verdict,
     is_baseline: record.is_baseline, baseline: record.baseline, base_run: record.base_run ?? null, baseline_unavailable_reason: record.baseline_unavailable_reason,
     cases: record.cases, skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
+    ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
     host_env: record.host_env, ...(approval ? { cost_approval: approval } : {}),
     ...(side !== 'base' ? { tier } : {}), ...(tripped.length ? { tier_changed: record.tier_changed } : {}), ...(report ? { report } : {}),
     ...(trial && record.trial_gating_passed ? { trial_gating_passed: true } : {}),

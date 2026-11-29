@@ -109,6 +109,35 @@ test('the fake tools can report Docker down, Harbor missing and Harbor errors, a
   assert.throws(() => cleanupRun(repo, CHANGE, { run: retry.run_id }), (error) => error.gaps.some((gap) => gap.code === 'docker_unavailable'));
 });
 
+test('the fake Docker reports the CPUs a test gives it, and the fake Harbor waits when asked and says which calls ran at the same time', (t) => {
+  const { repo, tools } = readyProject(t, { spec: 'example' });
+  assert.equal(runTools().cpus, 1);
+  tools.dockerCpus(6);
+  assert.equal(runTools().cpus, 6);
+  tools.dockerCpus(null);
+  assert.deepEqual([runTools().cpus, runTools().docker], [null, true]);
+  setResults(repo, { [FAILURE]: { c1: 'pass', $wait_ms: 120 } });
+  const trial = startRun(repo, CHANGE, { trial: true });
+  const call = tools.runs().at(-1);
+  assert.ok(call.finished_ms - call.started_ms >= 120, JSON.stringify([call.started_ms, call.finished_ms]));
+  // Harbor is handed a Compose file of its own beside the package's.
+  assert.equal(call.argv[call.argv.indexOf('--extra-docker-compose') + 1], path.join(trial.directory, FAILURE, 'stop-grace.compose.yaml'));
+  // Calls made one after another ran beside none.
+  assert.deepEqual(call.beside, []);
+});
+
+test('two calls of the fake Harbor that are asked to meet end only once both run, and each names the other', (t) => {
+  const { repo, tools } = readyProject(t);
+  tools.meet({ [FAILURE]: 2, [SUCCESS]: 2 });
+  assert.equal(startRun(repo, CHANGE, { trial: true, jobs: 2 }).execution_status, 'completed');
+  const [first, second] = tools.runs().slice(-2);
+  assert.deepEqual([first.beside, second.beside], [[second.id], [first.id]]);
+  // One after another they meet nobody.
+  tools.meet();
+  startRun(repo, CHANGE, { trial: true, jobs: 1 });
+  assert.deepEqual(tools.runs().slice(-2).map((call) => call.beside), [[], []]);
+});
+
 test('the fake Harbor writes increasing trial times and an adapter\'s reported usage', (t) => {
   const { repo, runs } = readyProject(t, { spec: 'example', live: ['submit-failure-s1'],
     results: { 'submit-failure-s1': { c1: 'fail', $usage: { n_input_tokens: 10, n_output_tokens: 4, cost_usd: 0.002 } } } });
