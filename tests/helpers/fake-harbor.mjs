@@ -3,6 +3,7 @@
 //
 //   --version                     prints a fixed version line
 //   run -p PACKAGE -a AGENT -k N -n 1 -o LOGS --job-name JOB --quiet [-m MODEL] [--yes]
+//       [--extra-docker-compose FILE]
 //
 // A run writes LOGS/JOB/trial-<i>/result.json and, when the verifier "ran",
 // trial-<i>/verifier/check-results.json and reward.json, for i = 1..N. Nothing
@@ -42,8 +43,25 @@
 // check, with "$seconds": n on the fixture in checks.json (beside its name and
 // expect, which names check ids only). Nothing waits: only the times say so.
 //
-// When FAKE_HARBOR_LOG names a file, every call appends one JSON line with its
-// arguments and the environment Genesis EDD passes, so tests can assert on it.
+// "$wait_ms": n, in the same places, makes the call really take n more
+// milliseconds for each attempt, for a test of a call that hangs.
+//
+// When FAKE_HARBOR_LOG names a file, every call appends one JSON line when it
+// ends, with its arguments, the environment Genesis EDD passes, and when it
+// started and ended (started_ms, finished_ms), so tests can assert on it. The
+// line also has the call's id and, under beside, the ids of the calls that
+// ran at the same time as it. That is read from FAKE_HARBOR_LOG.order, where
+// every call appends a line when it starts and another when it ends, so it
+// rests on the order of those lines and on no clock. A call that is killed
+// logs nothing, and later calls count it as still running.
+//
+// FAKE_HARBOR_MEET, a JSON object { "<case>": n }, makes every `run` call of
+// that package end only once n calls, itself among them, were running at one
+// time since it started. Under eval check, "<case>/<fixture>" and
+// "<case>/_probe" name one call and come before "<case>". When every call of
+// a group is given the size of the group, none ends before all have started,
+// so they have overlapped whatever the machine's speed. A call that waits 30
+// seconds for the others exits 4 and writes no trial.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -51,7 +69,7 @@ import path from 'node:path';
 const VERSION = 'harbor 0.0.0 (fake)';
 const FIXTURE_AGENT = 'genesis_fixture:FixtureAgent';
 const LOGGED_ENV = ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS', 'GENESIS_EDD_FIXTURE', 'PYTHONPATH'];
-const VALUED = new Set(['-p', '-a', '-k', '-n', '-o', '--job-name', '-m']);
+const VALUED = new Set(['-p', '-a', '-k', '-n', '-o', '--job-name', '-m', '--extra-docker-compose']);
 const FLAGS = new Set(['--quiet', '--yes']);
 
 const argv = process.argv.slice(2);
@@ -61,9 +79,37 @@ function stop(message, status = 2) {
   process.exit(status);
 }
 
-if (process.env.FAKE_HARBOR_LOG) {
+const ORDER = process.env.FAKE_HARBOR_LOG ? `${process.env.FAKE_HARBOR_LOG}.order` : null;
+const ID = `${process.pid}.${Date.now()}`;
+// The calls that ran at the same time as this one so far, and the most that
+// ran at one time since it started, itself among them.
+function company() {
+  const lines = readFileSync(ORDER, 'utf8').split('\n').filter(Boolean);
+  const running = new Set();
+  const beside = new Set();
+  let most = 0;
+  let here = false;
+  for (const line of lines) {
+    const id = line.slice(1);
+    if (line[0] === '-') running.delete(id);
+    else running.add(id);
+    if (id === ID) here = true;
+    if (!here) continue;
+    for (const other of running) if (other !== ID) beside.add(other);
+    most = Math.max(most, running.size);
+  }
+  return { beside: [...beside], most };
+}
+
+if (ORDER) {
   const env = Object.fromEntries(LOGGED_ENV.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
-  appendFileSync(process.env.FAKE_HARBOR_LOG, `${JSON.stringify({ argv, env })}\n`);
+  const started = Date.now();
+  appendFileSync(ORDER, `+${ID}\n`);
+  process.on('exit', () => {
+    const { beside } = company();
+    appendFileSync(ORDER, `-${ID}\n`);
+    appendFileSync(process.env.FAKE_HARBOR_LOG, `${JSON.stringify({ argv, env, started_ms: started, finished_ms: Date.now(), id: ID, beside })}\n`);
+  });
 }
 
 if (argv.length === 1 && argv[0] === '--version') {
@@ -101,11 +147,13 @@ function fixturePlan() {
   const name = path.basename(script).replace(/\.sh$/, '');
   const fixture = (declared.fixtures ?? []).find((entry) => entry?.name === name);
   const expect = fixture?.expect ?? {};
-  return { kind: 'results', values: Object.fromEntries(checks.map((check) => [check.id, expect[check.id] ?? 'unknown'])), ...seconds(fixture) };
+  return { kind: 'results', values: Object.fromEntries(checks.map((check) => [check.id, expect[check.id] ?? 'unknown'])), ...seconds(fixture), ...wait(fixture) };
 }
 
 // The seconds a trial takes, when the object gives them.
 const seconds = (given) => (typeof given?.$seconds === 'number' && given.$seconds >= 0 ? { seconds: given.$seconds } : {});
+// The milliseconds a trial really waits, when the object gives them.
+const wait = (given) => (typeof given?.$wait_ms === 'number' && given.$wait_ms > 0 ? { wait: given.$wait_ms } : {});
 
 function applicationResults(name = 'results.json') {
   const repo = process.env.GENESIS_EDD_REPO;
@@ -124,7 +172,20 @@ function applicationPlan(entry, attempt) {
     return [check.id, (Array.isArray(value) ? value[attempt - 1] : value) ?? 'unknown'];
   }));
   return { kind: 'results', values, ...(typeof given.$reward === 'number' ? { reward: given.$reward } : {}),
-    ...(given.$usage !== null && typeof given.$usage === 'object' ? { usage: given.$usage } : {}), ...seconds(given) };
+    ...(given.$usage !== null && typeof given.$usage === 'object' ? { usage: given.$usage } : {}), ...seconds(given), ...wait(given) };
+}
+
+// Waits until as many calls as FAKE_HARBOR_MEET asks of this package were
+// running at one time.
+const meets = ORDER && process.env.FAKE_HARBOR_MEET ? JSON.parse(process.env.FAKE_HARBOR_MEET) : {};
+const called = options['-a'] === FIXTURE_AGENT ? path.basename(process.env.GENESIS_EDD_FIXTURE ?? '').replace(/\.sh$/, '') : options['-a'] === 'nop' ? '_probe' : null;
+const meet = (called ? meets[`${caseId}/${called}`] : undefined) ?? meets[caseId];
+if (meet > 1) {
+  const deadline = Date.now() + 30_000;
+  while (company().most < meet) {
+    if (Date.now() > deadline) stop(`${caseId} waited 30 seconds to run beside ${meet - 1} other call${meet === 2 ? '' : 's'}`, 4);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
 }
 
 const fixture = options['-a'] === FIXTURE_AGENT;
@@ -149,6 +210,7 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
     process.stderr.write(`fake harbor: ${caseId} attempt ${attempt} could not start\n`);
     continue;
   }
+  if (plan.wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, plan.wait);
   const trial = path.join(job, `trial-${attempt}`);
   mkdirSync(trial, { recursive: true });
   const took = plan.seconds ?? 1;

@@ -164,7 +164,12 @@ export GENESIS_EDD_HARBOR='["uvx","--from","harbor==0.27.0","harbor"]'
 Harbor needs the Docker Compose plugin (`docker compose`). Genesis EDD is
 checked with Harbor 0.27.0. Proving a package and running it each take a minute
 or more per package, so a small change spends some minutes in Docker for each
-run. Each run records its time, and the cost and tokens your agent adapter
+run. Packages run at the same time, up to the number of CPUs Docker reports
+and at most 4; `--jobs N` on `run start` and `eval check` sets the number, and
+`--jobs 1` runs them one after another. A failing check counts whatever else
+was running, so use `--jobs 1` when a result could depend on how busy the
+machine is. A package with a live dependency runs alone unless you pass
+`--jobs`. Each run records its time, and the cost and tokens your agent adapter
 reports, so the loop can tell whether the agreed budget fits. A budget counts
 full runs and the minutes runs spend in Docker, plus an optional cost cap when
 a package calls a model; time spent waiting for you does not count.
@@ -334,6 +339,15 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   acceptance locks the change until you agree to a new loop or abandon the
   change, and a stuck loop only warns unless your confirmation asked it to
   stop.
+- **Faster runs:** version 0.4.0 runs several packages at the same time by
+  default: as many as Docker has CPUs, at most 4. `--jobs 1` on `run start`
+  and `eval check` gives the earlier one-at-a-time behavior; use it when a
+  result could depend on how busy the machine is, because a check that fails
+  counts whatever else was running. Containers are now stopped without a
+  wait when a trial ends, which saves about 10 seconds per package. A service
+  that has to shut down cleanly sets its own `stop_grace_period`, and Genesis
+  EDD leaves it alone. No package file changes, and earlier records stay
+  valid.
 
 ## License
 

@@ -31,7 +31,11 @@ writes `attempts.json` beside each fixture too, under
 `checks/<case>/check.json` keeps `usage`, the sums over its fixtures'
 attempts, and `probe`, the run of the package with Harbor's nop agent, with
 the `run_digest` it ran and each check's `results`: every gating check must
-be `unknown` there.
+be `unknown` there. It also keeps `jobs`, `ran_alone` (the reasons, when the
+package's calls ran alone) and `stop_grace`, as a run's `environment_ref`
+does. Each Harbor call's folder, `<case>/` of a run or `<fixture>/` of a
+check, holds the `stop-grace.compose.yaml` the CLI handed Harbor after the
+package's own compose file; no package or kit digest covers it.
 
 `.genesis/edd/.gitignore` keeps `runs/`, `checks/`, `loop.json`,
 `loop-start.patch` and `decisions.jsonl` out of Git: they are the evidence and
@@ -105,7 +109,7 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Snapshot | `task_digest` | Digest of each package together with the project kit, fixtures included. |
 | Snapshot | `run_digest` | The same without `tests/fixtures/**` and the `fixtures` array of `checks.json`: what a run executes. Runs compare packages by it when both records have one, otherwise by `task_digest`; a new fixture changes no package a run executes. |
 | Snapshot | `eval_snapshot` | As the run started: the digest of each file of every package and of the project kit. A report's Changes lists the files that differ from the run before. |
-| Snapshot | `environment_ref` | Harbor version, `agent`, `model`, `attempts`, `attempts_by_case` (what each package that ran made), `agents_by_case` (packages that ran with their own adapter), `run_plan` and each case's dependencies with their mode. `run_plan` has `attempts` (the user's number, or `null`), `pass_rule` (`all`), `agent`, `model` and `source`: `confirmation` with its id, `baseline` for a base record made while no confirmation covered the packages, or `trial`. Head runs copy their base record's. |
+| Snapshot | `environment_ref` | Harbor version, `agent`, `model`, `attempts`, `attempts_by_case` (what each package that ran made), `agents_by_case` (packages that ran with their own adapter), `run_plan` and each case's dependencies with their mode. `run_plan` has `attempts` (the user's number, or `null`), `pass_rule` (`all`), `agent`, `model` and `source`: `confirmation` with its id, `baseline` for a base record made while no confirmation covered the packages, or `trial`. Head runs copy their base record's. A run that executed also has `jobs`, how many packages could run at the same time, with `jobs_from` (`flag` for `--jobs`, `docker` for the CPUs Docker reported, at most 4, `fallback` for 1 when Docker did not say); `ran_alone`, the packages that ran alone whatever that number was, each with its `reasons` (`live_dependency`, `host_ports`, `container_name`, `image_name`, `host_network`, `host_mount`, `volume_name`, `network_name`), empty when `jobs` is 1; and `stop_grace`, the `period` (`0s`) Harbor was told to stop every container with, and under `kept` the services of each package that set a `stop_grace_period` of their own, or take one from a service they extend, and kept it. |
 | Snapshot | `checks_confirmation` | `{ id, at }` of the newest confirmation of this export whose packages are the ones this run ran, or `null`. |
 | Snapshot | `judge_gating` | The judge checks the run counted as gating, as `case:then`, from the confirmation it followed. |
 | Snapshot | `cost_approval` | `{ by, ref, at }` when the user approved a model-calling run before any confirmation. |
@@ -214,6 +218,15 @@ So an estimate from attempts adds to each run the baseline's per-run
 overhead: its `usage.minutes` less its `attempt_minutes`, never below 0.
 `run_overhead` gives it, with the baseline it came from.
 
+Packages that run at the same time take less than the sum of their attempts.
+An estimate from attempts therefore divides the time of the packages that can
+overlap by how many of them run at once, and counts in full the ones that run
+alone. It takes that number and those packages from the records it rests on:
+the loop's latest run, else the baseline, else the last `eval check`. `jobs`
+(`value`, `from`, `alone`) says so whenever the number is above 1. This is the
+least such a run takes: a later run with fewer jobs takes longer, and the
+budget counts each run's wall minutes whatever the estimate said.
+
 ## Same code
 
 Results add up across runs. Every result of one Spec export counts with the
@@ -241,8 +254,9 @@ machine's runs.
 
 - `fail`: a gating check has failing evidence from an attempt that completed,
   and neither the code nor a package changed during the run. A final run
-  stops at the first package whose gating checks failed, unless
-  `--all-packages` was given, and skips the rest.
+  starts no further package once a package's gating checks failed, unless
+  `--all-packages` was given, and skips the rest; a package that ran beside
+  the one that failed finishes and is recorded.
 - `pass`: a full head run that completed on code and packages that did not
   change during it, ran every package, and every gating check passed. A
   light-tier run in which an attempt reported tokens or cost cannot pass, and

@@ -72,6 +72,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:bec188e1bf562a8129071249582ebf02b9caee890a2ba7658ab9dcbdfc165182',
     'sha256:87be146556882da7a407d04acb24421ebe392c9d7aae689c97d73584c197e07d',
     'sha256:675229d3b4bdf676d0b8fd25ef6cfb85c709a25cbe78306774f478a7b1e9bfd5',
+    'sha256:cad5ef77d6634b22dd1badcad19075892b55ce4bf34c2892eaa21fa04a8d015d',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
@@ -87,6 +88,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:92517345f833a0de9a74347cf857391b6b9910aa87dedd70e7ab2a04c36762dc',
     'sha256:9e3f1fc5a30250626efd6aa149966e98a7c6155599eb381cf7f38ecd98f65f80',
     'sha256:c4a1f6b745ec72123905e48863519698d5b423bb0620708a4b5ddff0ad496662',
+    'sha256:773f7b648124d54adaaa560eddfdafb09c74d20513af543ceda445d2c1c15013',
   ],
   'run-eval/references/run-records.md': [
     'sha256:0f2bafd0cf20299e5ab7d0f28ffbdbc657450d986d56cd708352ec1e761c5c61',
@@ -96,12 +98,14 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:21a0764116d0cf70248da814001ee1ad252d4f70a620beb37224aef2fcbcdb66',
     'sha256:7f402c9906fe836e36cc56dc5af0b6585a976dff37e895a7ca0e3ca1ee202a9d',
     'sha256:8989ddf78fdf04961097093226aff8c008d6f5edbfca1428e5581c2409e21e16',
+    'sha256:363285b7a55092afce817558294f41352c856dd7198ff6e09508698bc3eeae93',
   ],
   'write-eval/references/harbor.md': [
     'sha256:560385a1e4ac0c91e0a1699c52b15ef5038181ec6cc9cf3e47bedaedebbabbfa',
     'sha256:bd52fadcf7d57fd7312862e0c401172e09ccfdc13fd12fe85331c9d915dd0887',
     'sha256:ba2a636a5a9b63c032e89d61a831c30ae2d4dcb66dcb0daaaad9aec4b7cb0e99',
     'sha256:3ef7c497b7c9fe45e3e72b9062f163e243b25b46d83ef59c2266720f9d6378bb',
+    'sha256:9916303b5193a5db63a73424be1dd5ca01129268e8c7e995f4ab0a8bd3507ee2',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
@@ -125,6 +129,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:e79cd72a62901799677e08255b33d091e99468ec43ea41bf11f4fb32211ced66',
     'sha256:1e9e8d9d5d2b3b444fb229160fc26c9734dd5ebb4b4a4cb55d17c73b776eb9a4',
     'sha256:22ad58395c3ebcb7e3fd7f80e1cc133ced5465f29c6fd2c9afe8bd4ef2a64968',
+    'sha256:8997cedd6d6ef680612c2c7e0998533b539c5d38c6a4d6e555615f72731a1638',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',

@@ -174,8 +174,11 @@ export function headRunGap(status) {
     reason: 'budget_used_up', budget, used, consents: [{ decision: 'budget', by: 'user', command: ['loop', 'budget', status.change] }, { decision: 'new_loop', by: 'user', command: ['loop', 'start', status.change] }] });
 }
 
-// Where an estimate of estimateRuns comes from, for a message.
-const basisText = (estimate, base) => {
+// Where an estimate of estimateRuns comes from, for a message: the attempts
+// it rests on and, when packages ran at the same time, how many.
+const basisText = (estimate, base) => `${attemptsBasis(estimate, base)}${estimate.jobs
+  ? `, with up to ${estimate.jobs.value} packages at the same time as in ${estimate.jobs.from === 'eval_check' ? 'the last eval check' : estimate.jobs.from}` : ''}`;
+const attemptsBasis = (estimate, base) => {
   if (estimate.basis === 'loop_attempts') return 'by the attempts of this loop\'s runs';
   if (estimate.basis === 'baseline_run') return `by the whole run of the baseline ${base.run_id}, ${shownMinutes(estimate.baseline_minutes)} minutes`;
   const checked = Object.entries(estimate.per_attempt ?? {}).filter(([, entry]) => entry.basis === 'eval_check').map(([id]) => id);
@@ -825,7 +828,7 @@ export function startLoop(repo, name, options = {}) {
     ? (finals ? (iterations - 1) * estimate.screen.cost_usd + estimate.final.cost_usd : iterations * estimate.full.cost_usd) : null;
   const overCost = typeof budget.max_cost_usd === 'number' && costNeed !== null && costNeed > budget.max_cost_usd;
   const fit = { needed_minutes: need === null ? null : tenths(need), minutes, unit, cost_needed: costNeed === null ? null : money(costNeed), cost_cap: budget.max_cost_usd ?? null,
-    fits: !(need !== null && need > minutes) && !overCost, basis: estimate?.basis ?? null };
+    fits: !(need !== null && need > minutes) && !overCost, basis: estimate?.basis ?? null, ...(estimate?.jobs ? { jobs: estimate.jobs } : {}) };
   if (!fit.fits) {
     const screens = iterations - 1;
     const runs = finals
@@ -1566,7 +1569,7 @@ export function loopStatus(repo, name) {
     message: budgetReason === 'final_run_does_not_fit' ? detail : `The budget of this loop is used up (${budgetText(budget, used)}).${detail ? ` ${detail}` : ''}` });
   const leftText = [...(minutesFit ? [] : [`the ${shownMinutes(estimate.remaining?.minutes ?? 0)} ${typeof budget?.run_minutes === 'number' ? 'run minutes' : 'minutes'}`]),
     ...(costFits ? [] : [`the ${shownCost(estimate.remaining?.cost_usd ?? 0)} of the cost cap`])].join(' and ');
-  const finalUnfitStop = () => budgetStop('final_run_does_not_fit', { screen_run: dueScreen.run_id, final_plan: finalPlan, estimate: { minutes: estimate.final.minutes, cost_usd: estimate.final.cost_usd, basis: estimate.basis } },
+  const finalUnfitStop = () => budgetStop('final_run_does_not_fit', { screen_run: dueScreen.run_id, final_plan: finalPlan, estimate: { minutes: estimate.final.minutes, cost_usd: estimate.final.cost_usd, basis: estimate.basis, ...(estimate.jobs ? { jobs: estimate.jobs } : {}) } },
     `Screen run ${dueScreen.run_id} passed, but the final run (${finalPlanText}) takes about ${shownMinutes(estimate.final.minutes)} minutes${estimate.final.cost_usd === null ? '' : ` and ${shownCost(estimate.final.cost_usd)}`} (${basisText(estimate, base)}), more than ${leftText} left of the budget.`);
   const stuckStopOf = () => ({ reason: 'stop_stuck', at: lastAt, runs: [latest.run_id, previous.run_id], failing: failing(runs.length - 1, both),
     message: `The same gating checks failed in ${pair} on different code: ${failing(runs.length - 1, both).join(', ')}. The user's run plan asks to stop when that happens.` });
@@ -1637,8 +1640,8 @@ export function loopStatus(repo, name) {
     // the budget.
     const facts = { code: 'final_run_due', candidate: candidate.run_id, final_plan: finalPlan, unchecked, incomplete: incomplete.map((run) => run.run_id),
       ...(incomplete.length ? { unknown: unknownIn([incomplete.at(-1)]) } : {}),
-      estimate: { minutes: estimate.final.minutes, cost_usd: estimate.final.cost_usd, basis: estimate.basis, lower_bound: estimate.basis === 'eval_check' },
-      message: `Screen run ${candidate.run_id} passed on the code as it is now, so its final run is due: ${finalPlanText}. It stops at the first package that fails, and only a passing final run can be accepted.${incomplete.length
+      estimate: { minutes: estimate.final.minutes, cost_usd: estimate.final.cost_usd, basis: estimate.basis, ...(estimate.jobs ? { jobs: estimate.jobs } : {}), lower_bound: estimate.basis === 'eval_check' },
+      message: `Screen run ${candidate.run_id} passed on the code as it is now, so its final run is due: ${finalPlanText}. It starts no further package once one has failed, and only a passing final run can be accepted.${incomplete.length
         ? ` Final run ${incomplete.at(-1).run_id} found no failure but left ${unknownIn([incomplete.at(-1)]).join(', ') || 'some gating checks'} unknown; a second such final run stops the loop.` : ''}` };
     if (exhausted) stopped = budgetStop('budget_used_up', { situation: facts, screen_run: candidate.run_id }, `Screen run ${candidate.run_id} passed; its final run needs more budget: ${finalPlanText}.`);
     else if (finalUnfit) stopped = stopNext;

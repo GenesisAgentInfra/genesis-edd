@@ -62,6 +62,33 @@ finish. `--timeout MIN` is the time each attempt of a package may take
 behind: `edd run cleanup <change> --run <id>` removes the containers, networks
 and volumes of that run's Harbor projects, and nothing else.
 
+Packages run at the same time, up to `--jobs N` of them, in `run start` and
+in `eval check`. Without the flag N is the number of CPUs Docker reports, at
+most 4, and 1 when Docker does not say; `--jobs 1` runs them one after
+another. Each package is still a Harbor job of its own with its own logs, and
+the attempts of one package run one after another. A package runs alone,
+whatever N is, when:
+
+- it declares a live dependency and `--jobs` was not given, so the service
+  it calls is not asked by several packages at once;
+- its compose file publishes host ports, sets `container_name`, gives
+  `main` or a service it builds a fixed image name, uses the host's network
+  or that of a container named outside the package, gives a volume or a
+  network a fixed name or takes an external one, or mounts a host path
+  writable.
+
+The record keeps N (`environment_ref.jobs`) and lists the packages that ran
+alone with why (`environment_ref.ran_alone`). `--jobs` is not part of the run
+plan, so a loop does not fix it. A failure counts whatever ran beside the
+package: a check that fails because the machine was busy has failed, for
+that code, like any other. When a result could depend on the load, run with
+`--jobs 1`, which removes it. A final run starts no further package once one
+has failed; those already running finish and are recorded.
+
+When a trial ends, Harbor stops its containers without a grace period,
+except a service whose compose file sets its own `stop_grace_period`
+(`environment_ref.stop_grace`).
+
 ## What this module produces
 
 ### Baseline expectations
@@ -104,7 +131,7 @@ with one entry per check, written before any base record shows a result.
 `--attempts`, `--agent` and `--model` set the run plan where the CLI lets a
 flag set it (see below). `--all-packages` lets a final run of a loop go on
 after a failing package, as a diagnosis; it spends the loop's budget like any
-run.
+run. `--jobs N` sets how many packages run at the same time.
 
 What must hold for a base record a loop can start on:
 
@@ -194,7 +221,8 @@ and its reasons.
 attempts is needed, with a proposal and what 1, 3 and 5 attempts rule out;
 the estimate of the baseline, a screen run and the final run, from the
 attempts of the recorded baseline plus its per-run overhead
-(`run_overhead`) when one is recorded, else from the last `eval check`; what
+(`run_overhead`) when one is recorded, else from the last `eval check`, with
+`jobs` when it takes packages to run at the same time; what
 the CLI does not count; the budget and cost cap), `adapters` (packages with their own
 harness), `rebound` (packages `eval rebind` moved to this export),
 `dependencies` (each package's dependencies, their mode and stand-in),

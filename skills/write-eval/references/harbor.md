@@ -15,6 +15,13 @@ anything else, `harbor run --help` on this machine is the contract.
    before that, so the agent cannot read it.
 4. It reads `/logs/verifier/reward.json`. Everything the verifier writes under
    `/logs/verifier/` is kept with the trial.
+5. It stops and removes the containers. The CLI hands Harbor a Compose file
+   of its own after the package's, which sets `stop_grace_period: 0s` on
+   `main` and on every other service the package's compose file declares.
+   A container is then killed as soon as it is told to stop, where Docker
+   would otherwise wait ten seconds for a process that ignores the signal. A
+   service that needs time to shut down sets its own `stop_grace_period` in
+   the package's compose file, and keeps it.
 
 A package with steps repeats steps 2 and 3 for each step that `task.toml`
 declares. The agent runs with that step's `instruction.md`, then Harbor lays
@@ -87,6 +94,13 @@ networks:
   `run start --at-start` refuses it (`working_tree_read`).
 - Give each stand-in a healthcheck, and let `main` wait for
   `service_healthy`.
+- Keep everything inside the package's own Compose project. Packages run at
+  the same time, each in a project of its own, and a package runs alone when
+  its compose file publishes host ports, sets `container_name`, gives
+  `main` or a service it builds a fixed image name, uses the host's network
+  or that of a container named outside the package, gives a volume or a
+  network a fixed name or takes an external one, or mounts a host path
+  writable. Services reach each other by name without any of these.
 - Keep the evidence where the agent cannot change it: in the stand-in
   service, on a volume that `main` mounts read-only, or, for the program's
   reply, in a directory of `main` only root can use, written by a recorder

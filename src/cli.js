@@ -87,14 +87,15 @@ Eval packages
   eval sync NAME [--case ID]...
       Writes the shipped helper and the kit's verifier code into packages
       where they differ. This changes the packages.
-  eval check NAME [--case ID]... [--timeout MINUTES] [--yes | --allow-env NAME[,NAME]]
-      Proves finished packages one at a time: their fixtures through Harbor
+  eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N]
+                  [--yes | --allow-env NAME[,NAME]]
+      Proves finished packages, each by itself: their fixtures through Harbor
       with the real verifier, and, for checks.json 1.1 in both tiers, a probe
       with Harbor's nop agent under which every gating check must come out
-      unknown. A package
-      that changed while it was checked keeps no proof; a package whose
-      shared code differs from the kit is refused. Exits 1 unless every
-      checked package passed.
+      unknown. Up to --jobs Harbor calls run at the same time, as in run
+      start. A package that changed while it was checked keeps no proof; a
+      package whose shared code differs from the kit is refused. Exits 1
+      unless every checked package passed.
 
 Confirmation
   eval review NAME
@@ -121,7 +122,7 @@ Runs
   run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--attempts N] [--agent NAME|module:Class]
                  [--model MODEL] [--timeout MINUTES] [--yes | --allow-env NAME[,NAME]]
-                 [--approved-by NAME --ref REF] [--all-packages]
+                 [--approved-by NAME --ref REF] [--all-packages] [--jobs N]
       Runs ready packages with Harbor in local Docker and writes one record
       under runs/, listed in runs/index.jsonl before Harbor starts and after
       it ends. A run whose folder or run.json is gone counts as a failure of
@@ -137,7 +138,15 @@ Runs
       acceptance, head runs and trials of the application code are refused
       until a new loop starts or the change is abandoned (change_locked). A
       pass outside a loop is not acceptance. --all-packages lets a final run
-      go on after a failing package. Progress goes to stderr
+      go on after a failing package. Up to --jobs packages run at the same
+      time: by default the CPUs Docker reports, at most 4, and 1 when Docker
+      does not say; --jobs 1 runs one after another. A package with a live
+      dependency runs alone unless --jobs is given, and so does one whose
+      compose file publishes host ports, names a container, a volume, a
+      network or a built image, uses the host network or mounts a host path
+      writable; the record lists them. A failure counts whatever else ran
+      beside it. Harbor stops every container without a grace period, except
+      a service that sets its own stop_grace_period. Progress goes to stderr
       (GENESIS_EDD_PROGRESS=0 turns it off). Exits 1 when execution did not
       complete.
   run list NAME [--side base|head|trial] | run show NAME --run ID
@@ -221,7 +230,7 @@ const OPTIONS = {
     new: { draft: { type: 'boolean' } },
     validate: {}, review: {}, rebind: {},
     sync: { case: { type: 'string', multiple: true } },
-    check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true } },
+    check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true } },
     confirm: {
       verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
       attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' },
@@ -233,7 +242,7 @@ const OPTIONS = {
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
-      'all-packages': { type: 'boolean' },
+      'all-packages': { type: 'boolean' }, jobs: { type: 'string' },
     },
     list: { side: { type: 'string' } },
     show: { run: { type: 'string' } },
@@ -355,7 +364,7 @@ export function main(argv) {
     }
     if (action === 'sync') return syncEval(repo, name, { cases: values.case });
     if (action === 'check') {
-      const result = checkEval(repo, name, { case: values.case, timeout, yes: values.yes, allowEnv: values['allow-env'] });
+      const result = checkEval(repo, name, { case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'] });
       if (!result.passed) process.exitCode = 1;
       return result;
     }
@@ -374,7 +383,7 @@ export function main(argv) {
       return result;
     }
     const { 'at-start': atStart, 'allow-env': allowEnv, 'approved-by': approvedBy, 'all-packages': allPackages, ...rest } = values;
-    const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), atStart: atStart === true, trial: values.trial === true,
+    const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
       approvedBy, ref: values.ref, allowEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;
