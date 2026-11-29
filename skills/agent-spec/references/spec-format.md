@@ -89,6 +89,14 @@ cancelled", a line "a repeated cancel issues no second refund" adds a rule
 nobody accepted. Remove it. If the user wants it, it needs its own
 requirement.
 
+A line may put the user's word into the project's own observable form, such
+as what "fails" means for this command, taken from the project's documents or
+code. That restates the word; it adds no outcome. The same holds for a
+scenario under "existing behavior must not change": what the program does
+today is read from the project, and the sentence covers it. Say in the
+requirement's statement where the form or the behavior was read. The export
+shows the user the statement, not the Purpose.
+
 The validator checks these fields and one consequence of them. A quote cannot
 back more `explicit` requirements than it has sentence-level statements
 (`explicit_exceeds_quote`, counted by sentence, a heuristic). When one message
@@ -140,7 +148,9 @@ Each THEN or AND line states one observable result. An eval check verifies
 lines, so a line with two results cannot tell which one failed: split it. Two
 lines that can only fail together state one result, so write them as one when
 you can. A line about tone or answer quality is fine to write. No program
-judges it, so the user does at acceptance.
+judges it, so the user does at acceptance. "Must not crash" is written as
+what is observed instead: the reply the program gives, or its exit status.
+An outcome in the quoted words that has no THEN line is not checked.
 
 ## Updates and limits
 

@@ -28,11 +28,14 @@ scenario needs, then counts success notifications.
 
 ## Known traps
 
-- The program exits 1 after a rejected submission. That is its normal path, not
-  a crash; the adapter raises only on a traceback or another exit code.
+- The program exits 1 after a rejected submission. That is its normal path.
+  The adapter raises only when the program could not be started (126 or
+  127). A crash is a result of the code: the ledger shows what the program
+  did before it stopped.
 - Zero notifications also happens when nothing was submitted. `observe.py`
   reports that as missing evidence, never as a pass.
-- `.dockerignore` allows only `reportbot/` and `example-report.json` into the image.
+- `.dockerignore` keeps `.genesis` out of the build. The Dockerfile copies
+  only `reportbot/` and `example-report.json` into the image.
 
 ## Open gaps
 

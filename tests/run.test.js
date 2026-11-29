@@ -308,7 +308,7 @@ test('a passing head check holds against the baseline, and each run is written o
 
   assert.deepEqual(runIds(runs), [base.run_id, run.run_id].sort());
   assert.equal(readFileSync(path.join(base.directory, 'run.json'), 'utf8'), baseText);
-  assert.equal(readFileSync(path.join(root, '..', '.gitignore'), 'utf8'), '/*/runs/\n/*/checks/\n/*/loop.json\n/*/loop-start.patch\n/*/decisions.jsonl\n__pycache__/\n');
+  assert.equal(readFileSync(path.join(root, '..', '.gitignore'), 'utf8'), '/*/runs/\n/*/checks/\n/*/loop.json\n/*/loop-start.patch\n/*/decisions.jsonl\n/*/evals/*/tests/genesis.sh\n/*/evals/*/tests/shared/\n__pycache__/\n');
   const status = git(repo, ['status', '--porcelain', '--untracked-files=all']).split('\n');
   assert.ok(status.every((line) => !line.includes('/runs/') && !line.includes('/checks/') && !line.includes('decisions.jsonl')), status.join('\n'));
 });

@@ -6,17 +6,17 @@
 // the agent's record. Each decision of the user is recorded with who decided
 // and where, and acceptance shows what the user must see.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { readDecisions } from '../src/records.js';
 import { startRun } from '../src/run.js';
 import { abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopStatus, recordTests, reviewLoop } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
-import { AFTER, BEFORE, CHANGE, CONSENT, REF, USER, allowedActions, assertGapShape, assertNoRoutes, cli, writeExpectations } from './helpers/edd.js';
+import { AFTER, BEFORE, CHANGE, CONSENT, REF, USER, actionOf, allowedActions, assertGapShape, assertNoRoutes, cli, git, readyProject, writeExpectations } from './helpers/edd.js';
 import {
-  EXPECT, FAILURE, SUCCESS, assertEnded, blockedWith, changeCode, changePackage, codes, finalsLoop, fullRun, inLoop, passingScreen, refusedBeforeRun,
-  refusedWith, reviewRun, runRecord, startLoop,
+  EXPECT, FAILURE, SUCCESS, assertEnded, blockedWith, changeCode, changePackage, codes, editLoop, exportRevision, finalsLoop, fullRun, inLoop, loopRecord,
+  editApp, minutesAgo, near, passingScreen, refusedBeforeRun, refusedWith, reviewRun, runRecord, startLoop,
 } from './helpers/loop.js';
 
 const decisions = (project, type) => readDecisions(project.root).entries.filter((entry) => entry.type === type);
@@ -102,7 +102,7 @@ test('loop review refuses a run that did not pass, a run the loop does not hold 
   // A self review with a finding: the user is shown both, and the acceptance records them.
   const self = reviewRun(project, run.run_id, { reviewer: 'self', side_effects: { found: true, detail: 'The handler writes a log file no check reads.' } });
   assert.ok(self.warnings.some((warning) => warning.startsWith('This is a self review')), JSON.stringify(self.warnings));
-  assert.deepEqual(Object.keys(self.must_show), ['review_findings', 'self_review']);
+  assert.deepEqual(Object.keys(self.must_show), ['review_findings', 'reviews', 'self_review']);
   assert.deepEqual(self.findings.map((entry) => [entry.finding, entry.detail]), [['side_effects', 'The handler writes a log file no check reads.']]);
   const status = loopStatus(repo, CHANGE);
   for (const key of ['reviews', 'review_findings', 'self_review']) assert.ok(key in status.must_show, `${key} in ${Object.keys(status.must_show)}`);
@@ -174,6 +174,16 @@ test('loop end with the user\'s name and where they said so records it as the us
   assert.deepEqual([decisions(project, 'loop_end')[0].by, decisions(project, 'loop_end')[0].ref], [USER, REF]);
 });
 
+test('the minutes of a loop stop at its recorded end', (t) => {
+  const project = inLoop(t);
+  endLoop(project.repo, CHANGE, { reason: 'The user wants to stop.', ...CONSENT });
+  editLoop(project, (loop) => {
+    loop.clock_started_at = minutesAgo(40);
+    loop.closed.at = minutesAgo(10);
+  });
+  near(loopStatus(project.repo, CHANGE).loop.used.minutes, 30);
+});
+
 test('loop decline records the user\'s refusal with who declined and where, and ends the loop; an acceptance is not declined', (t) => {
   const project = passedLoop(t);
   const { repo, run } = project;
@@ -205,6 +215,68 @@ test('loop decline records the user\'s refusal with who declined and where, and 
     return true;
   });
   assert.equal(loopStatus(accepted.repo, CHANGE).phase, 'done');
+  // Nor after a new Spec export ended it: its passing run is the one the user accepted.
+  exportRevision(accepted);
+  const replaced = loopStatus(accepted.repo, CHANGE);
+  assert.deepEqual([replaced.phase, replaced.ended.reason, replaced.accepted], ['ended', 'spec_exported', true]);
+  assert.equal(actionOf(workflowStatus(accepted.repo, CHANGE), 'loop', 'decline'), undefined);
+  assert.throws(() => declineLoop(accepted.repo, CHANGE, CONSENT), refusedWith('already_accepted'));
+  assert.deepEqual(decisions(accepted, 'loop_decline'), []);
+});
+
+test('a decline recorded after a new export ended the loop still names the run the user refused, and workflow status lists it until then', (t) => {
+  const project = passedLoop(t);
+  const { repo, run } = project;
+  reviewRun(project, run.run_id);
+  // While the loop runs, declining ends it.
+  assert.equal(actionOf(workflowStatus(repo, CHANGE), 'loop', 'decline').effect, 'ends_loop');
+  exportRevision(project);
+  const ended = loopStatus(repo, CHANGE);
+  assertEnded(ended, 'spec_exported');
+  // The end keeps the time of the export that caused it.
+  assert.ok(ended.ended.at >= project.loop.started_at && ended.ended.at <= new Date().toISOString(), JSON.stringify(ended.ended));
+  // The export recorded nobody's decision: the refusal can still be recorded.
+  assert.deepEqual([ended.declined, decisions(project, 'loop_decline')], [null, []]);
+  const offered = actionOf(workflowStatus(repo, CHANGE), 'loop', 'decline');
+  assert.deepEqual([offered.allowed, offered.by, offered.effect, offered.needed], [true, 'user', null, false], JSON.stringify(offered));
+  const declined = declineLoop(repo, CHANGE, { ...CONSENT, reason: 'The user wants the notice text changed first.' });
+  assert.equal(declined.declined.run, run.run_id);
+  assert.deepEqual(declined.loop_ended, { reason: 'spec_exported', at: ended.ended.at, already: true });
+  assert.deepEqual(decisions(project, 'loop_decline').map((entry) => [entry.by, entry.ref, entry.run, entry.ends_loop]), [[USER, REF, run.run_id, null]]);
+  assert.equal(loopRecord(project).declined.run, run.run_id);
+  const after = loopStatus(repo, CHANGE);
+  assert.deepEqual([after.ended.reason, after.declined.run], ['spec_exported', run.run_id]);
+  // Once it is recorded, it is no longer listed.
+  assert.equal(actionOf(workflowStatus(repo, CHANGE), 'loop', 'decline'), undefined);
+});
+
+test('a decline of an ended loop that never passed names no run', (t) => {
+  const project = triedLoop(t);
+  endLoop(project.repo, CHANGE, { reason: 'The approach does not reach the notice handler.' });
+  assert.equal(actionOf(workflowStatus(project.repo, CHANGE), 'loop', 'decline').allowed, true);
+  assert.equal(declineLoop(project.repo, CHANGE, CONSENT).declined.run, null);
+});
+
+test('once an acceptance no longer covers the loop, the refusal of a later passing run is still recorded after a new export ended it', (t) => {
+  const project = passedLoop(t);
+  const { repo, run } = project;
+  reviewRun(project, run.run_id);
+  acceptLoop(repo, CHANGE, { run: run.run_id, ...CONSENT });
+  // Other code passes after the acceptance: that run needs the user's acceptance again.
+  editApp(repo, AFTER, 'A tweak after the acceptance');
+  const later = fullRun(repo);
+  assert.equal(later.verdict, 'pass');
+  reviewRun(project, later.run_id);
+  exportRevision(project);
+  const ended = loopStatus(repo, CHANGE);
+  assert.deepEqual([ended.phase, ended.ended.reason, ended.acceptance.run_id, ended.acceptance.outdated], ['ended', 'spec_exported', run.run_id, true]);
+  assert.equal(actionOf(workflowStatus(repo, CHANGE), 'loop', 'decline').allowed, true);
+  // The run they refused is the later one, not the one they accepted.
+  assert.equal(declineLoop(repo, CHANGE, CONSENT).declined.run, later.run_id);
+  assert.deepEqual(decisions(project, 'loop_decline').map((entry) => [entry.by, entry.run]), [[USER, later.run_id]]);
+  const after = loopStatus(repo, CHANGE);
+  assert.deepEqual([after.acceptance.run_id, after.declined.run], [run.run_id, later.run_id]);
+  assert.equal(actionOf(workflowStatus(repo, CHANGE), 'loop', 'decline'), undefined);
 });
 
 test('change abandon records the user\'s decision, ends the running loop and releases the pinned start code', (t) => {
@@ -338,6 +410,30 @@ test('loop tests records the command, exit code and summary on the code as it is
   const result = acceptLoop(repo, CHANGE, { run: run.run_id, ...CONSENT });
   assert.deepEqual(result.accepted.project_tests.map((entry) => entry.command), ['uv run pytest -q']);
   assert.deepEqual(result.must_show.project_tests.map((entry) => entry.command), ['uv run pytest -q']);
+});
+
+test('loop tests and change abandon write the ignore file before they record, so decisions.jsonl is never offered to Git', (t) => {
+  // No eval check and no run yet: nothing has written the ignore file.
+  const project = readyProject(t, { check: false });
+  const { repo } = project;
+  const ignore = path.join(repo, '.genesis/edd/.gitignore');
+  const log = `.genesis/edd/${CHANGE}/decisions.jsonl`;
+  const offered = () => git(repo, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter((line) => line.endsWith('decisions.jsonl'));
+  for (const record of [
+    () => recordTests(repo, CHANGE, { command: 'npm test', exitCode: 0 }),
+    () => abandonChange(repo, CHANGE, { ...CONSENT, reason: 'The user drops this approach.' }),
+  ]) {
+    rmSync(ignore, { force: true });
+    rmSync(path.join(repo, log), { force: true });
+    record();
+    assert.equal(existsSync(path.join(repo, log)), true);
+    assert.match(readFileSync(ignore, 'utf8'), /^\/\*\/decisions\.jsonl$/m);
+    assert.deepEqual(offered(), []);
+  }
+  // Lines the user added to the file stay.
+  writeFileSync(ignore, 'notes.txt\n');
+  recordTests(repo, CHANGE, { command: 'npm test', exitCode: 0 });
+  assert.match(readFileSync(ignore, 'utf8'), /^notes\.txt\n(.*\n)*\/\*\/decisions\.jsonl\n/);
 });
 
 // --- The CLI ---

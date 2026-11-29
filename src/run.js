@@ -766,11 +766,14 @@ function overlayCurrent(repo, tree) {
   }
 }
 
-// Run and check records are evidence of this machine, not source. Lines the
-// user added to the file stay; only the missing ones are added.
+// Run and check records are evidence of this machine, not source. Nor are
+// the copies each package holds of the shipped helper and of the kit's
+// verifier code: `eval sync` writes the same bytes again, so a clone gets
+// them back with the digests a confirmation recorded. Lines the user added to
+// the file stay; only the missing ones are added.
 export function ignoreRecords(repo) {
   const file = localPath(repo, '.genesis/edd/.gitignore');
-  const wanted = ['/*/runs/', '/*/checks/', '/*/loop.json', '/*/loop-start.patch', '/*/decisions.jsonl', '__pycache__/'];
+  const wanted = ['/*/runs/', '/*/checks/', '/*/loop.json', '/*/loop-start.patch', '/*/decisions.jsonl', '/*/evals/*/tests/genesis.sh', '/*/evals/*/tests/shared/', '__pycache__/'];
   const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const present = new Set(text.split('\n').map((line) => line.trim()));
   const missing = wanted.filter((line) => !present.has(line));
@@ -1062,6 +1065,7 @@ const USAGE_KEYS = ['cost_usd', 'n_input_tokens', 'n_cache_tokens', 'n_output_to
 // Minutes kept to a tenth, and money to a millionth, so a record shows 1.5
 // and 0.15, not 1.4999999999999998 and 0.15000000000000002.
 const tenths = (value) => Math.round(value * 10) / 10;
+const hundredths = (value) => Math.round(value * 100) / 100;
 const money = (value) => Number(value.toFixed(6));
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const minutesBetween = (start, end) => {
@@ -1194,7 +1198,7 @@ export function estimateRuns(repo, name, { base = null, plan = null, cases = [],
   };
   // A run of count(item) attempts of each ready package. Its cost leaves out
   // the packages whose adapter reported none.
-  const run = (count) => ({ minutes: tenths(folded(ready.map((item) => ({ id: item.id, minutes: figures[item.id].minutes * count(item) })))),
+  const run = (count) => ({ minutes: folded(ready.map((item) => ({ id: item.id, minutes: figures[item.id].minutes * count(item) }))),
     cost_usd: sumOf(ready.map((item) => (figures[item.id].cost_usd === null ? null : figures[item.id].cost_usd * count(item))), money) });
   const once = () => 1;
   const planned = (item) => attemptsFor(item, plan);
@@ -1209,22 +1213,29 @@ export function estimateRuns(repo, name, { base = null, plan = null, cases = [],
       : ready.every((item) => figures[item.id].basis === 'baseline_attempts') ? 'baseline_attempts' : 'eval_check';
     // What the baseline's run took beyond its attempts, never below 0. A
     // baseline whose packages overlapped took, for them, its waves one after
-    // another, each as long as its longest package.
+    // another, each as long as its longest package. A package's time is that
+    // of its attempts as recorded, not its usage rounded to tenths, which is
+    // 0 for a package of a few seconds and would leave the whole run as
+    // overhead.
     const usage = base?.is_baseline ? runUsage(path.join(root, 'runs'), base) : null;
     const ranAs = base?.is_baseline ? overlapOf(base) : null;
+    const took = (item) => sumOf((readAttempts(path.join(root, 'runs', base.run_id, item.id, 'attempts.json')) ?? [])
+      .map((attempt) => minutesBetween(attempt?.started_at, attempt?.finished_at))) ?? item.usage?.minutes ?? 0;
     const queue = [...(base?.cases ?? [])];
     let waves = 0;
-    while (ranAs?.value > 1 && queue.length) waves += Math.max(...nextWave(queue, ranAs.value, (item) => ranAs.alone.includes(item.id)).map((item) => item.usage?.minutes ?? 0));
+    while (ranAs?.value > 1 && queue.length) waves += Math.max(...nextWave(queue, ranAs.value, (item) => ranAs.alone.includes(item.id)).map(took));
     const attemptMinutes = ranAs?.value > 1 ? waves : usage?.attempt_minutes;
-    const overhead = isNumber(usage?.minutes) && isNumber(attemptMinutes) ? tenths(Math.max(0, usage.minutes - attemptMinutes)) : 0;
-    const withOverhead = (entry) => (overhead ? { ...entry, minutes: tenths(entry.minutes + overhead) } : entry);
+    // Rounded once, with the attempts it is added to, so that a run of one
+    // attempt each is never estimated above the baseline it is read from.
+    const overhead = isNumber(usage?.minutes) && isNumber(attemptMinutes) ? Math.max(0, usage.minutes - attemptMinutes) : 0;
+    const withOverhead = (entry) => ({ ...entry, minutes: tenths(entry.minutes + overhead) });
     const final = withOverhead(run(planned));
     return { basis,
-      ...(overhead ? { run_overhead: { minutes: overhead, baseline: base.run_id } } : {}),
+      ...(tenths(overhead) ? { run_overhead: { minutes: tenths(overhead), baseline: base.run_id } } : {}),
       ...(overlap.value > 1 ? { jobs: { value: overlap.value, from: overlap.from, alone: overlap.alone.filter((id) => ready.some((item) => item.id === id)) } } : {}),
       per_attempt: Object.fromEntries(ready.map((item) => {
         const { minutes, cost_usd: cost, basis: from } = figures[item.id];
-        return [item.id, { minutes: tenths(minutes), cost_usd: cost === null ? null : money(cost), basis: from }];
+        return [item.id, { minutes: hundredths(minutes), cost_usd: cost === null ? null : money(cost), basis: from }];
       })),
       screen: withOverhead(run(once)), final, full: final };
   }
@@ -2229,7 +2240,7 @@ export function sharedMismatches(repo, name, ids) {
 function sharedCodeGap(name, id, entries, repo) {
   const files = entries.map((entry) => entry?.file ?? entry?.path).filter(Boolean);
   return { code: 'shared_code_mismatch', kind: 'artifact', owner: 'agent', layer: 'package', case: id, ...(files.length ? { files } : {}), mismatches: entries,
-    message: `${id}: tests/genesis.sh or tests/shared/ differs from the shipped helper or the kit's verifier/ folder${files.length ? ` (${files.join(', ')})` : ''}, so the package would not run the verifier code the review read. \`eval sync\` writes the shared code into the package.`,
+    message: `${id}: tests/genesis.sh or tests/shared/ differs from the shipped helper or the kit's verifier/ folder, or is missing, as on a clone${files.length ? ` (${files.join(', ')})` : ''}, so the package would not run the verifier code the review read. \`eval sync\` writes the shared code into the package.`,
     suggestion: { command: ['eval', 'sync', name, '--repo', repo], why: 'writes the shipped helper and the kit\'s verifier code into the package' } };
 }
 

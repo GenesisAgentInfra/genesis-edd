@@ -30,42 +30,88 @@ outcome. Capture it where the program cannot reach it.
   program exits. Then it writes one record per command into a directory only
   root can read: the argv, stdout, stderr, exit status and times.
   [harbor.md](harbor.md#the-adapter) shows how a kit hands it to `main`.
-- The verifier first checks the trigger: the recorded argv carries this
-  scenario's input. Compare the arguments that hold the input, not the
-  program's path, which a fixture's stand-in replaces. Only then does it
-  read the reply.
-- The result is `unknown` when the record is missing, is a symlink
-  (`Path.is_symlink()`), is not a regular file, or holds another input.
-- A fixture drives the same recorder with a stand-in program, as root, the
-  way the adapter does. It never writes a record itself. Put the stand-in
-  where the unprivileged user can read it, such as `/tmp`.
+- The verifier first checks the trigger: the records are this scenario's
+  commands in order, its setup commands and then its own, and each setup
+  command ended as the scenario needs. Compare the arguments that hold the
+  input, not the program's path, which a fixture's stand-in replaces. Only
+  then does it read the reply, from the last record.
+- The result is `unknown` when a record is missing, is a symlink
+  (`Path.is_symlink()`), is not a regular file or holds another input, or
+  when a setup command failed.
+- "Must not crash" is a line about the reply. Write its check as what the
+  program documents: the exit status is one it defines, and the output has
+  the documented shape. A traceback with status 1 then fails the check. The
+  adapter does not judge it ([harbor.md](harbor.md#the-adapter)).
 - A reply never proves any other effect. `"ok": true` does not show that a
   row was written. A line about the store reads the store.
 
 ```python
-# verifier/reply.py in the kit: the reply to this scenario's command, or None.
+# verifier/reply.py in the kit: the reply to this scenario's own command, or None.
 import json
 from pathlib import Path
 
 EVIDENCE = Path("/evidence")
 
 
-def reply(args):
-    records = sorted(EVIDENCE.glob("[0-9][0-9][0-9][0-9].json"))
-    if len(records) != 1 or records[0].is_symlink() or not records[0].is_file():
+def reply(commands):
+    """commands: the arguments of each command in order, the scenario's own last."""
+    files = sorted(EVIDENCE.glob("[0-9][0-9][0-9][0-9].json"))
+    if len(files) != len(commands):
         return None
-    try:
-        record = json.loads(records[0].read_text())
-    except (OSError, ValueError):
+    records = []
+    for file, args in zip(files, commands):
+        if file.is_symlink() or not file.is_file():
+            return None
+        try:
+            record = json.loads(file.read_text())
+        except (OSError, ValueError):
+            return None
+        argv = record.get("argv") if isinstance(record, dict) else None
+        if not isinstance(argv, list) or argv[len(argv) - len(args):] != args:
+            return None
+        records.append(record)
+    # A setup command that failed did not bring about the scenario's state.
+    if any(record.get("exit_status") != 0 for record in records[:-1]):
         return None
-    argv = record.get("argv") if isinstance(record, dict) else None
-    if not isinstance(argv, list) or argv[len(argv) - len(args):] != args:
-        return None
-    return record
+    return records[-1]
 ```
 
-The verifier maps `None` to `unknown`. A package with steps gets one record
-per step, numbered in order.
+The verifier maps `None` to `unknown`. It takes `commands` from a file in the
+package's `tests/`, so a list that drifts from `instruction.md` gives
+`unknown`, never a pass. A package with steps gets its records numbered in
+the order of the steps.
+
+A fixture drives the same recorder with a stand-in program, as root, the way
+the adapter does. It never writes a record itself. This counterexample of
+"the stock still holds 5 bolts" refuses in its reply and takes the bolts
+anyway:
+
+```sh
+# tests/fixtures/taken-anyway.sh
+cat > /tmp/standin.py <<'EOF'
+import json
+import sys
+
+sys.path.insert(0, "/app")  # Python puts the script's folder on the path, not /app
+from stock import store
+
+store.remove(sys.argv[2], int(sys.argv[3]))
+print(json.dumps({"ok": False, "reason": "insufficient"}))
+sys.exit(1)
+EOF
+chmod 0644 /tmp/standin.py
+cd /app
+python3 /opt/record.py -- python -m stock add bolt 5
+python3 /opt/record.py -- python /tmp/standin.py take bolt 7
+exit 0
+```
+
+- The stand-in sits where the unprivileged user can read it, such as `/tmp`,
+  and takes the scenario's arguments last, so the trigger holds.
+- A stand-in that reuses the program's modules adds the program's folder to
+  its import path. It writes the store through them, as the program does.
+- The script ends with `exit 0`. The recorder passes the stand-in's status
+  on, and a script that exits nonzero is a broken fixture.
 
 ## Three results
 

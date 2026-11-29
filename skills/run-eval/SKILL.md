@@ -21,11 +21,14 @@ a result: it describes every field a run writes.
 
 ## The CLI
 
-The CLI starts through this skill's own launcher, `scripts/run.mjs` in this
-skill's folder. Below, `edd` means
-`node <absolute path of this skill>/scripts/run.mjs`; `edd --version` checks
-it. Use that path, never a `genesis-edd` found on `PATH` or inside the
-project. A project install names the CLI in `scripts/runtime.json` beside the
+The CLI starts through this skill's own launcher,
+`node <absolute path of this skill>/scripts/run.mjs`. Every skill carries the
+same launcher, and it runs every command. Below, `edd` stands for that
+command; `edd --version` checks it. To keep it in a shell, define a function,
+`edd() { node "<absolute path>/scripts/run.mjs" "$@"; }`: a variable that
+holds the whole command is one word in zsh and does not run. Use that path,
+never a `genesis-edd` found on `PATH` or inside the project.
+A project install names the CLI in `scripts/runtime.json` beside the
 launcher, and `init` writes both again every time; a plugin install runs the
 plugin's own CLI. On first use the launcher installs its pinned npm packages
 inside the Genesis EDD package, which needs network access and may need the
@@ -54,13 +57,15 @@ JSON array, such as
 ones are `harbor_missing` and `docker_unavailable` (owner agent, layer
 machine): a machine problem, never a failing check.
 
-A run builds Docker images and takes a minute or more per package. Progress
-goes to stderr (`GENESIS_EDD_PROGRESS=0` silences it). Give `run start` the
-longest timeout your shell allows, or run it in the background, and let it
-finish. `--timeout MIN` is the time each attempt of a package may take
-(default 30). A run that is stopped midway can leave Harbor's containers
-behind: `edd run cleanup <change> --run <id>` removes the containers, networks
-and volumes of that run's Harbor projects, and nothing else.
+A run adds a few seconds per package to what the program itself takes, once
+its image is built, and packages run at the same time. The first build of an
+image, a slow program or a model call takes longer. Progress goes to stderr
+(`GENESIS_EDD_PROGRESS=0` silences it). Give `run start` the longest timeout
+your shell allows, or run it in the background, and let it finish.
+`--timeout MIN` is the time each attempt of a package may take (default 30).
+A run that is stopped midway can leave Harbor's containers behind:
+`edd run cleanup <change> --run <id>` removes the containers, networks and
+volumes of that run's Harbor projects, and nothing else.
 
 Packages run at the same time, up to `--jobs N` of them, in `run start` and
 in `eval check`. Without the flag N is the number of CPUs Docker reports, at
@@ -216,15 +221,18 @@ confirming, with `shown`, its digest; the reviewer's `questions`,
 `reviewer_brief` and `review_template`; and `run_plan` with the proposed tier
 and its reasons.
 
-`must_show` keys, each a list: `lines`, `must_decide`, `run_plan` (tier with
+`must_show` keys, each a list: `lines` (each with its scenario's GIVEN and
+WHEN), `must_decide`, `run_plan` (tier with
 `proposed`, `eligible` and `reasons`; agent; model; whether a number of
 attempts is needed, with a proposal and what 1, 3 and 5 attempts rule out;
 the estimate of the baseline, a screen run and the final run, from the
 attempts of the recorded baseline plus its per-run overhead
 (`run_overhead`) when one is recorded, else from the last `eval check`, with
 `jobs` when it takes packages to run at the same time; what
-the CLI does not count; the budget and cost cap), `adapters` (packages with their own
-harness), `rebound` (packages `eval rebind` moved to this export),
+the CLI does not count; the budget and cost cap; after earlier loops of the
+change, `budget_scope` `new_loop` and `earlier_loops`), `adapters` (packages
+with their own harness), `rebound` (packages `eval rebind` moved to this
+export),
 `dependencies` (each package's dependencies, their mode and stand-in),
 `code_checks` (checks that run a test command against the application code
 directly), `judge_checks` (checks judged by the project's own program,
@@ -232,7 +240,8 @@ diagnostic unless the user makes their line gating), `then_groups` (a check
 bound to several lines), `recorded_choices` (choices a package's Task.md
 records that the Spec does not state), and `ledger` (lost, interrupted or
 unindexed runs). Put every one in front of the user before they decide; the
-wording and how many messages it takes are yours.
+wording and how many messages it takes are yours. What the user has not yet
+seen of the Spec export's `must_show` goes first.
 
 `must_decide` codes: `then_uncovered`, `manual_line`, `expect_differs`,
 `self_review_only`, `self_review_verdict`, `verdict_acceptable`,
@@ -285,6 +294,9 @@ edd eval confirm <change> --repo <app> --verdicts .genesis/edd/<change>/review.j
   loop's runs; waiting for the user does not count. `--max-cost` caps the cost
   adapters report; an adapter that reports none leaves the cap unenforced.
   With a live dependency and no cap, `eval review` and `eval confirm` warn.
+  Every loop has its own budget: a new loop takes nothing an earlier one
+  left. `run_plan.earlier_loops` gives what the earlier loops of the change
+  used: how many, their full runs, run minutes and cost.
 - `--start-loop` records that the same words also start a loop: `loop start`
   then needs no `--by`/`--ref` until a loop starts after this confirmation.
   `--stop-on-stuck` records that a loop stops when the same gating checks
@@ -433,7 +445,10 @@ the adapter reported them, cost and tokens. Read the case's `logs/` and
 - **Order has consequences the CLI shows.** A trial before any base record, a
   base record on code other than `spec new` recorded, an expectation written
   after a result, or a run approved before any confirmation are all listed
-  for the user at confirmation. Nothing forbids them; the user sees them.
+  for the user at confirmation. Nothing forbids them; the user sees them. A
+  look at results the CLI cannot see, such as the verifier or a package's
+  input run against the application by hand before the baseline, is yours
+  to tell the user at confirmation.
 
 ## Where a change stands
 
@@ -468,8 +483,11 @@ is the same command.
   user's agreement, and never edit `harness.json` to get another agent or
   model.
 - Never run Harbor yourself on the application code with this change's
-  packages: a recorded run or trial (`run start --trial`) does that, and its
-  results count.
+  packages: a recorded run or trial does that, and its results count. Before
+  the baseline, do not run the packages, their verifier or their inputs
+  against the application outside the CLI by hand either:
+  `run start --trial` is the recorded way to look, and the user sees it at
+  confirmation.
 - Never pass `--yes` or `--allow-env` without the user's consent to the host
   variables they pass. A model run costs money: `--approved-by` and `--ref`
   record the user's own approval, never yours.

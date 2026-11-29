@@ -180,9 +180,11 @@ Loop
       Writes a run's report (Result and Changes from the records, free Notes).
   loop accept NAME --run ID --by NAME --ref REF
       Records the user's acceptance of a passing run of the loop. Refusals
-      carry must_show.
+      carry must_show. The result lists the files still to commit, as code
+      and as records, and warns when the final review recorded findings.
   loop decline NAME --by NAME --ref REF [--reason TEXT]
-      Records that the user declined; ends the loop.
+      Records that the user declined, with the run they refused; ends the
+      loop when it still runs.
   loop end NAME --reason TEXT [--by NAME --ref REF]
       Ends the running loop.
   loop budget NAME [--max-iterations N] [--max-minutes M] [--max-cost USD] --by NAME --ref REF

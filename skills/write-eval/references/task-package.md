@@ -36,8 +36,11 @@ A package reaches the kit in two ways:
 - **Verifier code is copied.** Harbor uploads only `tests/`, so `eval new`
   copies the kit's `verifier/` into `tests/shared/` of a new package, and
   `eval sync` brings existing packages in line. A copy that differs from the
-  kit is `shared_code_mismatch`, reported once per package with the files
-  that differ, and `eval check`, `eval confirm` and `run start` refuse it.
+  kit, or is missing, is `shared_code_mismatch`, reported once per package
+  with the files, and `eval check`, `eval confirm` and `run start` refuse
+  it. Git does not hold `tests/shared/` or `tests/genesis.sh`: they are
+  copies, and `.genesis/edd/.gitignore` lists them. On a clone, `eval sync`
+  writes them back, and the package has the digests its records name.
 
 Put a file in the kit when a second package would otherwise repeat it. Keep
 one package's exact input, its expected results and its scenario settings in

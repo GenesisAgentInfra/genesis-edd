@@ -190,6 +190,22 @@ test('spec export shows the user each requirement with its source and every scen
   assert.equal(readFileSync(file, 'utf8').includes('state: confirmed'), true);
 });
 
+test('spec export lists an outcome that several scenarios share once, and keeps it in each scenario', (t) => {
+  const shared = '本次提交发送的成功通知数量为零';
+  const { repo } = authored(t, `${fixture}
+#### Scenario: 提交超时
+
+- **WHEN** 报告提交超时
+- **THEN** ${shared}
+- **AND** 记录一次超时
+`);
+  const exported = exportSpec(repo, NAME);
+  for (const requirement of [exported.must_show.requirements[0], exported.review[0]]) {
+    assert.deepEqual(requirement.outcomes, [shared, '记录一次超时']);
+    assert.deepEqual(requirement.scenarios.map((scenario) => scenario.then), [[shared], [shared, '记录一次超时']]);
+  }
+});
+
 test('an open question that names requirements holds back only those, and the export lists them with the questions', (t) => {
   const { repo, file } = authored(t);
   const asked = 'Does a retried submission count as one?';

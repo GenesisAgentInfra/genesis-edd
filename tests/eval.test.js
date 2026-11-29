@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ROOT, listFiles, readJSON } from '../src/project.js';
+import { ROOT, listFiles, readJSON, uncommittedArtifacts } from '../src/project.js';
 import { exportSpec, specRequirements } from '../src/spec.js';
-import { evalSnapshot, isLive, kitSettings, legacyPackages, manualLines, newEval, thenKey, validateEval } from '../src/eval.js';
+import { evalSnapshot, isLive, kitSettings, legacyPackages, manualLines, newEval, syncEval, thenKey, validateEval } from '../src/eval.js';
 import { checkEval, startRun } from '../src/run.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
-  CHANGE, FIXTURES, SPECS, actionOf, assertGapShape, assertNoRoutes, cli, confirmChecks, dropCheck, editChecks, legacyWarning, readyProject, toLegacy,
+  CHANGE, FIXTURES, SPECS, actionOf, assertGapShape, assertNoRoutes, cli, commit, confirmChecks, dropCheck, editChecks, git, legacyWarning, readyProject, toLegacy,
   writeExpectations, writeFixtureScripts, writeSpec,
 } from './helpers/edd.js';
 
@@ -854,6 +855,50 @@ test('the eval snapshot lists every file a run executes of each package and the 
 
 // What a package checks (check_digest), which a reviewer's verdicts carry
 // over on, leaves out Python caches as every other digest of the package does.
+test('Git does not hold a package\'s copies of the shipped helper and the kit\'s verifier code: on a clone eval validate names them as missing, and eval sync writes them back with the same digests', (t) => {
+  const { repo } = readyProject(t, { commit: false, check: false });
+  const verifier = path.join(repo, '.genesis/edd/harness/verifier');
+  mkdirSync(verifier, { recursive: true });
+  writeFileSync(path.join(verifier, 'count.py'), 'def count(notices):\n    return len(notices)\n');
+  syncEval(repo, CHANGE);
+  // The first eval check writes the ignore rules; the commit comes after it.
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  commit(repo, 'Add the application, its evals and their kit');
+  const copies = [FAILURE, SUCCESS].flatMap((id) => ['tests/genesis.sh', 'tests/shared/count.py'].map((file) => `.genesis/edd/${CHANGE}/evals/${id}/${file}`));
+  assert.ok(copies.every((file) => existsSync(path.join(repo, file))));
+  const tracked = git(repo, ['ls-files', '--', '.genesis/edd']).split('\n');
+  assert.deepEqual(copies.filter((file) => tracked.includes(file)), []);
+  // Everything else of a package and the kit is in Git, the ignore rules too.
+  for (const file of ['.genesis/edd/.gitignore', '.genesis/edd/harness/verifier/count.py', `.genesis/edd/${CHANGE}/evals/${FAILURE}/tests/test.sh`, `.genesis/edd/${CHANGE}/evals/${FAILURE}/tests/checks.json`]) {
+    assert.ok(tracked.includes(file), file);
+  }
+  assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=all']), '');
+  // Nothing counts them as files still to commit, or as files a rule wrongly keeps out.
+  assert.deepEqual(uncommittedArtifacts(repo, CHANGE), []);
+  assert.deepEqual(validateEval(repo, CHANGE).warnings.filter((warning) => warning.includes('Git ignores')), []);
+  const { task_digest: tasks, run_digest: runs } = evalSnapshot(repo, CHANGE);
+
+  const clone = path.join(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-clone-')), 'project');
+  t.after(() => rmSync(path.dirname(clone), { recursive: true, force: true }));
+  git(repo, ['clone', '-q', repo, clone]);
+  assert.ok(copies.every((file) => !existsSync(path.join(clone, file))));
+  const gaps = validateEval(clone, CHANGE).gaps.filter((gap) => gap.code === 'shared_code_mismatch');
+  assert.deepEqual(gaps.map((gap) => [gap.case, gap.files]), [[FAILURE, ['tests/genesis.sh', 'tests/shared/count.py']], [SUCCESS, ['tests/genesis.sh', 'tests/shared/count.py']]]);
+  assert.ok(gaps.every((gap) => gap.mismatches.every((entry) => entry.actual === null && entry.expected !== null)));
+  assert.equal(gaps[0].message, `${FAILURE}: tests/genesis.sh, tests/shared/count.py are missing: the package's copies of the shipped helper or of the kit's verifier/ folder. Git does not keep these copies, so a clone starts without them. \`eval sync\` writes them into the package.`);
+  assert.notDeepEqual(evalSnapshot(clone, CHANGE).run_digest, runs);
+
+  const synced = syncEval(clone, CHANGE);
+  assert.deepEqual(synced.written.map((entry) => [entry.case, entry.files, entry.run_digest.to]),
+    [FAILURE, SUCCESS].map((id) => [id, ['tests/genesis.sh', 'tests/shared/count.py'], runs[id]]));
+  const restored = evalSnapshot(clone, CHANGE);
+  assert.deepEqual([restored.task_digest, restored.run_digest], [tasks, runs]);
+  for (const file of copies) assert.equal(readFileSync(path.join(clone, file), 'utf8'), readFileSync(path.join(repo, file), 'utf8'), file);
+  assert.deepEqual(validateEval(clone, CHANGE).gaps.filter((gap) => gap.code === 'shared_code_mismatch'), []);
+  // The copies written back are not offered to Git.
+  assert.equal(git(clone, ['status', '--porcelain', '--untracked-files=all']), '');
+});
+
 test('the check digest of a package leaves out Python caches in the kit\'s verifier/', (t) => {
   const { repo } = readyProject(t);
   const before = evalSnapshot(repo, CHANGE).check_digest;

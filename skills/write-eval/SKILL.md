@@ -41,7 +41,7 @@ Outputs:
 | Path | What it holds | In Git |
 | --- | --- | --- |
 | `.genesis/edd/harness/` | The kit: `harness.json`, `PROJECT.md`, the adapter, `environment/`, `verifier/` | yes |
-| `.genesis/edd/<change>/evals/<case>/` | One package per scenario ([references/task-package.md](references/task-package.md)) | yes |
+| `.genesis/edd/<change>/evals/<case>/` | One package per scenario ([references/task-package.md](references/task-package.md)) | yes, except `tests/genesis.sh` and `tests/shared/`, the copies `eval sync` writes |
 | `.genesis/edd/<change>/spec-drafts/` | The Spec drafts packages were written against | yes |
 | `.genesis/edd/<change>/review.json` | The reviewer's answers ([references/review.md](references/review.md)) | yes |
 | `.genesis/edd/<change>/checks/<case>/` | What `eval check` proved, with Harbor's logs | no, this machine only |
@@ -52,9 +52,13 @@ An author never declares them.
 ## Running the CLI
 
 Start the CLI through this skill's own launcher:
-`node <absolute path of this skill>/scripts/run.mjs`. Below, `edd` stands for
-that command. `edd --version` shows the version. The launcher finds the CLI
-in one of two ways:
+`node <absolute path of this skill>/scripts/run.mjs`. Every skill carries the
+same launcher, and it runs every command. Below, `edd` stands for that
+command. To keep it in a shell, define a function,
+`edd() { node "<absolute path>/scripts/run.mjs" "$@"; }`: a variable that
+holds the whole command is one word in zsh and does not run.
+`edd --version` shows the version. The launcher finds the CLI in one of two
+ways:
 
 - through `scripts/runtime.json`, which `init` writes on every run;
 - in a plugin install, from the package that holds the skill.
@@ -75,16 +79,24 @@ package does not clear it.
 A `LOCAL.md` beside this file, when present, holds the project's own
 additions to this skill. Read it too. `init` never writes or changes it.
 
-References: [task-package.md](references/task-package.md) gives the layout
-and `checks.json`. [harbor.md](references/harbor.md) covers the adapter,
-Compose, sealing and steps. [environment.md](references/environment.md) is
-about choosing how each dependency is provided, and
-[verifier.md](references/verifier.md) about `tests/test.sh` and fixtures.
-[review.md](references/review.md) covers counterexamples, verdicts and what
-the confirmation checks. [examples/reportbot](examples/reportbot/README.md)
-is a complete kit with two packages that ran.
-[assets/record.py](assets/record.py) is a recorder for lines about the
-program's reply.
+References, and when each is needed:
+
+- [task-package.md](references/task-package.md) gives the layout and
+  `checks.json`. Its parts on multi-step packages, judges, code tests and
+  checks.json 1.0 matter only to a package that uses them.
+- [harbor.md](references/harbor.md) covers the adapter, Compose, sealing and
+  steps, and [verifier.md](references/verifier.md) `tests/test.sh` and
+  fixtures. Every package needs both.
+- [environment.md](references/environment.md) is needed when the program has
+  an external dependency: it is about how each one is provided.
+- [review.md](references/review.md) is the reviewer's: counterexamples,
+  verdicts and what the confirmation checks. An author needs its "Which lines
+  need a counterexample".
+- [examples/reportbot](examples/reportbot/README.md) is a complete kit with
+  two packages that ran, for a program with a stand-in service.
+- [assets/record.py](assets/record.py) is a recorder for lines about the
+  program's reply. [harbor.md](references/harbor.md#the-adapter) shows a
+  command-line program that uses it.
 
 ## What must exist and hold
 
@@ -283,8 +295,11 @@ traps you met.
   lists the others as `stale`, with why, and exits 1 while there are any. A
   re-binding is shown to the user at confirmation (`package_rebound`).
 - `edd eval sync <change> [--case <id>]...` writes the shipped helper and the
-  kit's `verifier/` into packages where they differ, and removes copies under
-  a step's `tests/`. It changes those packages.
+  kit's `verifier/` into packages where they differ or are missing, and
+  removes copies under a step's `tests/`. It changes those packages. Git does
+  not hold these copies, so a clone runs it once: the packages then have the
+  digests their records name, as long as the installed release ships the
+  same helper.
 - `edd eval check <change> [--case <id>]... [--timeout <minutes>] [--jobs <n>]`
   proves each package through Harbor in local Docker, with up to `--jobs`
   Harbor calls at the same time (by default the CPUs Docker reports, at most
@@ -312,11 +327,13 @@ traps you met.
   answer template, `must_decide` and `must_show`: the data the user must see
   before confirming. See [review.md](references/review.md).
 
-`eval check` takes a minute or more per package. Give it the longest timeout
-your shell tool allows, or run it in the background and wait. Run again
-after a stop: proved packages are kept. A stopped check can leave Harbor's
-containers running. Their compose project names start with the package id,
-cut to 32 characters. `docker compose ls --all` lists them, and
+Each Harbor call of `eval check` adds a few seconds to what its fixture
+takes, and calls run at the same time. An image that has to build first can
+take minutes. Give it the longest timeout your shell tool allows, or run it
+in the background and wait. Run again after a stop: proved packages are
+kept. A stopped check can leave Harbor's containers running. Their compose
+project names start with the package id, cut to 32 characters.
+`docker compose ls --all` lists them, and
 `docker compose -p <project> down` removes one.
 
 To see how a package behaves with the real adapter before it is proved, use
@@ -349,7 +366,7 @@ that trial at confirmation (`trial_before_baseline`).
 | `draft_bound` | agent, package | The package is bound to the current Spec draft | `eval confirm`, runs |
 | `case_draft` | user, spec | `status: draft`: an expectation the Spec does not state | `eval confirm` |
 | `integration_pending` | agent, package (kit when only the adapter is missing) | Not runnable yet. `missing` lists `instruction`, `environment`, `verifier`, `kit`, `fixtures` and `review` (full tier), or `check`. | runs skip the package |
-| `shared_code_mismatch` | agent, package | `tests/genesis.sh` or `tests/shared/` differs from the shipped helper or the kit's `verifier/`. One gap per package, naming the files that differ. | `eval check`, `eval confirm`, `run start` |
+| `shared_code_mismatch` | agent, package | `tests/genesis.sh` or `tests/shared/` differs from the shipped helper or the kit's `verifier/`, or is missing, as on a clone. One gap per package, naming the files. | `eval check`, `eval confirm`, `run start` |
 | `network_undeclared` | agent, package | Not sealed, and no live dependency declared | `eval confirm` |
 | `line_unproven` | agent, package | Light tier: a gating line with neither a real failure before the change nor a proved counterexample. Either tier: a line whose judge check the user made gating, with no such proof. | `eval confirm`, `loop accept` |
 | `then_unbound` | agent, package | A package still in `checks.json` 1.0 | `eval confirm`, `loop start` |
@@ -398,9 +415,10 @@ In any project, application code written after `spec new` makes the baseline
 run on other code than `spec new` recorded, and `eval review` lists that for
 the user (`code_changed_before_baseline`). Here that is the skeleton. In an
 existing project it is often the `.dockerignore` line alone, since the file
-decides what enters the image. Add that line before `spec new` when the
-packages build from the project root. Added later, tell the user before the
-baseline.
+decides what enters the image. Add that line, and only that line, before
+`spec new` when the packages build from the project root. Any other exclusion
+changes every Docker build of the project and is the user's call. Added
+later, tell the user before the baseline.
 
 ## Where a change stands
 
@@ -420,10 +438,14 @@ Its `actions` list every allowed command with `blocked_by`, `needs` and
 
 ## What the user must hear
 
+The `must_show` of the Spec export comes first when the user has not seen it
+for this export.
+
 Before the user confirms the checks, `eval review`'s `must_show` must be in
 front of them. It holds:
 
-- every line with its checks, verdict and proof;
+- every line with the GIVEN and WHEN of its scenario, its checks, verdict
+  and proof;
 - `must_decide`;
 - the run plan with the tier and its reasons;
 - dependencies and their stand-ins;
@@ -494,7 +516,8 @@ These hold whatever path you take.
   evidence store directly.
 - An adapter binds dependencies and passes input and output through. It
   never decides an answer or acts for the program, and it does nothing but
-  start the program.
+  start the program, once for each command of the scenario's input. It never
+  turns a crash of the program into an execution error.
 - Never copy the application, an expected result, `tests/` or `solution/`
   into the program's image or workspace. Reference secrets as `${VAR}` and
   never store their values. An eval never writes to production. Do not
@@ -508,7 +531,10 @@ These hold whatever path you take.
 - Never record `--by` or `--ref` for a decision the user did not make.
 - Do not change application code before the baseline unless the user knows.
 - Do not run Harbor directly on application code for this change's packages.
-  A recorded trial run is the way to look.
+  Before the baseline, do not run the packages, their verifier or their
+  inputs against the application outside the CLI by hand either:
+  `run start --trial` is the recorded way to look, and the user sees it at
+  confirmation.
 - Never pass `--yes` or `--allow-env` without the user's consent.
 - Do not stop a running `eval check` midway unless the user asks. Do not
   retry a refused command unchanged: read its gaps.

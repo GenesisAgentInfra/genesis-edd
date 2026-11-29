@@ -1130,8 +1130,10 @@ export function sharedCodeMismatches(repo, name, ids) {
 // kit's verifier/ folder to tests/shared/ where they differ, and removes a
 // genesis.sh or shared/ under a step's tests/, which would stand in for them
 // in that step. Each package written changes, its run digest included, so a
-// confirmation or a loop sees a changed package. { change, written: [{ case,
-// files, removed, run_digest: { from, to } }], unchanged }.
+// confirmation or a loop sees a changed package, unless the copies were only
+// missing, as on a clone (Git does not hold them): then the digest is again
+// the one recorded. { change, written: [{ case, files, removed, run_digest:
+// { from, to } }], unchanged }.
 export function syncEval(repo, name, options = {}) {
   const root = path.join(eddDirectory(repo, name), 'evals');
   const items = readCases(root);
@@ -1163,7 +1165,7 @@ export function syncEval(repo, name, options = {}) {
   }
   return {
     change: name, written, unchanged,
-    note: written.length ? 'A package written here is a changed package: its run digest is new, so a confirmation or a loop that covered it no longer does.' : 'Every package already holds the shipped helper and the kit\'s verifier code.',
+    note: written.length ? 'A package written here has another run digest than before (run_digest). A confirmation or a loop covers it when the new digest is the one it recorded, as on a clone, where these copies were missing; otherwise it no longer does.' : 'Every package already holds the shipped helper and the kit\'s verifier code.',
     suggestion: written.length ? { command: ['eval', 'validate', name, '--repo', repo], why: 'shows each package as it is now' } : null,
   };
 }
@@ -2523,8 +2525,15 @@ export function validateEval(repo, name) {
     }
     const own = mismatches.filter((entry) => entry.case === item.id);
     if (own.length) {
+      // A copy that is not there, as on a clone: Git does not hold these copies.
+      const missing = own.filter((entry) => entry.actual === null && entry.expected !== null);
+      const differing = own.filter((entry) => !missing.includes(entry));
+      const named = (entries) => entries.map((entry) => entry.file).join(', ');
       gaps.push(gapOf('shared_code_mismatch', 'package', 'agent', 'artifact',
-        `${item.id}: ${own.map((entry) => entry.file).join(', ')} ${own.length === 1 ? 'differs' : 'differ'} from the shipped helper and the kit's verifier/ folder, so the package would not run the shared verifier code a review reads. Shared verifier code is edited in the kit; \`eval sync\` writes it into the package.`,
+        `${item.id}: ${[
+          ...(missing.length ? [`${named(missing)} ${missing.length === 1 ? 'is' : 'are'} missing: the package's ${missing.length === 1 ? 'copy' : 'copies'} of the shipped helper or of the kit's verifier/ folder. Git does not keep these copies, so a clone starts without them. \`eval sync\` writes ${missing.length === 1 ? 'it' : 'them'} into the package.`] : []),
+          ...(differing.length ? [`${named(differing)} ${differing.length === 1 ? 'differs' : 'differ'} from the shipped helper and the kit's verifier/ folder, so the package would not run the shared verifier code a review reads. Shared verifier code is edited in the kit; \`eval sync\` writes it into the package.`] : []),
+        ].join(' ')}`,
         { case: item.id, path: where, files: own.map((entry) => entry.file), mismatches: own }));
     }
     if (!record(item.checks)) continue;

@@ -272,11 +272,12 @@ export function specRequirements(specs) {
 
 // Each requirement beside the words it rests on, for the user to read, with
 // every scenario's GIVEN, WHEN and THEN lines: a boundary can sit in the setup
-// as well as in the outcome. The CLI cannot judge whether a quote really
+// as well as in the outcome. outcomes lists each distinct THEN line once, in
+// the order of its first scenario. The CLI cannot judge whether a quote really
 // states a requirement; a person can.
 const reviewOf = (requirements) => requirements.map(({ id, basis, scenarios, ...rest }) => ({
   requirement: id, ...rest, basis: { source: basis.source, kind: basis.kind, quote: basis.quote },
-  outcomes: scenarios.flatMap((scenario) => scenario.then),
+  outcomes: [...new Set(scenarios.flatMap((scenario) => scenario.then))],
   scenarios: scenarios.map(({ name, given, when, then }) => ({ name, given, when, then })),
 }));
 export const specReview = (specs, excluded = []) => reviewOf(specRequirements(specs).filter((requirement) => !excluded.includes(requirement.id)));
@@ -849,7 +850,7 @@ export function handoffStatus({ file, handoff }) {
 const EXPORT_LOG = 'exports.jsonl';
 const exportLogFile = (repo, name) => localPath(repo, `openspec/changes/${name}/${EXPORT_LOG}`);
 
-function readExportLog(repo, name) {
+export function readExportLog(repo, name) {
   const file = exportLogFile(repo, name);
   if (!existsSync(file)) return { entries: [], broken: [] };
   const entries = [];

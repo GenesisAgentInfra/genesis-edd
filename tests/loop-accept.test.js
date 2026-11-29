@@ -231,6 +231,8 @@ test('a .gitignore that ignores .genesis/ is named in eval new, eval validate, l
   assert.equal(accepted.committed, false);
   // The packages were committed before the rule; only what Git does not hold is listed.
   assert.deepEqual(accepted.uncommitted, ['.genesis/edd/.gitignore', `${edd}/accepted.json`, `${edd}/baseline-expectations.json`, `${edd}/reports/`]);
+  // The accepted code is in Git already: only the change's records are left.
+  assert.deepEqual([accepted.uncommitted_code, accepted.uncommitted_records], [[], accepted.uncommitted]);
   const status = loopStatus(repo, CHANGE);
   assert.equal(status.phase, 'done');
   assert.deepEqual([status.situation.committed, status.situation.uncommitted], [false, accepted.uncommitted]);
@@ -403,6 +405,27 @@ test('the final review offers a Genesis review that includes untracked files, an
   // loop-start.patch holds them.
   assert.deepEqual([review.uncommitted_at_start, review.start_patch], [['app/wip.txt'], `.genesis/edd/${CHANGE}/loop-start.patch`]);
   assert.ok(existsSync(path.join(repo, review.start_patch)));
+  // The start code a reviewer rebuilds outside the project: its commit and the patch.
+  assert.deepEqual(review.start_code, { commit: loop.base_commit, patch: review.start_patch });
+});
+
+test('the final review always gives where the start code is, and a reviewer rebuilds it outside the project from that', (t) => {
+  const project = inLoop(t);
+  const { repo } = project;
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  fullRun(repo);
+  const { review } = loopStatus(repo, CHANGE);
+  // Everything was committed when the loop started: the commit holds all of the start code.
+  assert.deepEqual([review.start_code, review.start_patch, review.uncommitted_at_start], [{ commit: project.loop.base_commit, patch: null }, undefined, undefined]);
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-start-code-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const before = git(repo, ['status', '--porcelain']);
+  const archived = spawnSync('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', repo, review.start_code.commit, scratch], { encoding: 'utf8' });
+  assert.equal(archived.status, 0, archived.stderr);
+  // The rebuilt tree is the code before the change, and the project is as it was.
+  assert.deepEqual(JSON.parse(readFileSync(path.join(scratch, 'app/results.json'), 'utf8')), BEFORE);
+  assert.equal(existsSync(path.join(scratch, 'app/handler.txt')), false);
+  assert.equal(git(repo, ['status', '--porcelain']), before);
 });
 
 test('a head run past the loop budget is refused before Harbor, and loop accept of a passing run made within it records the budget and what was used', (t) => {
@@ -540,6 +563,8 @@ test('the final review of a loop that started before the first commit names loop
   assert.equal(review.start_patch, `.genesis/edd/${CHANGE}/loop-start.patch`);
   assert.ok(existsSync(path.join(repo, review.start_patch)));
   assert.ok(review.uncommitted_at_start.includes('app/results.json'), JSON.stringify(review.uncommitted_at_start));
+  // No commit holds the start code: the patch is all of it.
+  assert.deepEqual(review.start_code, { commit: null, patch: review.start_patch });
 });
 
 test('the final review names every file that was already uncommitted when the loop started', (t) => {

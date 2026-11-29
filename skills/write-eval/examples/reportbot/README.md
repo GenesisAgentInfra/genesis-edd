@@ -10,7 +10,7 @@ submission returns. The two requirements are in
 `openspec/changes/report-submission-notifications/specs/`.
 
 ```text
-.dockerignore                         only the program and its sample report enter the image
+.dockerignore                         the .genesis line, and nothing else
 reportbot/__main__.py                 the program, before the change
 .genesis/edd/
 ├── harness/                          the project kit
@@ -40,8 +40,12 @@ reportbot/__main__.py                 the program, before the change
   a pass.
 - The ledger is written by the service, mounted read-only in `main`, and
   readable by root only. The program runs as `nobody`.
-- The program exits 1 after a rejected submission. The adapter treats that as
-  normal and raises only on a crash.
+- The program exits 1 after a rejected submission. The adapter raises only
+  when the program could not be started. A crash is a result of the code,
+  and the verifier judges what the ledger shows.
+- `.dockerignore` holds the `.genesis` line alone, so expected results stay
+  out of the build. The Dockerfile names what enters the image. Other
+  exclusions are the project owner's call.
 - The compose network is `internal`. `network_mode` in `task.toml` stays
   `public`, because the isolation is done in the compose file.
 - Each `Task.md` records the one choice the Spec does not make: which HTTP
@@ -57,6 +61,11 @@ With Harbor 0.26 in local Docker, and again with Harbor 0.27.0:
 | `run start --baseline --expect …` | `submit-failure-s1` c1 `fail`, `submit-success-s1` c1 `pass`; no mismatch |
 | the fix: notify only after a 2xx response | 4 lines in `reportbot/__main__.py` |
 | `run start` | verdict `pass`; c1 `fail` to `pass` and c1 `pass` to `pass`, both `holds` |
+
+When these runs were made, the adapter also raised on a traceback or an
+unexpected exit status, and `.dockerignore` let only the program and its
+sample report through. Neither changed a result: nothing crashed, and the
+Dockerfile copies the same two paths.
 
 The packages ran as checks.json 1.0. They are shown in 1.1, which names the
 THEN line each check verifies (`then`) and says who wrote each fixture and what

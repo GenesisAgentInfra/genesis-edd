@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { digest, readJSON, requireProject } from './project.js';
 import { recordedCode } from './spec.js';
@@ -9,7 +9,8 @@ import {
 } from './eval.js';
 import {
   CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
-  ledgerState, ledgerText, lineProofs, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults, sharedMismatches, usableRun,
+  ledgerState, ledgerText, lineProofs, loopRecordOf, ofLoop, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults,
+  sharedMismatches, usableRun, usageOfRuns,
 } from './run.js';
 import { baselinePackagesDiffer, baselinePlanDiffers, changedFiles, loopPhase, loopStatus } from './loop.js';
 
@@ -38,6 +39,12 @@ const clean = ({ route, resume, ...rest }) => rest;
 // Where the loop of loop.json stands, or null when its status cannot be read.
 const phaseOf = (repo, name) => {
   try { return loopPhase(loopStatus(repo, name)); } catch { return null; }
+};
+// Where the loop of this Spec export stands, read once for a review: null
+// without one.
+const loopPhaseOf = (state) => {
+  if (state.phase === undefined) state.phase = state.loop ? phaseOf(state.repo, state.name) : null;
+  return state.phase;
 };
 const lineKey = (id, then) => `${id}\n${thenKey(then)}`;
 // Files named in a message: the first ten, then how many more.
@@ -294,17 +301,31 @@ function carried(state, row) {
   return line ? { verdict: line.verdict ?? null, note: line.note ?? null, origin: source.review?.origin ?? null } : null;
 }
 
+// The answer review.json holds for a line, for this Spec export and the
+// package as it is now, when a second reader gave it (review.origin review),
+// or null. A verdict the author gave alone stays a question, so a second
+// reader is never handed it as theirs.
+function answered(state, row) {
+  const answers = state.answers;
+  if (!isRecord(answers) || !Array.isArray(answers.lines) || answers.spec !== state.spec || answers.review?.origin !== 'review') return null;
+  const line = answers.lines.find((entry) => isRecord(entry) && entry.package === row.case && nonempty(entry.then) && thenKey(entry.then) === thenKey(row.then)
+    && VERDICTS.includes(entry.verdict) && answersPackage(entry, state, row.case));
+  return line ? { verdict: line.verdict, note: line.note ?? null } : null;
+}
+
 // The review.json eval confirm reads, as eval review proposes it. Each
 // answer names its package by its run_digest, which a counterexample added
 // to the package leaves as it was: the reviewer can write the counterexamples
-// and answer from the same review.
+// and answer from the same review. A line keeps the verdict it carries over
+// from a confirmation, else the one review.json already holds for it
+// (answered), so only what is still unanswered is asked.
 function template(state) {
   const revised = revisedPackages(state);
   return {
     schema_version: '1.0', spec: state.spec,
     review: { origin: null, note: null },
     lines: state.lines.map((row) => {
-      const before = carried(state, row);
+      const before = carried(state, row) ?? answered(state, row);
       return { package: row.case, then: row.then, run_digest: state.snapshot.run_digest?.[row.case] ?? null, verdict: before?.verdict ?? null, note: before?.note ?? null };
     }),
     ...(revised.length ? { packages: revised.map((entry) => ({ package: entry.id, run_digest: state.snapshot.run_digest?.[entry.id] ?? null, loosens: null, note: null })) } : {}),
@@ -391,6 +412,33 @@ const NOT_COUNTED = [
   'model calls, which fixtures do not make; the baseline shows their cost',
 ];
 
+// What the loops this change already had used, as `loop start` counts each
+// loop: its head runs from its start until the next loop started, the trials
+// made in it, and its runs whose record is lost or that never finished.
+// { loops, iterations (full head runs), run_minutes, cost_usd }; minutes and
+// cost are null when no record says. Null for a change with no loop yet, and
+// while its loop is live: a confirmation leaves that loop its budget.
+function earlierLoops(state) {
+  if (loopPhaseOf(state) === 'live') return null;
+  const record = loopRecordOf(state.repo, state.name);
+  if (!nonempty(record?.started_at)) return null;
+  const chain = [...(Array.isArray(record.previous) ? record.previous : []), record].filter((entry) => isRecord(entry) && nonempty(entry.started_at));
+  const spent = new Map();
+  for (const [index, entry] of chain.entries()) {
+    const until = chain[index + 1]?.started_at ?? null;
+    for (const run of state.runs) {
+      const own = ofLoop(run, entry) || ((isTrial(run) || (run.side === 'head' && !usableRun(run))) && run.loop?.started_at === entry.started_at);
+      if (own && (until === null || run.started_at < until)) spent.set(run.run_id, run);
+    }
+  }
+  const runs = [...spent.values()];
+  // A lost run spends the minutes its index entry kept.
+  const usage = usageOfRuns(state.runsDirectory, runs.map((run) => (isLost(run) && !isRecord(run.usage)
+    ? { ...run, usage: { minutes: typeof run.minutes === 'number' ? run.minutes : null, attempts: 0, reported: 0 } } : run)));
+  return { loops: chain.length, iterations: runs.filter((run) => run.side === 'head' && usableRun(run) && (run.scope ?? 'full') === 'full').length,
+    run_minutes: usage.minutes ?? null, cost_usd: usage.cost_usd ?? null };
+}
+
 // The proposed run plan: its tier, which packages vary, the agent and the
 // model, whether the user must fix a number of attempts and, only then, what
 // 1, 3 and 5 attempts rule out, and how long the baseline, a screen run and
@@ -398,7 +446,9 @@ const NOT_COUNTED = [
 // start` estimates them, with its per-run overhead (run_overhead), else by
 // those of the last eval check. The estimate counts only ready packages;
 // estimate_missing names the others. The budget is the one eval confirm
-// records without budget flags.
+// records without budget flags. After earlier loops of the change it is the
+// next loop's own (budget_scope new_loop), and earlier_loops says what those
+// loops used.
 function runPlan(repo, name, state) {
   const confirmed = state.latest?.run_plan ?? null;
   const settings = planSettings(state);
@@ -409,6 +459,7 @@ function runPlan(repo, name, state) {
   const counts = needs.needed ? [1, 3, 5] : [1];
   const estimates = counts.map((attempts) => ({ attempts, ...estimateRuns(repo, name, { base: state.base, plan: { attempts }, cases: state.evals.cases }) }));
   const missing = state.evals.cases.filter((item) => item.integration?.state !== 'ready').map((item) => item.id);
+  const earlier = earlierLoops(state);
   return {
     tier, live: needs.live, undeclared: needs.undeclared, agent: light ? state.kit.agent : settings.agent, model, attempts_needed: needs.needed,
     // Without a package that varies, the number of attempts changes nothing,
@@ -422,6 +473,7 @@ function runPlan(repo, name, state) {
     // How many packages the estimate takes to run at the same time, when more than one.
     ...(estimates[0].jobs ? { jobs: estimates[0].jobs } : {}), estimate_missing: missing, not_counted: NOT_COUNTED,
     budget: budgetFor(confirmed, tier.proposed),
+    ...(earlier ? { budget_scope: 'new_loop', earlier_loops: earlier } : {}),
     confirmed,
   };
 }
@@ -630,7 +682,7 @@ function sharedGaps(state) {
     const own = mismatches.filter((entry) => (!entry.case || entry.case === id) && !covered(id, entry));
     if (!own.length) return [];
     const files = own.map(fileOf).filter(Boolean);
-    return [{ ...gap('shared_code_mismatch', `${id}: tests/genesis.sh or tests/shared/ differs from the shipped helper or the kit's verifier/ folder${files.length ? ` (${files.join(', ')})` : ''}, so the reviewer's verdicts would rest on other verifier code than the package runs. \`eval sync\` writes the shared code into the package.`, 'agent', 'artifact', 'package'),
+    return [{ ...gap('shared_code_mismatch', `${id}: tests/genesis.sh or tests/shared/ differs from the shipped helper or the kit's verifier/ folder, or is missing, as on a clone${files.length ? ` (${files.join(', ')})` : ''}, so the reviewer's verdicts would rest on other verifier code than the package runs. \`eval sync\` writes the shared code into the package.`, 'agent', 'artifact', 'package'),
       case: id, ...(files.length ? { files } : {}), mismatches: own, suggestion: syncSuggestion(state) }];
   });
 }
@@ -785,7 +837,12 @@ function mustDecideOf(state, lines) {
   }
   // Packages written for another Spec, or a draft, that `eval rebind` bound
   // to this export because their scenario read the same.
-  const rebound = reboundPackages(state);
+  // A re-binding a confirmation of this export recorded is decided while the
+  // packages are the ones confirmed; must_show.rebound still lists it.
+  const recordedRebound = match?.matches ? state.entries.filter((entry) => entry.spec?.sha256 === state.spec)
+    .flatMap((entry) => (Array.isArray(entry.must_decide) ? entry.must_decide : []).filter((item) => item?.code === 'package_rebound').flatMap((item) => item.packages ?? [])) : [];
+  const rebound = reboundPackages(state).filter((entry) => !recordedRebound.some((was) => was?.package === entry.package && was.to === entry.to
+    && (was.from?.sha256 ?? null) === (entry.from?.sha256 ?? null)));
   if (rebound.length) {
     const why = (entry) => (entry.basis === 'recorded_digest' ? 'by the digest the package recorded of its scenario, since the earlier text could not be read'
       : entry.basis === 'kept_draft' ? 'against the kept Spec draft it was written for' : 'against the export it was written for');
@@ -815,12 +872,21 @@ function mustDecideOf(state, lines) {
   return mustDecide;
 }
 
+// The GIVEN and WHEN lines of a line's scenario, as the Spec export holds
+// them: what the line is true of.
+function setupOf(state, row) {
+  const requirements = (state.handoff?.handoff ?? state.handoff)?.requirements;
+  const scenario = (Array.isArray(requirements) ? requirements : []).find((entry) => entry?.id === row.requirement)?.scenarios?.find((entry) => entry?.name === row.scenario);
+  return { given: Array.isArray(scenario?.given) ? scenario.given : [], when: Array.isArray(scenario?.when) ? scenario.when : [] };
+}
+
 // What the user sees before a confirmation, as data; the wording is the
-// agent's. A confirmation records its digest (shown).
+// agent's. A confirmation records its digest (shown). Each line comes with
+// the GIVEN and WHEN of its scenario.
 function mustShowOf(state, lines, mustDecide, plan) {
   const gatingJudges = new Set(Array.isArray(state.latest?.judge_gating) ? state.latest.judge_gating : []);
   return {
-    lines: lines.map((row) => ({ package: row.package, requirement: row.requirement, scenario: row.scenario, then: row.then, status: row.status, checks: row.checks,
+    lines: lines.map((row) => ({ package: row.package, requirement: row.requirement, scenario: row.scenario, ...setupOf(state, row), then: row.then, status: row.status, checks: row.checks,
       verdict: row.review?.verdict ?? null, verdict_origin: row.review?.origin ?? null, carried: row.review?.carried ?? false, baseline: row.baseline,
       proof: row.proof ? { sources: row.proof.sources, baseline: row.proof.baseline, counterexamples: row.proof.counterexamples, ...(row.proof.missing ? { missing: row.proof.missing } : {}) } : null,
       ...(row.reason ? { reason: row.reason } : {}) })),
@@ -830,7 +896,8 @@ function mustShowOf(state, lines, mustDecide, plan) {
       attempts: { needed: plan.attempts_needed, live: plan.live, undeclared: plan.undeclared, ...(plan.proposal ? { proposal: plan.proposal, strength: plan.strength } : {}) },
       estimate: plan.estimate, basis: plan.basis, ...(plan.run_overhead ? { run_overhead: plan.run_overhead } : {}), ...(plan.jobs ? { jobs: plan.jobs } : {}),
       estimate_missing: plan.estimate_missing, not_counted: plan.not_counted,
-      budget: plan.budget, cost_cap: typeof plan.budget?.max_cost_usd === 'number' ? plan.budget.max_cost_usd : null }],
+      budget: plan.budget, cost_cap: typeof plan.budget?.max_cost_usd === 'number' ? plan.budget.max_cost_usd : null,
+      ...(plan.earlier_loops ? { budget_scope: plan.budget_scope, earlier_loops: plan.earlier_loops } : {}) }],
     adapters: ownAdapters(state),
     rebound: reboundPackages(state),
     dependencies: dependenciesOf(state),
@@ -841,6 +908,28 @@ function mustShowOf(state, lines, mustDecide, plan) {
     ledger: [{ lost: state.ledger.lost, interrupted: state.ledger.interrupted, index_missing: state.ledger.index_missing, unindexed: state.ledger.unindexed,
       broken_lines: state.ledger.broken_lines, altered: state.ledger.altered }],
   };
+}
+
+// The loop status of a change the user accepted, read where no loop.json, no
+// run and no record of `eval check` is, as in a fresh clone; else null. The
+// proofs its confirmation recorded were made on another machine.
+function acceptedElsewhere(state) {
+  if (state.loop || state.runs.length || existsSync(path.join(state.root, 'checks'))) return null;
+  try {
+    const status = loopStatus(state.repo, state.name);
+    return status.situation?.code === 'accepted' && status.situation.local_records === false ? status : null;
+  } catch { return null; }
+}
+
+// Whether a package or the kit was edited since the latest confirmation of
+// this export. A copy Git does not hold (the shipped helper, tests/shared/)
+// that is missing, as on a clone before `eval sync`, is no edit.
+function editedSinceConfirmation(state) {
+  const { match } = state;
+  if (!match || match.spec_differs || match.kit.length) return true;
+  const copy = (file) => file === 'tests/genesis.sh' || file.startsWith('tests/shared/');
+  return match.packages.some((entry) => entry.change !== 'changed' || !entry.files.length
+    || entry.files.some((file) => !copy(file) || existsSync(path.join(state.root, 'evals', entry.id, file))));
 }
 
 // Lists every THEN line of the packages with what checks it, the decisions the
@@ -866,16 +955,48 @@ export function reviewEval(repo, name) {
       ask: `Read the diff of ${entry.id} since the checks were confirmed (${named(matchFiles({ packages: [entry], kit: match.kit })) || 'its package or the kit'}). Does it loosen a THEN line? Answer loosens true or false, with a note.` })),
   ];
   const relative = (file) => path.relative(repo, file).split(path.sep).join('/');
-  const kitFiles = (folder) => {
-    const prefix = `${folder}/`;
-    return Object.keys(snapshot.kit).filter((file) => file.startsWith(prefix)).map((file) => `.genesis/edd/harness/${file}`).sort();
-  };
-  const packageFiles = (id) => Object.keys(snapshot.packages[id] ?? {}).sort().map((file) => `${relative(path.join(state.root, 'evals', id))}/${file}`);
   const ids = evals.cases.map((item) => item.id);
-  const passFixtures = ids.flatMap((id) => (Array.isArray(state.declared[id]?.fixtures) ? state.declared[id].fixtures : [])
-    .filter((fixture) => isRecord(fixture) && [undefined, 'author'].includes(fixture.origin) && isRecord(fixture.expect)
-      && Object.values(fixture.expect).length && Object.values(fixture.expect).every((result) => result === 'pass'))
-    .map((fixture) => `${relative(path.join(state.root, 'evals', id))}/tests/fixtures/${fixture.name}.sh`));
+  // What the reviewer gets of each package and what is kept from them until
+  // their counterexamples are proved. Kept: whatever says how the checks
+  // judge, which is what the package's check digest counts (every file of
+  // tests/ and of each step's tests/ but checks.json) and the fixtures the
+  // author wrote knowing the verifier. Given: checks.json, the author's
+  // fixtures that expect every check to pass, and every file outside those
+  // folders, such as instruction.md and the environment. A reviewer's own
+  // counterexample is in neither list.
+  const inTests = (file) => /^(?:steps\/[^/]+\/)?tests\//.test(file);
+  const fixtureOf = (file) => {
+    const found = /^tests\/fixtures\/([^/]+)(\/)?/.exec(file);
+    return found ? (found[2] ? found[1] : found[1].replace(/\.(?:sh|patch)$/, '')) : null;
+  };
+  // A withheld folder is named once: a step's tests/, a fixture's folder, or a folder of tests/.
+  const folded = (file) => (/^steps\/[^/]+\/tests\//.exec(file) ?? /^tests\/fixtures\/[^/]+\//.exec(file)
+    ?? (file.startsWith('tests/fixtures/') ? null : /^tests\/[^/]+\//.exec(file)))?.[0] ?? file;
+  const given = [];
+  const withheld = [];
+  for (const id of ids) {
+    const folder = relative(path.join(state.root, 'evals', id));
+    const fixtures = new Map((Array.isArray(state.declared[id]?.fixtures) ? state.declared[id].fixtures : []).filter((fixture) => isRecord(fixture) && nonempty(fixture.name))
+      .map((fixture) => [fixture.name, fixture]));
+    const passes = (fixture) => [undefined, 'author'].includes(fixture.origin) && isRecord(fixture.expect)
+      && Object.values(fixture.expect).length > 0 && Object.values(fixture.expect).every((result) => result === 'pass');
+    given.push(`${folder}/tests/checks.json`);
+    for (const file of Object.keys(snapshot.packages[id] ?? {}).sort()) {
+      const fixture = fixtures.get(fixtureOf(file)) ?? null;
+      if (file === 'tests/checks.json') continue;
+      if (!inTests(file) || (fixture && passes(fixture))) given.push(`${folder}/${file}`);
+      // The shipped helper is the same in every project and says nothing of these checks.
+      else if (fixture?.origin !== 'review' && file !== 'tests/genesis.sh') withheld.push(`${folder}/${folded(file)}`);
+    }
+    // Task.md says what each check reads.
+    if (existsSync(path.join(state.root, 'evals', id, 'Task.md'))) withheld.push(`${folder}/Task.md`);
+  }
+  // Of the kit, everything but its verifier: harness.json, the adapter and the environment.
+  const kitGiven = Object.keys(snapshot.kit).filter((file) => !file.startsWith('verifier/')).map((file) => `.genesis/edd/harness/${file}`).sort();
+  // What `eval check` and the runs recorded holds the verifier's results and
+  // evidence, and a review or a confirmation recorded before describes the
+  // verifier in its notes.
+  const records = ['checks/', 'runs/', 'review.json', 'confirmed.json'].filter((entry) => existsSync(path.join(state.root, entry))).map((entry) => `${relative(state.root)}/${entry}`);
   const plan = runPlan(repo, name, state);
   const light = plan.tier.proposed === 'light';
   // The lines a reviewer writes a counterexample for: in the light tier, a
@@ -897,30 +1018,54 @@ export function reviewEval(repo, name) {
   const later = !state.ready.length && !connected && requireProject(repo).mode === 'new';
   const COUNTEREXAMPLE = 'a fixture with origin review and a note, whose script leaves a result that breaks only that line (or, for a code-level check, a patch to the application code that breaks only that line). It expects fail for the checks bound to that line and pass or unknown for every other gating check of the package';
   const listedRows = (rows) => rows.map((row) => `"${row.then}" (${row.case})`).join(', ');
-  // In the light tier the reviewer may read what the trial baseline left.
-  const evidence = light && state.base?.is_baseline ? (state.base.cases ?? []).map((item) => `.genesis/edd/${name}/runs/${state.base.run_id}/${item.id}/logs/`) : [];
+  // In the light tier the reviewer may read what the evaluated program wrote
+  // at the baseline: the agent folder of each attempt, and of each step. The
+  // rest of a run's folder holds what the verifier wrote.
+  const evidence = light && state.base?.is_baseline ? (state.base.cases ?? []).flatMap((item) => {
+    const job = path.join(state.runsDirectory, state.base.run_id, item.id, 'logs/harbor');
+    let trials = [];
+    try { trials = readdirSync(job, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(); } catch { return []; }
+    return trials.flatMap((trial) => {
+      let steps = [];
+      try { steps = readdirSync(path.join(job, trial, 'steps'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => `steps/${entry.name}/agent`).sort(); } catch { /* one step */ }
+      return ['agent', ...steps].filter((folder) => existsSync(path.join(job, trial, folder))).map((folder) => `${relative(path.join(job, trial, folder))}/`);
+    });
+  }) : [];
+  const WITHHELD = 'what reviewer_brief.withhold lists, which says how the checks judge';
+  // Whoever gave a review that is recorded has read the verifier.
+  const reviewedBefore = state.entries.length > 0 || (Array.isArray(state.answers?.lines) && state.answers.lines.some((line) => VERDICTS.includes(line?.verdict)));
   const write = lacking.length
-    ? `Without reading tests/test.sh, tests/shared/ or the kit's verifier/, write a counterexample for each line in reviewer_brief.lines${light ? ', the lines with no proof yet that their checks can fail (lines[].proof)' : ', every line a program checks that has none yet'}: ${COUNTEREXAMPLE}.${lacking.some((row) => judgeHeld(row, state.judgeGating)) ? ' For a line whose judge check the user made gating, the fixture names that line in its then and expects fail for that judge check.' : ''}${evidence.length ? ' You may read what the baseline left, which reviewer_brief.give lists.' : ''} \`eval check\` proves new fixtures alone. A counterexample that does not get fail shows a fault in the verifier, never in the counterexample.`
+    ? `Without reading ${WITHHELD}, write a counterexample for each line in reviewer_brief.lines${light ? ', the lines with no proof yet that their checks can fail (lines[].proof)' : ', every line a program checks that has none yet'}: ${COUNTEREXAMPLE}.${lacking.some((row) => judgeHeld(row, state.judgeGating)) ? ' For a line whose judge check the user made gating, the fixture names that line in its then and expects fail for that judge check.' : ''}${evidence.length ? ' Of the run records, reviewer_brief.give lists what the evaluated program wrote at the baseline; the rest holds what the verifier wrote.' : ''} \`eval check\` proves new fixtures alone. A counterexample that does not get fail shows a fault in the verifier, never in the counterexample. The questions and the review_template of this review are not given to the reviewer before \`eval check\` has proved the counterexamples: the notes a template carries describe the verifier.${reviewedBefore ? ' A review of this change is recorded already, and whoever gave it has read the verifier: a counterexample of theirs for these lines is a self-review.' : ''}`
     : `No line needs a new counterexample: ${light ? 'every line a program checks has a proof that its checks can fail, or a counterexample' : 'every line a program checks has a counterexample'}.${unproved.length ? ` The counterexamples of ${listedRows(unproved)} wait for \`eval check\`.` : ''}`;
   // The lines whose verdict the review keeps from the latest confirmation,
   // since what their package checks did not change.
   const keptLines = state.lines.filter((row) => carried(state, row)?.verdict).length;
+  // Asked only while a package changed since the latest confirmation.
+  const diffs = revisedPackages(state).length ? ', and for every changed package whether its diff loosens a THEN line' : '';
+  // On a machine without the records of an accepted change, no counterexample
+  // is asked for while the packages are the ones confirmed: the change is
+  // finished. A package edited there is a revision, and asks as anywhere.
+  const elsewhere = acceptedElsewhere(state);
+  const finished = Boolean(elsewhere) && !editedSinceConfirmation(state);
   const brief = {
-    first: later
-      ? `No package can run yet: in a new project the packages are connected to an entry of the program first. A reviewer who judges now judges only, from tests/checks.json, whether the expect of each check bound to a line says what the line says, no weaker and no stronger. Once a package is connected, they write for every line a program checks a counterexample without reading tests/test.sh, tests/shared/ or the kit's verifier/: ${COUNTEREXAMPLE}; connecting the package changes it, so the user confirms it again as a revision.`
-      : write,
+    first: finished
+      ? 'No counterexample is asked for: the user accepted this change, and the proofs its confirmation records were made on another machine. This one holds no record of `eval check` or of a run.'
+      : later
+        ? `No package can run yet: in a new project the packages are connected to an entry of the program first. A reviewer who judges now judges only, from tests/checks.json, whether the expect of each check bound to a line says what the line says, no weaker and no stronger. Once a package is connected, they write for every line a program checks a counterexample without reading ${WITHHELD}: ${COUNTEREXAMPLE}; connecting the package changes it, so the user confirms it again as a revision.`
+        : write,
     then: later
-      ? 'Then answer each question into review.json, from the review_template: a verdict and a note for every line, and for every changed package whether its diff loosens a THEN line. Set review.origin to review, or to self-review when the author reviews alone.'
-      : `Then read the verifier and answer each question into review.json, from the review_template of this review: a verdict and a note for every line, and for every changed package whether its diff loosens a THEN line. The template names each package by its run_digest, which a counterexample leaves as it was; a fix to the verifier changes the package, and the template of the review before it no longer answers for it.${keptLines ? ` ${keptLines} line${keptLines === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (lines[].review.carried), since what ${keptLines === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/. For ${keptLines === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.` : ''}${light ? ' For a line proved by its failure before the change, the baseline must have failed for the behavior this line changes, not for another reason.' : ''} Set review.origin to review, or to self-review when the author reviews alone.`,
+      ? `Then answer each question into review.json, from the review_template: a verdict and a note for every line${diffs}. Set review.origin to review, or to self-review when the author reviews alone.`
+      : `Then read the verifier and answer each question into review.json, from the review_template of this review${lacking.length && !finished ? ', which the reviewer gets with the questions once the counterexamples are proved' : ''}: a verdict and a note for every line${diffs}. The template names each package by its run_digest, which a counterexample leaves as it was; a fix to the verifier changes the package, and the template of the review before it no longer answers for it.${keptLines ? ` ${keptLines} line${keptLines === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (lines[].review.carried), since what ${keptLines === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/. For ${keptLines === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.` : ''}${light ? ' For a line proved by its failure before the change, the baseline must have failed for the behavior this line changes, not for another reason.' : ''} Set review.origin to review, or to self-review when the author reviews alone.`,
     // The lines that need a counterexample.
-    lines: later ? [] : lacking.map((row) => ({ package: row.case, then: row.then })),
-    give: [...new Set([relative(path.join(repo, 'openspec/changes', name, 'specs')), ...ids.map((id) => `${relative(path.join(state.root, 'evals', id))}/tests/checks.json`),
-      ...ids.flatMap((id) => packageFiles(id).filter((file) => file.includes('/environment/'))),
-      '.genesis/edd/harness/PROJECT.md', ...kitFiles('environment'), ...passFixtures, ...evidence])],
-    withhold: [...ids.flatMap((id) => [`${relative(path.join(state.root, 'evals', id))}/tests/test.sh`, `${relative(path.join(state.root, 'evals', id))}/tests/shared/`]),
-      '.genesis/edd/harness/verifier/'],
+    lines: later || finished ? [] : lacking.map((row) => ({ package: row.case, then: row.then })),
+    // What the reviewer may read from the start. An entry here inside a
+    // withheld folder, as what the program wrote at the baseline is, is given.
+    give: [...new Set([relative(path.join(repo, 'openspec/changes', name, 'specs')), ...given, '.genesis/edd/harness/PROJECT.md', ...kitGiven, ...evidence])],
+    // What is kept from the reviewer until `eval check` proved their counterexamples.
+    withhold: [...new Set([...withheld, '.genesis/edd/harness/verifier/', ...records])],
   };
-  const warnings = [...evals.warnings, ...(state.read.gap ? [state.read.gap.message] : []),
+  // The sentence `loop status` gives there.
+  const warnings = [...evals.warnings, ...(elsewhere?.warnings?.length ? [elsewhere.warnings[0]] : []), ...(state.read.gap ? [state.read.gap.message] : []),
     ...(state.expectationsError ? [`.genesis/edd/${name}/baseline-expectations.json cannot be read (${state.expectationsError}); the expected baseline results are not shown.`] : [])];
   const unbound = unboundGap(evals);
   const reachable = networkUndeclared(evals.cases);
@@ -942,7 +1087,7 @@ export function reviewEval(repo, name) {
   const mustShow = mustShowOf(state, lines, mustDecide, plan);
   let lock = null;
   try { lock = changeLock(repo, name, { spec: state.spec }); } catch { /* reported by run start */ }
-  const phase = state.loop ? phaseOf(repo, name) : null;
+  const phase = loopPhaseOf(state);
   return {
     change: name, spec: state.spec,
     confirmation: latest ? { id: latest.id, at: latest.confirmed?.at ?? null, by: latest.confirmed?.by ?? null, kind: latest.confirmed?.kind ?? null } : null,

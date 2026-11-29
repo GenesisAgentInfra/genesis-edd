@@ -25,11 +25,14 @@ that does not hold.
 
 ## The CLI
 
-The CLI starts through this skill's own launcher, `scripts/run.mjs` in this
-skill's folder. Below, `edd` means
-`node <absolute path of this skill>/scripts/run.mjs`; `edd --version` checks
-it. Use that path, never a `genesis-edd` found on `PATH` or inside the
-project. A project install names the CLI in `scripts/runtime.json` beside the
+The CLI starts through this skill's own launcher,
+`node <absolute path of this skill>/scripts/run.mjs`. Every skill carries the
+same launcher, and it runs every command. Below, `edd` stands for that
+command; `edd --version` checks it. To keep it in a shell, define a function,
+`edd() { node "<absolute path>/scripts/run.mjs" "$@"; }`: a variable that
+holds the whole command is one word in zsh and does not run. Use that path,
+never a `genesis-edd` found on `PATH` or inside the project.
+A project install names the CLI in `scripts/runtime.json` beside the
 launcher, and `init` writes both again every time; a plugin install runs the
 plugin's own CLI. On first use the launcher installs its pinned npm packages
 inside the Genesis EDD package, which needs network access and may need the
@@ -51,8 +54,10 @@ user is cleared by the user's decision, never by editing files.
 
 Runs need Docker with the Compose plugin and Harbor 0.27.0, on `PATH` or
 named as a JSON array in `GENESIS_EDD_HARBOR`, such as
-`'["uvx","--from","harbor==0.27.0","harbor"]'`. A run builds images and takes
-a minute or more per package: give `run start` the longest timeout your shell
+`'["uvx","--from","harbor==0.27.0","harbor"]'`. A run adds a few seconds per
+package to what the program itself takes, once its image is built, and
+packages run at the same time. The first build of an image, a slow program or
+a model call takes longer: give `run start` the longest timeout your shell
 allows, or run it in the background, and let it finish. Progress goes to
 stderr. A stopped run can leave containers behind; `edd run cleanup <change>
 --run <id>` removes only that run's.
@@ -145,7 +150,11 @@ The working directory may already hold the change. `loop.json` then records
 `worktree_moved` and the files that moved; those edits are part of the loop's
 change, and the user sees them at acceptance. Runs of the export made outside
 a loop before it are recorded as `pre_loop`, and what earlier loops of the
-change used as `earlier_loops`.
+change used as `earlier_loops`, each with how and when it ended (`ended`,
+`ended_at`) and the user's decline of it (`declined`). That usage is
+reported, not charged to the new loop: its budget is its own, and
+`eval review` says so at confirmation (`run_plan.budget_scope` `new_loop`,
+`run_plan.earlier_loops`).
 
 Nothing has to be committed: every run stores its code as a commit plus
 `code.patch`. Commit on a branch only if the user wants it. If `.git` is
@@ -199,8 +208,9 @@ refused (`run_plan_fixed`); the same value is accepted.
   only the review and acceptance of a passing run are left), `ended` or
   `done` (the user's acceptance covers the loop). Without `loop.json` and the
   run records, as in a fresh clone, a committed `accepted.json` of the current
-  export gives a read-only `done`: `situation.local_records` is false, and
-  `code_matches` says whether the code is the accepted code.
+  export gives a read-only `done`: `situation.local_records` is false,
+  `code_matches` says whether the code is the accepted code, and `checks`,
+  `strength`, `tests` and `confirmation` come from the committed records.
 - `situation.code`: `open` (gating checks still fail), `regression` (a check
   that passed now fails), `code_moved` (the code changed after the latest
   run), `run_not_settled` (the code or packages changed during it),
@@ -256,6 +266,12 @@ refused (`run_plan_fixed`); the same value is accepted.
   --by --ref`. An accepted ruling agrees to a package change; the change
   itself ends the loop (`packages_changed`), and the user confirms the fixed
   package before a new loop. Disputes are shown at acceptance.
+- **A finding of the final review** is for the user and never a gate. When
+  it breaks something the Spec states, such as existing behaviour the Spec
+  says to keep, you may fix it inside the budget: the code changes, so it
+  needs a new run and a new review. When the right behaviour is a rule nobody
+  stated, show the user the finding and what each choice costs: accept as it
+  is, decline, or add the rule to the Spec, which ends this loop.
 
 ## Final review
 
@@ -266,9 +282,10 @@ to review, `flips` (each gating check that went from not passing to passing
 against the baseline), the questions, the reviewer kinds, `eval_literals`
 (numbers and literals of the packages' instructions found in the added lines:
 a hint, never a verdict; a line in a test file is marked `test`, and a
-literal found only in test files `only_tests`), files that were uncommitted
-when the loop started, and, when the Spec recorded a Map, an optional Genesis
-review.
+literal found only in test files `only_tests`, which stays out of
+`must_show`), `start_code` (the start code's commit and patch), files that
+were uncommitted when the loop started, and, when the Spec recorded a Map, an
+optional Genesis review.
 
 ```sh
 edd loop review <change> --repo <app> --run <id> --answers <file> \
@@ -287,30 +304,45 @@ The answers file:
 }
 ```
 
-Every flip needs an `explained_by`; `special_cases` says whether the change
-special-cases an evaluation input, `outside_spec` whether it changes anything
-the Spec does not ask for, `side_effects` whether it has a side effect no
-check covers, each with a `detail` when found. A finding, the reviewer's
-`notes` and a self review (`--reviewer self`) are shown to the user and
-recorded with the acceptance. It refuses a run that did not pass
-(`not_passing`), is not a full run of the loop (`run_unknown`), has no content
-digest (`code_unknown`), answers that miss something
-(`review_answers_incomplete`), and a loop that ended or is accepted already.
+| Key | Type | What it holds |
+| --- | --- | --- |
+| `flips` | list of `{ case, check, explained_by }` | One entry for every flip of `review.flips`. `explained_by` is a text that is not empty: the change that makes the check pass. |
+| `special_cases`, `outside_spec`, `side_effects` | `{ found, detail }` | `found` is `true` or `false`: whether the change special-cases an evaluation input, changes anything the Spec does not ask for, or has a side effect no check covers. `detail` is one text with every finding of that kind, required when `found` is `true`, else `null` or left out. No other key is read; one is refused. |
+| `notes` | text, `null` or left out | What else the reviewer wants the user to read. |
+
+A finding, the reviewer's `notes` and a self review (`--reviewer self`) are
+shown to the user and recorded with the acceptance; `must_show.reviews`
+carries the notes, so pass them on with the findings. `loop review` refuses a
+run that did not pass (`not_passing`), is not a full run of the loop
+(`run_unknown`), has no content digest (`code_unknown`), answers of another
+shape (`review_answers_incomplete`, with the shape under `expected`), and a
+loop that ended or is accepted already. The answers are the reviewer's: if
+you change their file, tell the user.
 
 What makes a review worth its record:
 
 - A reviewer in a fresh context, given only the Spec, the diff from the
-  start code and the latest report, sees more than the author; without a
-  subagent or a person, say plainly that it is a self review.
+  start code, the latest report, `review.flips` and the answers format, sees
+  more than the author; without a subagent or a person, say plainly that it
+  is a self review.
+- The reviewer reads and may run the code, and leaves the project as it is:
+  no stash, checkout, reset or edit, since the loop judges the working
+  directory. To run the start code, rebuild it outside the project from
+  `review.start_code`: `git -C <app> archive <commit> | tar -x -C <tmp>`,
+  then `git apply <app>/<patch>` inside `<tmp>` when there is a patch. Before
+  the project's first commit there is no commit, and the patch holds the
+  start code.
 - Ask it to look for special cases of the evaluation inputs, changes the
   Spec does not ask for, side effects no check covers, and claims in the
   report the records do not support.
+- Old behaviour the change newly reads, such as a stored format, a rounding
+  or a default, is part of the change. The reviewer tries the new rule at
+  those edges and reports what goes wrong there as a finding, also when the
+  old behaviour itself did not change.
 - Documentation the change edits states no more than the Spec and the code
   do. Behaviour the Spec leaves open is named as open or left out.
 - Files already uncommitted when the loop started show up in a diff from its
   commit: tell the reviewer their earlier edits are not part of this change.
-  Before the project's first commit, `loop-start.patch` holds the start code
-  to compare with.
 - A Genesis review starts from the Map the Spec was written against: pass
   `review.genesis_review.prepare` to every `genesis map prepare` of it.
   `--entries-from` needs Genesis Map at or after commit `9c0c914`; without
@@ -368,13 +400,18 @@ missing run index (`ledger_index_missing`), and a loop already accepted
 
 `accepted.json` keeps the checks, the plan, the tier, the strength sentence,
 each line's proof, the final and screen runs with every full run of the loop,
-the reviews and findings, the scope of the Spec's Map (`map_scope`), the
+the reviews with their explanation of each flip, the findings, the scope of
+the Spec's Map (`map_scope`), the
 confirmations, the manual lines, the consent to the loop, the start code,
 the disputes, the project tests, the budget with every revision and what
-was used, and who accepted and where. The result says
+was used, and who accepted and where. The result warns when the final review
+recorded findings, and says
 whether everything is committed (`committed`, `commit`) or names every file
-still to commit (`uncommitted`): the accepted code's files and the change's
-own. Committing, merging and opening a pull request are the user's decisions. The acceptance holds (`done`) while
+still to commit (`uncommitted`), also as two lists: the accepted code's files
+(`uncommitted_code`) and the change's records (`uncommitted_records`). The
+two can go in two commits, code first, so the code's diff reads on its own;
+that is the user's call, as committing, merging and opening a pull request
+are. The acceptance holds (`done`) while
 the code is the accepted run's, no full run after it fails, and no later run
 of that code fails a gating check; otherwise `loop status` marks it
 `outdated`, and a passing run of other code needs the user's acceptance
@@ -383,7 +420,10 @@ again.
 ## Declining, ending, budget, abandoning
 
 - `edd loop decline <change> --by <name> --ref <ref> [--reason <text>]`: the
-  user declines the loop; a running loop ends.
+  user declines the loop; a running loop ends. Record it as soon as the user
+  says no to a passing run, before anything else that ends the loop: a new
+  Spec export ends it too, but records nobody's decision. A decline recorded
+  after the loop ended names its latest passing run.
 - `edd loop end <change> --reason <text> [--by <name> --ref <ref>]`: ends
   the running loop, with the user's name when it is their call. The change
   is then locked until the user agrees to a new loop, so tell them why.
@@ -433,8 +473,11 @@ whether it ends a running loop (`effect`), and the gaps that would refuse it
   evidence, and which checks failed before.
 - Do not change application code before the baseline unless the user knows.
 - Never run Harbor yourself on the application code with this change's
-  packages: a recorded run or trial (`run start --trial`) does that, and its
-  results count.
+  packages: a recorded run or trial does that, and its results count. Before
+  the baseline, do not run the packages, their verifier or their inputs
+  against the application outside the CLI by hand either:
+  `run start --trial` is the recorded way to look, and the user sees it at
+  confirmation.
 - Never pass `--yes` or `--allow-env` without the user's consent to the host
   variables they pass.
 - Record a decision with `--by` and `--ref` (`loop start`, `loop accept`,

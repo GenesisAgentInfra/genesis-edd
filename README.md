@@ -162,9 +162,10 @@ export GENESIS_EDD_HARBOR='["uvx","--from","harbor==0.27.0","harbor"]'
 ```
 
 Harbor needs the Docker Compose plugin (`docker compose`). Genesis EDD is
-checked with Harbor 0.27.0. Proving a package and running it each take a minute
-or more per package, so a small change spends some minutes in Docker for each
-run. Packages run at the same time, up to the number of CPUs Docker reports
+checked with Harbor 0.27.0. Proving a package or running it adds a few seconds
+per package to what the program itself takes, once its image is built. The
+first build of an image, a slow program or a model call takes longer.
+Packages run at the same time, up to the number of CPUs Docker reports
 and at most 4; `--jobs N` on `run start` and `eval check` sets the number, and
 `--jobs 1` runs them one after another. A failing check counts whatever else
 was running, so use `--jobs 1` when a result could depend on how busy the
@@ -245,10 +246,18 @@ earlier install's skill folders are in Git, `init` names them and the
 
 ## Commands
 
-Your coding agent runs these through the installed skills, each of which
-carries its own launcher, `scripts/run.mjs`. Every command prints JSON and
-takes `--repo PATH`; `--help` lists every flag. The CLI refuses to judge a
-project it is installed inside.
+Your coding agent runs these through the installed skills. Every skill
+carries the same launcher, `scripts/run.mjs`, and any of them runs every
+command. Every command prints JSON and takes `--repo PATH`; `--help` lists
+every flag. The CLI refuses to judge a project it is installed inside.
+
+To keep the command in a shell, define a function. A variable that holds
+`node /path/run.mjs` is one word in zsh and does not run.
+
+```sh
+edd() { node "/absolute/path/to/skills/agent-spec/scripts/run.mjs" "$@"; }
+edd --version
+```
 
 | Group | Commands | What they do |
 | --- | --- | --- |
@@ -265,25 +274,29 @@ project it is installed inside.
 | Path | Holds | In Git |
 | --- | --- | --- |
 | `openspec/` | specs, their exported versions, and any Genesis Map they were written against (`business-map.json`) | yes |
-| `.genesis/edd/.gitignore` | keeps the package proofs, run records, loop state and decision log below out of Git; lines you add are kept | yes |
+| `.genesis/edd/.gitignore` | keeps the package proofs, run records, loop state and decision log below out of Git, and each package's copies of the shared verifier code. The first `eval check` that runs a package, `run start` or `loop start` writes it, so it is not there right after `eval new`. Lines you add are kept | yes |
 | `.genesis/edd/harness/` | the project kit shared by every eval package | yes |
-| `.genesis/edd/<change>/evals/` | one Harbor task package per scenario | yes |
+| `.genesis/edd/<change>/evals/` | one Harbor task package per scenario. Each package's `tests/genesis.sh` and `tests/shared/` are copies of the shipped helper and of the kit's verifier code, which `eval sync` writes | yes, except those copies |
 | `.genesis/edd/<change>/spec-drafts/` | the Spec drafts that packages written before an export (`eval new --draft`) were bound to | yes |
 | `.genesis/edd/<change>/baseline-expectations.json` | the expected baseline result of each check, written by the agent before the baseline runs | yes |
 | `.genesis/edd/<change>/review.json` | the reviewer's answers: a verdict on each outcome line, and on each package changed since your last confirmation | yes |
 | `.genesis/edd/<change>/confirmed.json` | your confirmations of the checks and the run plan (tier, attempts, agent, model, budget), each with what you were shown and decided, who confirmed and where | yes |
 | `.genesis/edd/<change>/checks/` | proofs that each package's checks work | no |
 | `.genesis/edd/<change>/runs/` | run records and before/after comparisons, with every attempt of each package, each with its code as a commit plus `code.patch` and the digest of every eval package and kit file it ran, and `index.jsonl`, which lists every run when it starts and ends: a run whose folder is deleted still counts as a failure. The failures counted for the same code come from here, so they are per machine | no |
-| `.genesis/edd/<change>/loop.json`, `loop-start.patch` | the current loop (its Spec, baseline, budget and its revisions, starting code with what the starting commit does not hold, final reviews, disputes and test records) and the earlier loops of the change, whose starting code and usage a new loop takes; do not delete it: only it keeps the budget and the earlier loops | no |
-| `.genesis/edd/<change>/decisions.jsonl` | every recorded decision of the change, with who decided and where: starting, ending, declining and abandoning, budgets, reviews, disputes, test runs and cost approvals | no |
+| `.genesis/edd/<change>/loop.json`, `loop-start.patch` | the current loop (its Spec, baseline, budget and its revisions, starting code with what the starting commit does not hold, final reviews, disputes and test records) and the earlier loops of the change, whose starting code a new loop keeps; each loop has its own budget, and a new loop reports what the earlier ones used; do not delete it: only it keeps the budget and the earlier loops | no |
+| `.genesis/edd/<change>/decisions.jsonl` | every recorded decision of the change, with who decided and where: starting, ending, declining and abandoning, budgets, reviews, disputes, test runs and cost approvals; an end caused by a new export is kept in `loop.json` and `accepted.json` | no |
 | `.genesis/edd/<change>/reports/` | one report per full run of the implementation loop: the results and changes from the records, and the agent's notes | yes |
 | `.genesis/edd/<change>/accepted.json` | your acceptance of a passing run, with what it rests on and what you were shown, and earlier ones | yes |
 | `.dockerignore` | a `.genesis` line, which the agent adds when a package builds from the project root, so expected results stay out of the image. The file decides what enters the image, so it counts as application code: added after `spec new`, it shows at confirmation as a code change before the baseline. Other lines in it are your call | yes |
-| `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | the four Genesis EDD skills, installed from a checkout by `init`, each with its own launcher, and your `LOCAL.md` if you add one | no |
+| `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | the four Genesis EDD skills, installed from a checkout by `init`, each with the same launcher, and your `LOCAL.md` if you add one | no |
 
 The paths marked no belong to this machine. A fresh clone has no package
-proofs, no runs, the baseline among them, and no loop: prove the packages there
-with `eval check` before running them. On a clone, `accepted.json` is the
+proofs, no runs, the baseline among them, and no loop, and its packages lack
+their copies of the shared verifier code. Run `eval sync` there first: it
+writes the copies back, and each package has the digests its records name,
+as long as the installed release ships the same helper. Then prove the
+packages with `eval check` before running them. Copies committed before the
+ignore rule existed stay in Git. On a clone, `accepted.json` is the
 record of the acceptance, and re-proving the change there needs the start
 commit for its baseline, for example in a worktree.
 
@@ -348,6 +361,15 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   that has to shut down cleanly sets its own `stop_grace_period`, and Genesis
   EDD leaves it alone. No package file changes, and earlier records stay
   valid.
+- **Smaller commits:** version 0.5.0 keeps each package's `tests/genesis.sh`
+  and `tests/shared/` out of Git, because they are copies of the shipped
+  helper and of the kit's verifier code. The next `eval check` or `run start`
+  adds the two lines to an existing `.genesis/edd/.gitignore`. Copies you
+  committed before stay in Git until you remove them with
+  `git rm -r --cached`. On a fresh clone, run `eval sync` before `eval check`
+  to write the copies back. `loop accept` and `loop status` now list the
+  files still to commit in two groups, code and records, so you can commit
+  them apart. Earlier records stay valid.
 
 ## License
 
