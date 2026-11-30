@@ -8,9 +8,10 @@ import {
   casesDigests, checksConfirmation, confirmationById, confirmationMatch, confirmationOf, confirmedDigests, digestsAt, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   isLive, legacyPackages, matchFiles, networkUndeclared, packagesBetween, samePackage, validateEval,
 } from './eval.js';
+import { wholeIdentity } from './identity.js';
 // loop.js and run.js import each other; see the note in run.js.
 import {
-  acceptanceHolds, acceptedIn, activeLoop, attemptsFor, budgetLimits, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
+  acceptanceHolds, acceptedIn, activeLoop, agentIn, attemptsFor, budgetLimits, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
   estimateRuns, failuresOf, finalsNeeded, ignoreRecords, isInterrupted, isLost, isTrial, judgeKey, ledgerState, ledgerText, lineProofs, liveCase, loopAccepted, loopStartCode, loopTrials, ofLoop, pinnedBase,
   pinnedStart, planOf, proofKey, readRuns, recordedBaseline, recordedLoop, sameCode, sameCodeResults, shownCost, shownMinutes, startCode, undecidedLive, unfinishedRuns,
   unfinishedWarning, unstableChecks, usableRun, usageOfRuns,
@@ -1102,7 +1103,9 @@ function acceptedElsewhere(repo, name) {
     loop: { started_at: record.loop_started_at ?? null, spec: record.spec.sha256, baseline: record.baseline ?? null, start_code: start, tier: record.tier ?? null,
       run_plan: record.run_plan ?? null, budget: record.budget ?? null, budget_original: record.budget_original ?? null, budget_revisions: record.budget_revisions ?? [],
       used: record.used ?? null, exhausted: null, local_records: false },
-    confirmation, runs: [], final: null, partial_runs: 0, checks, regressions: [], lost_progress: [], stuck: false, changed_packages: [], unstable: [],
+    confirmation, runs: [], final: null, partial_runs: 0, partial_since_full: [], selection: { misses: [], blocked_by: [] },
+    checks, regressions: [], lost_progress: [], stuck: false, changed_packages: [], unstable: [],
+    same_build_failures: [],
     accepted: true, acceptance: { run_id: record.run_id, by, ref, at, local_records: false, code_matches: codeMatches },
     situation, ended: null, stop: null, declined: null, abandoned: null, strength: isRecord(record.strength) ? record.strength : null,
     review: null, reviews: Array.isArray(record.reviews) ? record.reviews : [], map_scope: record.map_scope ?? null, disputes: Array.isArray(record.disputes) ? record.disputes : [],
@@ -1266,6 +1269,67 @@ export function loopStatus(repo, name) {
   for (const [id, ran] of oldFailures) {
     warnings.push(`On the code as it is now, ${id.replace('\n', '/')} failed with an earlier version of its package (${ran.join(', ')}), and the package changed since. A changed package starts a new count; the user hears of the failure before they accept.`);
   }
+  // A failure on the same build is no failure of the same code either: the
+  // same code is the whole repository's. But when a gating check failed in
+  // another run of this Spec export whose package, agent, model and build
+  // identity are those of the latest full run, on other code, it failed on
+  // the very images and mounted files that run ran. That holds only where
+  // the identity names everything the containers were made of
+  // (wholeIdentity): a package with a mounted path that was not read, or
+  // anything else its digest does not cover, is not listed, since the files
+  // that differ may be the very ones the digest left out. Each such failure is
+  // listed with the files that differ between the two codes, null when that
+  // cannot be told, and marked lost when it is the failure a run whose
+  // record is gone counts as: what that run found cannot be read. It stops
+  // nothing and changes no tier; the user hears of it before they accept.
+  const sameBuildFailures = [];
+  const latestCode = latest ? identityOf(latest) : null;
+  if (latestCode && isRecord(latest.build_digest)) {
+    const ran = new Set((latest.cases ?? []).map((item) => item.id));
+    const differing = new Map();
+    const filesFrom = (run) => {
+      if (!differing.has(run.run_id)) {
+        let files = null;
+        try { files = run.code_snapshot && latest.code_snapshot ? changedFiles(repo, run.code_snapshot, latest.code_snapshot) : null; } catch { /* not known */ }
+        differing.set(run.run_id, files?.length ? files : null);
+      }
+      return differing.get(run.run_id);
+    };
+    for (const entry of pool) {
+      const built = wholeIdentity(latest.build_identity?.[entry.case]) ? latest.build_digest[entry.case] ?? null : null;
+      if (entry.result !== 'fail' || !built || entry.build_digest !== built || !ran.has(entry.case) || !gating.has(`${entry.case}\n${entry.check}`)
+        || entry.code === latestCode || agentIn(entry.run, entry.case) !== agentIn(latest, entry.case) || entry.model !== (latest.environment_ref?.model ?? null)
+        || !samePackage(entryDigests(entry), digestsAt(latest, entry.case))) continue;
+      sameBuildFailures.push({ case: entry.case, check: entry.check, run_id: entry.run_id, started_at: entry.started_at ?? null, attempt: entry.attempt, files: filesFrom(entry.run),
+        ...(entry.lost ? { lost: true } : {}) });
+    }
+  }
+  for (const id of [...new Set(sameBuildFailures.map((entry) => `${entry.case}/${entry.check}`))]) {
+    const of = sameBuildFailures.filter((entry) => `${entry.case}/${entry.check}` === id);
+    const failedIn = [...new Set(of.map((entry) => entry.run_id))];
+    const gone = [...new Set(of.filter((entry) => entry.lost).map((entry) => entry.run_id))];
+    // The failure belongs to the code that run ran, which may be the code
+    // as it is now: all this says is that it is not the code of the latest
+    // full run.
+    warnings.push(`${id} failed on other code than ${latest.run_id} ran, with the build identity its package has in that run (${failedIn.join(', ')}): the same images and mounted files.${gone.length ? ` The record of ${joined(gone)} is lost, so what ${gone.length === 1 ? 'it' : 'they'} found cannot be read and ${gone.length === 1 ? 'it counts' : 'they count'} as a failure.` : ''} A failure counts for the code it ran on, not for the code of ${latest.run_id}; the user hears of it before they accept.`);
+  }
+
+  // The partial runs made since the latest full run, each with how it chose
+  // its packages (--case or --affected), the packages it ran and how many
+  // gating checks got a result there. None of them is a result of the
+  // packages it left out, and none can be accepted.
+  const partialSince = ours.filter((run) => (run.scope ?? 'full') !== 'full' && (!latest || byStart(run, latest) > 0))
+    .map((run) => ({ run_id: run.run_id, selection: run.selection ?? 'case', cases: (run.cases ?? []).map((item) => item.id),
+      checks: (run.cases ?? []).reduce((total, item) => total + (item.gating?.pass ?? 0) + (item.gating?.fail ?? 0), 0) }));
+  // What the full runs of this loop found of the choice --affected makes: a
+  // package whose result changed although its build identity did not
+  // (selection_check in run.json). Its full head runs and the full trials
+  // made in it count alike, and so does a run whose record is lost: the run
+  // index keeps a miss with the run's finish entry. After one, the loop
+  // offers no --affected run. It stops nothing else: no verdict, tier or
+  // acceptance follows it.
+  const selectionMisses = fullRuns(spent).flatMap((run) => (Array.isArray(run.selection_check?.misses) ? run.selection_check.misses : [])
+    .map((miss) => ({ run_id: run.run_id, ...(isTrial(run) ? { trial: true } : {}), ...(isLost(run) ? { lost: true } : {}), ...miss })));
 
   let acceptedRecord = null;
   try { acceptedRecord = existsSync(acceptedFile(repo, name)) ? readJSON(acceptedFile(repo, name)) : null; } catch {
@@ -1864,6 +1928,8 @@ export function loopStatus(repo, name) {
     add('worktree_moved', loop.worktree_moved ? [{ files: loop.moved_files ?? [] }] : []);
     add('lost_runs', lostRuns.map((run) => ({ run_id: run.run_id, side: run.side, minutes: run.minutes ?? null })));
     add('old_package_failures', [...oldFailures].map(([id, ran]) => ({ case: id.split('\n')[0], check: id.split('\n')[1], runs: ran })));
+    add('same_build_failures', sameBuildFailures);
+    add('selection_misses', selectionMisses);
     add('baseline_varied', baseOnly.map((group) => ({ case: group.case, check: group.check, pass: group.pass, fail: group.fail })));
     add('final_runs_of_change', history.finals.total ? [{ total: history.finals.total, failed: history.finals.failed, unverified: history.finals.unverified }] : []);
     add('unknown_attempts', history.unknown?.unknown ? [history.unknown] : []);
@@ -1937,11 +2003,22 @@ export function loopStatus(repo, name) {
     // Screen and final runs: whether this loop needs a final run, the screen
     // run whose final run is due, and the final runs that count.
     final,
-    partial_runs: ours.length - runs.length, checks, regressions, lost_progress: lost, stuck, changed_packages: changedPackages,
+    partial_runs: ours.length - runs.length,
+    // The partial runs since the latest full run, and what the loop's full
+    // runs found of the choice --affected makes: its misses, and what they
+    // refuse (affected_miss).
+    partial_since_full: partialSince,
+    // Once the user abandoned the change, its runs are made outside any
+    // loop, and a miss of this one refuses nothing.
+    selection: { misses: selectionMisses, blocked_by: selectionMisses.length && !abandoned ? ['affected_miss'] : [] },
+    checks, regressions, lost_progress: lost, stuck, changed_packages: changedPackages,
     // The gating checks that passed and failed on the code of one of this
     // loop's runs, with its packages.
     unstable: unstable.map((group) => ({ case: group.case, check: group.check, intent: keys.find((key) => key.case === group.case && key.check === group.check)?.intent ?? null,
       agent: group.agent, model: group.model, pass: group.pass, fail: group.fail })),
+    // The failures of gating checks on other code with the build identity
+    // the package has in the latest full run. Shown, never counted.
+    same_build_failures: sameBuildFailures,
     accepted,
     acceptance: acceptedRecord ? { run_id: acceptedRecord.run_id, by: acceptedRecord.accepted?.by ?? null, ref: acceptedRecord.accepted?.ref ?? null, at: acceptedRecord.accepted?.at ?? null,
       holds, ...(holds ? {} : { outdated: true }) } : null,

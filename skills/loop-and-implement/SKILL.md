@@ -183,8 +183,20 @@ refused (`run_plan_fixed`); the same value is accepted.
 - **Light tier.** Each package runs once, there are no screen or final runs,
   and a head run or a trial whose adapter reports tokens or cost ends the
   loop (`tier_changed`).
-- **Partial runs** (`--case <id>`) give a quick look at a package. They never
-  pass, and their minutes count toward the budget.
+- **Partial runs** give a quick look at some packages: `--case <id>` names
+  them, and `--affected` runs those whose build identity (the images Docker
+  builds for a package and the host files it mounts) does not decide or has
+  no earlier run with complete results. They never pass, are never accepted
+  and are no iteration; their minutes count toward the budget, and their
+  failures count for their code. A package `--affected` leaves out
+  (`not_run`) gets no result from that run: the run it names as the
+  package's reference holds results of the code that run ran, which is this
+  code only where `same_code` is `true`. `--affected` is refused after a
+  full run of the loop, a full trial made in it included, recorded a miss
+  (`affected_miss`), and for a head run when the final run is due
+  (`affected_final_run`); when no package or every ready package is affected
+  it runs nothing and says so. The run-eval module says how to read its
+  result.
 - **Trials** (`--trial`) made during a loop spend its budget, and are never
   one of its runs.
 - **Reports.** Each full head run writes `reports/<run>.md` with Result and
@@ -192,9 +204,10 @@ refused (`run_plan_fixed`); the same value is accepted.
   was tried, anything the user should read. `edd loop report <change> --run
   <id>` writes a missing one. A report gates nothing.
 - **Budget.** It counts full runs, run minutes (the Docker time of the loop's
-  head runs, trials and lost runs) and, with a cap, the cost adapters
-  reported. Once it is used up, `run start` refuses head runs and trials
-  (`stop_budget`); a passing run can still be reviewed and accepted.
+  head runs, trials and lost runs, with the image builds the CLI makes before
+  each run to record the packages' build identity) and, with a cap, the cost
+  adapters reported. Once it is used up, `run start` refuses head runs and
+  trials (`stop_budget`); a passing run can still be reviewed and accepted.
 - **Project tests.** `edd loop tests <change> --command <text> --exit-code
   <n> [--summary <text>]` records a run of the project's own tests on the
   code as it is; acceptance shows it as your record. Run them with an
@@ -223,6 +236,30 @@ refused (`run_plan_fixed`); the same value is accepted.
 - `final`, `checks`, `regressions`, `lost_progress`, `stuck`, `unstable`,
   `loop` (plan, tier, budget, `used`, `exhausted`, `estimate`, `usage`,
   `trials`, `lost_runs`), `review`, `disputes`, `tests`, `acceptance`.
+- `partial_runs`, the number of partial runs of the loop, and
+  `partial_since_full`, those made after its latest full run: each with its
+  `run_id`, its `selection` (`case` or `affected`), the `cases` it ran and
+  `checks`, how many gating checks got a result there. None of them stands
+  for a full run: the full run is still what the loop waits for.
+- `selection`: `misses`, the packages whose result changed in a full run of
+  the loop although their build identity did not (each with its `run_id`,
+  `reference` and `checks`; `trial: true` for a miss of a full trial made in
+  the loop, `lost: true` for one of a run whose record is gone, which the
+  run index keeps), and `blocked_by`, which names `affected_miss` once there
+  is one: from then on this loop refuses `--affected`, after its acceptance
+  too, until a new loop starts or the user abandons the change. A miss
+  stops nothing else.
+- `same_build_failures`: failures of gating checks on other code than the
+  loop's latest full run ran, in a run of this export whose package, agent,
+  model and build identity are that run's. Each has `case`, `check`,
+  `run_id`, `started_at`, `attempt` and `files`, the files that differ
+  between the two codes, or `null` when that cannot be told; `lost: true`
+  marks the failure a run whose record is lost counts as, whatever it found.
+  A package whose build identity in that run left a part of its environment
+  unread, such as a mounted path that could not be read, is not listed: its
+  build digest does not cover that part.
+  A failure counts for the code it ran on, which can be the code as it is
+  now. Here they gate nothing; the user sees them before accepting.
 - `map_scope`, when the Spec recorded a Map: whether a Genesis review from
   it covers the whole project or, for the Map of a Genesis change review,
   only the flows that review analyzed (`scope_limited: true`, with
@@ -366,8 +403,11 @@ their proofs), `reviews`, `map_scope` (a Genesis review from the Map of a
 change review, which covers only what that review analyzed),
 `review_findings`, `self_review`, `eval_literals`, `project_tests`,
 `disputes`, `usage`, `budget`, `pre_loop`, `worktree_moved`, `lost_runs`,
-`old_package_failures`, `baseline_varied`, `final_runs_of_change` and
-`unknown_attempts`, each when it has entries. Put
+`old_package_failures`, `same_build_failures` (a gating check that failed on
+other code with the same build identity), `selection_misses` (a result that
+changed in a full run although the build identity of its package did not),
+`baseline_varied`, `final_runs_of_change` and `unknown_attempts`, each when
+it has entries. Put
 every one in front of the user; the wording and how many messages it takes
 are yours. For a `manual` line, show what the evaluated agent produced, from
 the case's `logs/` in every attempt of the accepted run, and accept only when
@@ -488,6 +528,11 @@ whether it ends a running loop (`effect`), and the gaps that would refuse it
   happen. "Works" needs a passing full run on the current code; "improved"
   needs a baseline in which that check failed. Record only project tests that
   ran, with their real exit code.
+- A package that was not run has no result on this code. Never report an
+  earlier run's result as this code's result unless that run ran this very
+  code (`same_code`): name the packages a partial run left out (`not_run`,
+  `skipped`), and call nothing passing that only a run of some packages
+  showed.
 - A rule you derived from the code or the evals is never recorded as one the
   user stated.
 - Never delete, move or edit `runs/`, its `index.jsonl`, `decisions.jsonl`,

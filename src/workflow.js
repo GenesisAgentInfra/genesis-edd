@@ -8,7 +8,7 @@ import {
 import { reviewEval } from './confirm.js';
 import {
   acceptedHolding, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
-  restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun,
+  referenceCandidate, restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun,
 } from './run.js';
 import { baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
 import { readDecisions } from './records.js';
@@ -172,7 +172,8 @@ export function workflowStatus(repo, name) {
     moved_files: status.loop?.moved_files ?? [], pre_loop: status.loop?.pre_loop ?? null, consent: status.loop?.consent ?? null, tier: status.loop?.tier ?? null,
     run_plan: status.loop?.run_plan ?? null, budget: status.loop?.budget ?? null, budget_original: status.loop?.budget_original ?? null,
     budget_revisions: status.loop?.budget_revisions ?? [], used: status.loop?.used ?? null, exhausted: status.loop?.exhausted ?? null,
-    final: status.final ?? null, ended: status.ended ?? null, stop: status.stop ?? null, accepted: status.accepted ?? false, acceptance: status.acceptance ?? null,
+    final: status.final ?? null, partial_runs: status.partial_runs ?? 0, partial_since_full: status.partial_since_full ?? [],
+    selection: status.selection ?? { misses: [], blocked_by: [] }, ended: status.ended ?? null, stop: status.stop ?? null, accepted: status.accepted ?? false, acceptance: status.acceptance ?? null,
     declined: status.declined ?? null, abandoned: status.abandoned ?? null, review: status.review ?? null, map_scope: status.map_scope ?? null, disputes: status.disputes ?? [], tests: status.tests ?? [],
     gates: status.gates ?? null, obligations: status.obligations ?? [], warnings: status.warnings ?? [], change_lock: lock, gaps: loopGaps,
   } : { phase: null, change_lock: lock, gaps: loopGaps };
@@ -382,6 +383,22 @@ export function workflowStatus(repo, name) {
     action(cmd('run', 'start'), { satisfies: inLoop ? ['failures_count_on_same_code', 'budget_stops_loop', 'final_run_when_results_vary'] : ['failures_count_on_same_code'],
       needs: inLoop ? [] : costNeeds, blocked_by: headBlocked, in_loop: inLoop, needed: inLoop,
       ...(inLoop ? { spends: 'loop_budget', role: status.situation?.code === 'final_run_due' ? 'final' : null } : { acceptance: false, note: 'a pass outside a loop is a comparison, not acceptance' }) });
+    // The same run of the affected packages only: never needed and never
+    // the suggestion. It is offered when the head run is, once a run of this
+    // export could serve as a reference, until a full run of the loop shows
+    // a result that changed although the build identity did not, and not for
+    // the final run. Those two are what loop status says of the loop of this
+    // export, as `run start --affected` reads them: also after the loop's
+    // acceptance and when it is known from its runs only, until the user
+    // abandons the change. Which packages it would run only the command
+    // says: it builds the images, and this status builds nothing.
+    const ofExportRuns = runs.filter((run) => run.spec_snapshot?.sha256 === handoff.id);
+    const selecting = ofExport && !status.abandoned ? status : null;
+    action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds,
+      blocked_by: [...headBlocked, ...(ofExportRuns.some(referenceCandidate) ? [] : ['no_reference']), ...(selecting?.selection?.blocked_by ?? []),
+        ...(selecting?.final?.needed && selecting.final.pending ? ['affected_final_run'] : [])],
+      in_loop: inLoop, needed: false, ...(inLoop ? { spends: 'loop_budget' } : { acceptance: false }), never: ['pass', 'accepted run', 'iteration'],
+      note: 'runs the packages the CLI cannot show to be out of the change\'s reach: those whose build identity does not decide (one with a live dependency, for example, runs every time) and those with no earlier run that holds complete results under it. It never passes, and a package it leaves out gets no result from it. The command itself reports which packages it would run.' });
   }
 
   // The loop: starting one, and what a running one allows.

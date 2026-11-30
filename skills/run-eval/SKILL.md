@@ -59,7 +59,10 @@ machine): a machine problem, never a failing check.
 
 A run adds a few seconds per package to what the program itself takes, once
 its image is built, and packages run at the same time. The first build of an
-image, a slow program or a model call takes longer. Progress goes to stderr
+image, a slow program or a model call takes longer. Before a run starts, the
+CLI builds the image of every package it could run, to record each package's
+build identity (see Reading a run); Harbor's own build then finds the layers
+built, and the builds count in the run's minutes. Progress goes to stderr
 (`GENESIS_EDD_PROGRESS=0` silences it). Give `run start` the longest timeout
 your shell allows, or run it in the background, and let it finish.
 `--timeout MIN` is the time each attempt of a package may take (default 30).
@@ -131,6 +134,7 @@ with one entry per check, written before any base record shows a result.
 | Nothing can run | `--baseline --unavailable no_implementation\|execution_blocked\|incompatible_tasks` | Records that no baseline exists, and runs nothing. Refused in the light tier of an existing project (`light_baseline_required`). |
 | Head run | none | A run of the code as it is, compared check by check with a baseline. Inside a loop it is one of the loop's runs. Outside one it is a comparison only: its `run.json` records `not_acceptance: true`, and a pass there is never an acceptance. |
 | Partial run | `--case <id>` (repeatable) | A quick look at some packages. It never passes and is never a loop's baseline. |
+| Affected packages only | `--affected` (a head run, or a trial with `--trial`) | A partial run of the packages the CLI cannot show to be out of the change's reach: those whose build identity does not decide, and those with no earlier run that holds complete results under it. It never passes, is never accepted and is no iteration of a loop; its minutes and its failures count. The packages it leaves out are listed (`not_run`) and get no result from it. With no package affected, or every ready one, it runs nothing and writes no record. |
 | Trial | `--trial` (with `--at-start` on the pinned start code) | Runs the structurally valid packages, ready or not, before or without a baseline. A trial is never a baseline, a loop run, an accepted run or a proof; the failures it records count for its code like any other. |
 
 `--attempts`, `--agent` and `--model` set the run plan where the CLI lets a
@@ -367,6 +371,9 @@ holds for these checks (`baseline.kept`), where a new one would go
 | `expectation_not_fail` | agent, baseline | A new project's baseline expecting `pass` or `any`. |
 | `harness_missing` | agent, kit | No evaluated agent is named, by `--agent` or `harness.json`. |
 | `harbor_missing`, `docker_unavailable` | agent, machine | The tools are missing or Docker is not running. |
+| `affected_flag_conflict` | agent, package | `--affected` with `--case`, `--baseline` or `--unavailable` (`flags` names them): it picks the packages itself, on the code as it is now. |
+| `affected_miss` | agent, loop | `--affected` in a loop one of whose full runs, a full trial made in it included, recorded a miss in its selection check (`misses`): a result changed although the build identity of its package did not, so in this loop the build identity does not tell which packages a change reaches. It holds after the loop's acceptance and when the record of that run is lost. `run start` runs every package; `--case` still runs a named one. A new loop starts without it, and so do the runs made after the user abandons the change. |
+| `affected_final_run` | agent, loop | A head run with `--affected` when the full run that is due is the loop's final run, which follows the plan for every package (`final_of` names its screen run). |
 | `loop_ended` or a stop code | per end reason | A head run or trial of a loop that ended, stopped or used up its budget (`stop_budget`). The gap names the reason, its layer and owner; `loop status` gives the facts. |
 
 The run plan of a run:
@@ -393,7 +400,8 @@ a default that is not passed can stop its package. The run records which were
 passed (`host_env`). `eval check` takes the same two flags.
 
 The exit code is 0 only when execution completed, or nothing was meant to run
-(`not_run`).
+(`not_run`): a declared unavailable baseline, or `--affected` with no package
+or every ready package affected.
 
 ## Reading a run
 
@@ -413,6 +421,108 @@ attempts, and which kind of evidence stands behind the verdict; only gating
 checks decide it. Say what the run took from `usage`: its minutes and, when
 the adapter reported them, cost and tokens. Read the case's `logs/` and
 `attempts.json` before calling anything noise.
+
+### Build identity
+
+Before a run that executes anything starts, the CLI builds the image of every
+package the run could run, those it then leaves out included (`docker build
+-q`, each distinct build once), and reads the host files each package's
+environment hands its containers through bind mounts, configs, secrets and
+env files. Together they are the package's **build identity**: two runs of a
+package with the same build identity ran the same images over the same
+files. It is recorded beside the results and is never part of what counts as
+the same code, which stays the whole repository's.
+
+- `build_digest` gives one digest per package, or `null` when a build gave no
+  image, the package builds nothing, or its environment takes nothing from
+  the project. A failed build is no error of the run: the package gets the
+  reason `build_failed`, and Harbor reports its own build failure when the
+  package runs. An environment that takes nothing from the project, with no
+  build that copies a file of the project into its image and no bind mount,
+  config or secret of the project outside `.genesis/`, has no build identity
+  that follows the code: its package gets the reason `no_project_input` and
+  always runs. A build from the project root whose Dockerfile copies nothing
+  is such a build, and an env file is no mount here.
+- `identity` gives, per package, `decides` and `reasons`. `decides` is true
+  when the identity may be used to conclude that a change cannot reach the
+  package. It is false when something outside the images and the mounted
+  files can change what the package does, or when they could not be read:
+  `reasons` names each such fact with a code, listed in
+  `references/run-records.md`. `run.json` keeps the images and files
+  themselves under `build_identity`.
+- `usage.identity_seconds` is the time the builds took; `usage.minutes`
+  includes it, so a loop's budget counts it.
+
+Even an identity that decides rests on a premise the CLI cannot check,
+`adapter_only_starts_program`: the adapter runs on the host, and what it
+reads there is in no image.
+
+### A run of the affected packages only
+
+`run start --affected` judges every package the run would otherwise run, once
+the images are built. A package is **not affected** when its build identity
+decides and an earlier run of this Spec export is its reference: a run that
+completed without the code or a package changing while it ran, that ran the
+same package with the same agent, model and Harbor version under the same
+build digest, and in which every gating check of the package got a pass or a
+fail in every attempt. The latest such run counts; a full or a partial run, a
+base record, a head run or a trial can be one, a lost or an interrupted run
+cannot. Every other package is affected and runs.
+
+The result of such a run has:
+
+- `summary`: `ran <k> of <n> packages; <m> not run; this is not a pass`.
+  `<n>` counts every package of the change and `<m>` every one that did not
+  run, whatever kept it from running (`skipped` lists them all).
+- `affected`: the packages that ran, each with its `reasons`: the reason
+  codes of an identity that does not decide, or `no_reference`. They run in
+  this order: those with a gating check that failed at the baseline, then
+  those with a recorded failure in any run of this export, then the rest.
+- `not_run`: the packages left out as not affected, each with `reason`
+  `not_affected`, its `reference` (the run that holds its results),
+  `same_code` (whether that run ran the code this run is of: `true`,
+  `false`, or `null` when that cannot be told), its `build_digest`, the
+  `premise`, and `earlier`: every recorded result of the package under that
+  build identity, with the same agent and model, failures first. They are
+  also in `skipped`. A package listed here is in no result, count or
+  comparison of this run.
+- `scope` `partial`, `selection` `affected`, and `unverified_by` naming
+  `partial`: the verdict is `fail` or `unverified`, never `pass`.
+
+When nothing would run or everything would, the command runs no package and
+writes no record, so nothing counts toward a budget: `execution_status` is
+`not_run` and `outcome` is `nothing_affected` (with `not_run`, and a
+`summary` that names the reference runs and says whether they ran this code)
+or `all_affected` (with `affected`, and as the suggestion the same run
+without `--affected`, which keeps `--trial` and `--at-start`; its `why` says
+when that run cannot pass: a trial never does, nor does a full run beside a
+package that cannot run yet). `changed_during_build: true` there
+means the code or the packages changed while the images were built: run the
+command again. The cost approval a model-calling run needs before any
+confirmation is asked for the packages that run, and for none when nothing
+runs.
+
+Tell the user which packages ran and which did not. A package in `not_run`
+got no result from this run: what its reference shows is the result of the
+code that run executed, which is this code only where `same_code` is `true`.
+A change the images do not hold, such as one the adapter reads on the host,
+is not seen by the build identity at all, so a full run stays the only run
+that can pass.
+
+### Selection check
+
+Every full run that completed without the code or a package changing checks
+the choice `--affected` would have made for it, against the runs before it.
+The result and `run.json` give `selection_check`: `judged` lists the packages
+that would have been left out, and `misses` those among them whose gating
+results are not the ones their reference had, each with its `reference` and,
+per check, `before`, `after`, `before_counts` and `after_counts`. A miss is a
+result that changed although the build identity did not; the run warns about
+it. It changes no verdict, tier or acceptance. Inside a loop, a miss of a
+full head run or of a full trial is shown to the user before they accept
+(`must_show.selection_misses`), and `--affected` is refused in that loop
+from then on (`affected_miss`). The run index keeps a miss, so it goes on
+counting when the record of its run is lost.
 
 ## Judgment
 
@@ -459,6 +569,14 @@ every action the CLI would take now, each with who takes it (`by`), the rules
 it is about (`satisfies`, named in `rules`), the consent it needs (`needs`),
 whether it ends a running loop (`effect`), and the gaps that would refuse it
 (`blocked_by`). Its suggestion is always one of the actions not blocked now.
+`run start --affected` is listed beside the head run where one is allowed,
+never as needed and never as the suggestion; it is blocked while no recorded
+run of the export could be a reference (`no_reference`), after a miss in the
+loop (`affected_miss`) and when the final run is due (`affected_final_run`).
+`loop status`, `workflow status` and the command say the same of a miss:
+also after the loop was accepted and when `loop.json` is gone. The status
+builds no image, so only the command itself says which packages it would
+run.
 When `.genesis/` or the kit is reached through a symbolic link, it reports
 `records_unreadable` (owner user, layer machine) and leaves the layers it
 cannot read empty. Each command still enforces its own gates. `workflow check`
@@ -502,6 +620,11 @@ is the same command.
   and a blocked execution are never a business failure. Meeting a requirement
   and showing an improvement are separate claims: "improved" needs a baseline
   in which that check failed.
+- A package that was not run has no result on this code. Never report an
+  earlier run's result as this code's result unless that run ran this very
+  code (`same_code`): name the packages a run left out (`not_run`,
+  `skipped`), and call nothing passing that only a run of some packages
+  showed.
 - A rule you derived from the code or the evals is never recorded as one the
   user stated.
 - Never delete, move or edit `runs/`, its `index.jsonl`, `decisions.jsonl`,
