@@ -34,7 +34,10 @@ is `self-review`.
   `checks.json`, `instruction.md`, `task.toml`, environment files and the
   author's pass fixtures; the kit's `PROJECT.md`, `harness.json`, adapter and
   `environment/`; and, in the light tier, what the evaluated program wrote
-  at the baseline, which is each attempt's `agent/` folder;
+  at the baseline, which is each attempt's `agent/` folder. `PROJECT.md` is
+  the author's text. It is given for how the program is started and what it
+  writes where, and the author keeps how a check judges out of it; the
+  brief says whose text it is when it asks for counterexamples;
 - `withhold`: what says how the checks judge, kept from the reviewer until
   `eval check` has proved the counterexamples. The rest of a package's
   `tests/` and of each step's `tests/` (the verifier, its shared code, code

@@ -75,7 +75,11 @@ sets up a project: the OpenSpec config, the Spec schema and the skills.
 ## What must exist and hold at export
 
 - The project is initialized, and the change has its `genesis.json`. These
-  come from `spec new`, `spec new --adopt` or an import.
+  come from `spec new`, `spec new --adopt` or an import. `spec new` records
+  the code as it is at that moment, `.dockerignore` included, so when the
+  eval packages will build from the project root, the `.genesis` line goes
+  into `.dockerignore` before `spec new`: see "New project" in the
+  write-eval skill ([write-eval/SKILL.md](../write-eval/SKILL.md)).
 - Every spec file has Genesis frontmatter: sources, a provenance entry for
   each requirement, and `open_questions`.
 - Every requirement has a stable `REQ-` ID in its heading and at least one

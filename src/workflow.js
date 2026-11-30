@@ -7,7 +7,7 @@ import {
 } from './eval.js';
 import { reviewEval } from './confirm.js';
 import {
-  acceptedHolding, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
+  acceptedBudgetFacts, acceptedHolding, budgetLimits, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
   referenceCandidate, restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun,
 } from './run.js';
 import { baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
@@ -371,10 +371,21 @@ export function workflowStatus(repo, name) {
   if (handoff && evals) {
     const trialGaps = codes((evals.gaps ?? []).filter((gap) => !gap.case && !['integration_pending', 'scenario_uncovered', 'requirement_uncovered', 'then_uncovered', 'case_draft', 'cases_missing'].includes(gap.code)));
     const fit = cases.filter((item) => !item.errors?.length && !item.draft_bound);
+    // The loop of this export once the user accepted it, while that
+    // acceptance covers it: it is no running loop (in_loop stays false), but
+    // `run start` still records head runs and trials in it, and its budget
+    // counts them. The note of each run action says so, with what the loop
+    // has used and what a used-up budget leads to.
+    const acceptedLoop = phase === 'done' && ofExport && !acceptedElsewhere && !status.abandoned && !status.loop?.recovered_from && Boolean(status.loop?.budget);
+    const budgetFacts = acceptedLoop ? acceptedBudgetFacts(status.loop.budget, status.loop.used) : null;
+    const budgetNote = (what, partial = false) => `the user accepted this loop, and ${what} still counts in its budget (${budgetLimits(status.loop.budget)})${partial
+      ? `: it is no full run${typeof status.loop.budget.run_minutes === 'number' ? ', and its run minutes count' : ''}` : ''}. The loop has used ${budgetFacts.used}${budgetFacts.reached
+      ? ', so the budget is used up' : `, which leaves ${budgetFacts.left}`}. ${budgetFacts.end}`;
     action([...cmd('run', 'start'), '--trial'], { satisfies: ['failures_count_on_same_code'], needs: costNeeds,
       blocked_by: [...trialGaps, ...(fit.length ? [] : ['no_trial_case']), ...toolCodes, ...(lock ? ['change_locked'] : []),
         ...(running && ofExport && status.gates?.head_run ? [status.gates.head_run.code] : [])],
-      ...(running && ofExport ? { spends: 'loop_budget' } : {}), never: ['baseline', 'loop run', 'accepted run', 'proof'] });
+      ...((running && ofExport) || acceptedLoop ? { spends: 'loop_budget' } : {}), never: ['baseline', 'loop run', 'accepted run', 'proof'],
+      ...(acceptedLoop ? { note: budgetNote('a trial made now') } : {}) });
     if (pin && lock) action([...cmd('run', 'start'), '--trial', '--at-start'], { satisfies: ['failures_count_on_same_code'], needs: costNeeds, blocked_by: [...trialGaps, ...toolCodes] });
     const inLoop = running && ofExport;
     const headBlocked = inLoop
@@ -382,7 +393,9 @@ export function workflowStatus(repo, name) {
       : [...(lock ? ['change_locked'] : []), ...(baseline?.recorded ? [] : ['baseline_missing']), ...runGaps, ...noReady, ...toolCodes];
     action(cmd('run', 'start'), { satisfies: inLoop ? ['failures_count_on_same_code', 'budget_stops_loop', 'final_run_when_results_vary'] : ['failures_count_on_same_code'],
       needs: inLoop ? [] : costNeeds, blocked_by: headBlocked, in_loop: inLoop, needed: inLoop,
-      ...(inLoop ? { spends: 'loop_budget', role: status.situation?.code === 'final_run_due' ? 'final' : null } : { acceptance: false, note: 'a pass outside a loop is a comparison, not acceptance' }) });
+      ...(inLoop ? { spends: 'loop_budget', role: status.situation?.code === 'final_run_due' ? 'final' : null }
+        : acceptedLoop ? { acceptance: false, spends: 'loop_budget', note: budgetNote('a run made now') }
+          : { acceptance: false, note: 'a pass outside a loop is a comparison, not acceptance' }) });
     // The same run of the affected packages only: never needed and never
     // the suggestion. It is offered when the head run is, once a run of this
     // export could serve as a reference, until a full run of the loop shows
@@ -397,8 +410,9 @@ export function workflowStatus(repo, name) {
     action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds,
       blocked_by: [...headBlocked, ...(ofExportRuns.some(referenceCandidate) ? [] : ['no_reference']), ...(selecting?.selection?.blocked_by ?? []),
         ...(selecting?.final?.needed && selecting.final.pending ? ['affected_final_run'] : [])],
-      in_loop: inLoop, needed: false, ...(inLoop ? { spends: 'loop_budget' } : { acceptance: false }), never: ['pass', 'accepted run', 'iteration'],
-      note: 'runs the packages the CLI cannot show to be out of the change\'s reach: those whose build identity does not decide (one with a live dependency, for example, runs every time) and those with no earlier run that holds complete results under it. It never passes, and a package it leaves out gets no result from it. The command itself reports which packages it would run.' });
+      in_loop: inLoop, needed: false, ...(inLoop ? { spends: 'loop_budget' } : { acceptance: false, ...(acceptedLoop ? { spends: 'loop_budget' } : {}) }), never: ['pass', 'accepted run', 'iteration'],
+      note: `runs the packages the CLI cannot show to be out of the change's reach: those whose build identity does not decide (one with a live dependency, for example, runs every time) and those with no earlier run that holds complete results under it. It never passes, and a package it leaves out gets no result from it. The command itself reports which packages it would run.${acceptedLoop
+        ? ` Here ${budgetNote('this run', true)}` : ''}` });
   }
 
   // The loop: starting one, and what a running one allows.

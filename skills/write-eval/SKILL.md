@@ -256,7 +256,13 @@ own:
 otherwise repeat it. Keep one package's exact input, expected results and
 scenario settings in the package. Record in `PROJECT.md` how the program
 starts, each dependency and its stand-in, where evidence is read, and the
-traps you met.
+traps you met. It says how the program is started and what it writes where,
+never how a check judges it: no expected value, comparison or tolerance, and
+not which check reads what. `eval review` gives the file to the reviewer,
+who reads it before writing counterexamples, and those have to be written
+without knowing the verifier. What each check reads belongs in a package's
+`Task.md`, which the reviewer gets only after the counterexamples are
+proved.
 
 ## The commands
 

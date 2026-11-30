@@ -932,6 +932,10 @@ function editedSinceConfirmation(state) {
     || entry.files.some((file) => !copy(file) || existsSync(path.join(state.root, 'evals', entry.id, file))));
 }
 
+// The kit's notes, which a reviewer is given: the author's own text. The
+// brief speaks of the file only when it is there.
+const KIT_NOTES = '.genesis/edd/harness/PROJECT.md';
+
 // Lists every THEN line of the packages with what checks it, the decisions the
 // user must make, what the user must see (must_show), the reviewer's
 // questions and brief, a template for the reviewer's answers, and a proposed
@@ -1035,7 +1039,7 @@ export function reviewEval(repo, name) {
   // Whoever gave a review that is recorded has read the verifier.
   const reviewedBefore = state.entries.length > 0 || (Array.isArray(state.answers?.lines) && state.answers.lines.some((line) => VERDICTS.includes(line?.verdict)));
   const write = lacking.length
-    ? `Without reading ${WITHHELD}, write a counterexample for each line in reviewer_brief.lines${light ? ', the lines with no proof yet that their checks can fail (lines[].proof)' : ', every line a program checks that has none yet'}: ${COUNTEREXAMPLE}.${lacking.some((row) => judgeHeld(row, state.judgeGating)) ? ' For a line whose judge check the user made gating, the fixture names that line in its then and expects fail for that judge check.' : ''}${evidence.length ? ' Of the run records, reviewer_brief.give lists what the evaluated program wrote at the baseline; the rest holds what the verifier wrote.' : ''} \`eval check\` proves new fixtures alone. A counterexample that does not get fail shows a fault in the verifier, never in the counterexample. The questions and the review_template of this review are not given to the reviewer before \`eval check\` has proved the counterexamples: the notes a template carries describe the verifier.${reviewedBefore ? ' A review of this change is recorded already, and whoever gave it has read the verifier: a counterexample of theirs for these lines is a self-review.' : ''}`
+    ? `Without reading ${WITHHELD}, write a counterexample for each line in reviewer_brief.lines${light ? ', the lines with no proof yet that their checks can fail (lines[].proof)' : ', every line a program checks that has none yet'}: ${COUNTEREXAMPLE}.${lacking.some((row) => judgeHeld(row, state.judgeGating)) ? ' For a line whose judge check the user made gating, the fixture names that line in its then and expects fail for that judge check.' : ''}${evidence.length ? ' Of the run records, reviewer_brief.give lists what the evaluated program wrote at the baseline; the rest holds what the verifier wrote.' : ''}${existsSync(path.join(repo, KIT_NOTES)) ? ` The kit's PROJECT.md in reviewer_brief.give is the author's own text, given for how the program is started and what it writes where.` : ''} \`eval check\` proves new fixtures alone. A counterexample that does not get fail shows a fault in the verifier, never in the counterexample. The questions and the review_template of this review are not given to the reviewer before \`eval check\` has proved the counterexamples: the notes a template carries describe the verifier.${reviewedBefore ? ' A review of this change is recorded already, and whoever gave it has read the verifier: a counterexample of theirs for these lines is a self-review.' : ''}`
     : `No line needs a new counterexample: ${light ? 'every line a program checks has a proof that its checks can fail, or a counterexample' : 'every line a program checks has a counterexample'}.${unproved.length ? ` The counterexamples of ${listedRows(unproved)} wait for \`eval check\`.` : ''}`;
   // The lines whose verdict the review keeps from the latest confirmation,
   // since what their package checks did not change.
@@ -1060,7 +1064,7 @@ export function reviewEval(repo, name) {
     lines: later || finished ? [] : lacking.map((row) => ({ package: row.case, then: row.then })),
     // What the reviewer may read from the start. An entry here inside a
     // withheld folder, as what the program wrote at the baseline is, is given.
-    give: [...new Set([relative(path.join(repo, 'openspec/changes', name, 'specs')), ...given, '.genesis/edd/harness/PROJECT.md', ...kitGiven, ...evidence])],
+    give: [...new Set([relative(path.join(repo, 'openspec/changes', name, 'specs')), ...given, KIT_NOTES, ...kitGiven, ...evidence])],
     // What is kept from the reviewer until `eval check` proved their counterexamples.
     withhold: [...new Set([...withheld, '.genesis/edd/harness/verifier/', ...records])],
   };

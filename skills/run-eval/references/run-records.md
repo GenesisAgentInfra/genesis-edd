@@ -220,7 +220,26 @@ never 0. Fixtures make no model call, so `eval check` reports none.
 
 A loop's budget adds up the full runs and the run minutes of its head runs,
 its trials and its lost or interrupted runs, and, with a cost cap, the cost
-their attempts reported; time between runs does not count. Every loop has
+their attempts reported; time between runs does not count. A partial run is
+no full run of the budget, and its minutes and cost count. So two counts of
+runs stand side by side: `loop.used.iterations` is the full runs the budget
+counts, and `loop.usage.runs` every run whose minutes and attempts are
+summed, with `full_runs` and `partial_runs` saying how many of them ran
+every package and how many only some (`runs` is their sum).
+`must_show.usage`, the `usage` of `accepted.json` and `pre_loop` (the runs
+made outside a loop before it) give the same three counts, and
+`unknown_attempts`, which counts attempts on the accepted code, gives
+`full_runs` and `partial_runs` for the runs those attempts are of; its
+`runs` is no count but the list of the runs that left an attempt unknown.
+A report names its run by its place among the full runs the budget counts
+(`full run 2 of 5`): a full trial made in the loop before it and a full run
+whose record is lost count in that place, as they do in
+`loop.used.iterations`. The `partial_runs` at the top of `loop status`
+counts the loop's partial head runs only, those `partial_since_full` is
+taken from; `loop.usage.partial_runs` also counts the partial trials made
+in the loop and its partial runs whose record is lost or that were
+interrupted, since the budget counts their minutes.
+Every loop has
 its own budget, and a new loop takes nothing an earlier one left: at
 confirmation `eval review` says so (`run_plan.budget_scope` `new_loop`) with
 what the earlier loops of the change used (`run_plan.earlier_loops`).
@@ -281,8 +300,10 @@ code that shares its build. It is shown: `loop status` lists the failures of
 gating checks on other code than its latest full run ran, with that run's
 build identity, under `same_build_failures` (`lost: true` marks the failure
 a run whose record is lost counts as), and the user sees them before
-accepting. A package whose identity in that run left a part of its
-environment unread is not listed there (see Build identity).
+accepting. A check the latest full run failed itself, in any of its
+attempts, is not listed: that run shows the failure already. A check it
+passed or left unknown is. A package whose identity in that run left a part
+of its environment unread is not listed there (see Build identity).
 
 ## Build identity
 
@@ -366,6 +387,55 @@ check that failed at the baseline, those with a recorded failure in a run of
 this export, then the rest. When no package is affected, or every one the
 run would run is, no run is made and nothing is written to `runs/` or its
 index.
+
+The result lists each package that runs under `affected`, with `case` and
+`reasons`: the reason codes of an identity that does not decide, or, for one
+that decides, one of the two below. The summary of a run that would run
+every package (`all_affected`) names the same reasons.
+
+| Reason | When |
+| --- | --- |
+| `build_changed` | An earlier run would be the package's reference but for the build digest: it meets every other condition of the reference rule and recorded another, non-null build digest for the package. What the containers are made of changed, as after an edit to a file an image copies. The entry names the latest such run and the digest the package had there: `earlier_build` with `run_id` and `build_digest`. |
+| `no_reference` | No earlier run meets the reference rule for the package under any build digest: none ran it this way, with this agent, model and Harbor version, or none holds a result of every gating check in every attempt. |
+
+A `build_changed` entry has `same_code: true` when the run `earlier_build`
+names ran the code this run is of, by the whole repository's identity. That
+identity is what Git sees of the application. The build identity covers
+more: an image holds whatever its build copies, a file Git ignores
+included, and its `files` are the host files the containers are handed. So
+the build identity can be another while the code is the same. The result
+then carries one warning that names every such package and, from the
+`build_identity` the two runs recorded, what is another for each: an image
+(named by its service) or a host file (named by its path), and whether the
+images are the same.
+
+| What is another | What it comes from |
+| --- | --- |
+| An image | Something Git does not see in what the image copies: a file Git ignores, a file under `.genesis` or `openspec` that `.dockerignore` does not leave out, an empty folder, or permission bits Git does not record. Or Docker's images or build cache were removed (see below). Or the build does not give the same image twice. With `--at-start` the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores, so an image that copies such a file is another than the one built in the project. |
+| A host file, with the same images | The file itself is something Git does not see, such as a local settings or data folder that `.gitignore` names. No build and no cleanup of Docker is behind it. |
+
+Such a package still runs, and counts as affected until a run holds
+complete results under its new identity; a full run sets a new reference
+for every package. Neither reason changes which packages run.
+`workflow status` reads the records only and builds nothing, so the
+`no_reference` in the `blocked_by` of its `--affected` action says only that
+no recorded run could be a reference at all.
+
+**Docker cleanup.** The builds the CLI makes leave untagged images, which
+Docker lists as dangling. `docker image prune` and `docker system prune`
+remove such images, a prune of the build cache removes what a rebuild
+would start from, and a `docker rmi` of another image built on the same
+layers can take those layers with it. Once the layers a build would reuse
+are gone, the next build makes them again, and an image records when it was
+built: the files are the same and the image ID is another. A package of
+that build whose identity decides then comes out as `build_changed`, with
+`same_code: true` where the earlier run ran this code, and `--affected` runs
+it until a run holds complete results under the new identity. It is never
+the other way round: an image that holds other files never keeps the
+earlier ID, so a cleanup can make `--affected` run a package no change
+reached and never makes it leave one out. Harbor's own teardown at the end
+of a trial leaves these images, and so does `run cleanup`, which removes
+containers, networks and volumes only.
 
 **Selection check.** `selection_check` is `{ judged, misses }`. `judged`
 lists the packages that ran, whose identity decides and that have a reference

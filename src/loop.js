@@ -11,7 +11,7 @@ import {
 import { wholeIdentity } from './identity.js';
 // loop.js and run.js import each other; see the note in run.js.
 import {
-  acceptanceHolds, acceptedIn, activeLoop, agentIn, attemptsFor, budgetLimits, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
+  acceptanceHolds, acceptedIn, activeLoop, agentIn, attemptsFor, budgetLimits, budgetRemaining, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
   estimateRuns, failuresOf, finalsNeeded, ignoreRecords, isInterrupted, isLost, isTrial, judgeKey, ledgerState, ledgerText, lineProofs, liveCase, loopAccepted, loopStartCode, loopTrials, ofLoop, pinnedBase,
   pinnedStart, planOf, proofKey, readRuns, recordedBaseline, recordedLoop, sameCode, sameCodeResults, shownCost, shownMinutes, startCode, undecidedLive, unfinishedRuns,
   unfinishedWarning, unstableChecks, usableRun, usageOfRuns,
@@ -51,10 +51,12 @@ function blocked(message, gaps) {
 
 // What the history of the change adds to the strength of a pass: every final
 // run of the change, over all its loops, and how many failed, and the
-// attempts on the accepted code that left a gating check unknown.
+// attempts on the accepted code that left a gating check unknown, with how
+// many of the runs they are of were partial when any was.
 const historyText = ({ finals = null, unknown = null } = {}) => [
   ...(finals?.total ? [`This change made ${plural(finals.total, 'final run')} over its loops, and ${finals.failed} of them failed${finals.unverified ? `; ${finals.unverified} left evidence missing` : ''}.`] : []),
-  ...(unknown?.unknown ? [`On the accepted code, ${unknown.unknown} of ${plural(unknown.attempts, 'attempt')} left a gating check unknown.`] : []),
+  ...(unknown?.unknown ? [`On the accepted code, ${unknown.unknown} of ${plural(unknown.attempts, 'attempt')} left a gating check unknown.${unknown.partial_runs
+    ? ` Those attempts are of ${plural(unknown.full_runs + unknown.partial_runs, 'run')}, ${unknown.partial_runs} of them partial.` : ''}`] : []),
 ].join(' ');
 
 // How strongly a passing run rests on its attempts, from a fixed formula: k is
@@ -111,7 +113,8 @@ export function strengthOf(run, compare, tier = 'full', history = null) {
   if (!history) return core;
   const extra = historyText(history);
   return { ...core, finals_of_change: history.finals ? { total: history.finals.total, failed: history.finals.failed, unverified: history.finals.unverified } : null,
-    unknown_attempts: history.unknown ? { attempts: history.unknown.attempts, unknown: history.unknown.unknown } : null,
+    unknown_attempts: history.unknown ? { attempts: history.unknown.attempts, unknown: history.unknown.unknown,
+      full_runs: history.unknown.full_runs ?? null, partial_runs: history.unknown.partial_runs ?? null } : null,
     sentence: extra ? `${core.sentence} ${extra}` : core.sentence };
 }
 
@@ -264,6 +267,12 @@ function loopSpend(all, loop) {
     ...all.filter((run) => (isLost(run) || isInterrupted(run)) && (run.side === 'head' || isTrial(run)) && run.loop?.started_at === loop.started_at)]
     .filter((run) => !seen.has(run.run_id) && seen.add(run.run_id)).sort(byStart);
 }
+
+// The place of a run among the full runs the budget of its loop counts, from
+// 1: its full head runs, the full trials made in it and its full runs whose
+// record is lost or that were interrupted, as used.iterations counts them.
+// 0 for a run that is none of them.
+const budgetPlace = (all, loop, id) => fullRuns(loopSpend(all, loop)).findIndex((run) => run.run_id === id) + 1;
 
 // What runs took and used, a lost run by the minutes its index entry kept.
 const spendUsage = (runsDirectory, runs) => usageOfRuns(runsDirectory, runs.map((run) => (isLost(run) && !isRecord(run.usage)
@@ -589,7 +598,8 @@ const sumKnown = (values, round) => {
 };
 
 // The head runs and trials of a Spec export made outside every loop of chain,
-// before until when given: how many, what they took and cost, and which
+// before until when given: how many (runs, of which full_runs ran every
+// package and partial_runs only some), what they took and cost, and which
 // failed. A run whose record is lost counts as failed. Read-only.
 function outsideRuns(repo, name, spec, all, chain, until = null) {
   const runsDirectory = path.join(eddDirectory(repo, name), 'runs');
@@ -598,7 +608,8 @@ function outsideRuns(repo, name, spec, all, chain, until = null) {
     && (until === null || run.started_at < until));
   const usage = spendUsage(runsDirectory, runs);
   const failed = runs.filter((run) => run.verdict === 'fail' || isLost(run));
-  return { runs: runs.length, head_runs: runs.filter((run) => run.side === 'head').map((run) => run.run_id), trials: runs.filter(isTrial).map((run) => run.run_id),
+  return { runs: usage.runs, full_runs: usage.full_runs, partial_runs: usage.partial_runs,
+    head_runs: runs.filter((run) => run.side === 'head').map((run) => run.run_id), trials: runs.filter(isTrial).map((run) => run.run_id),
     minutes: usage.minutes, cost_usd: usage.cost_usd, failures: failed.length, failed_runs: failed.map((run) => run.run_id),
     passed: runs.filter((run) => run.verdict === 'pass').map((run) => run.run_id), lost: runs.filter(isLost).map((run) => run.run_id) };
 }
@@ -727,13 +738,17 @@ function finalsOfChange(repo, all) {
 // The attempts of every run of the change on one code, and those that left a
 // gating check unknown or did not complete. gating is a Set of
 // `<case>\n<check>`. A run recorded before attempts.json existed counts as
-// one attempt of each package. { attempts, unknown, runs }.
+// one attempt of each package. { attempts, unknown, full_runs, partial_runs,
+// runs }: full_runs and partial_runs count the runs the attempts are of,
+// those that ran every package and those that ran only some, and runs names
+// the ones that left an attempt unknown.
 function unknownAttempts(repo, runsDirectory, all, code, gating) {
-  const found = { attempts: 0, unknown: 0, runs: [] };
+  const found = { attempts: 0, unknown: 0, full_runs: 0, partial_runs: 0, runs: [] };
   if (!code) return found;
   const runs = new Set();
   for (const run of all) {
     if (isLost(run) || codeIdentity(run.code_snapshot, repo) !== code) continue;
+    const before = found.attempts;
     for (const item of run.cases ?? []) {
       const checks = [...gating].filter((key) => key.startsWith(`${item.id}\n`)).map((key) => key.slice(item.id.length + 1));
       const folder = path.join(runsDirectory, run.run_id, item.id);
@@ -759,6 +774,7 @@ function unknownAttempts(repo, runsDirectory, all, code, gating) {
         runs.add(run.run_id);
       }
     }
+    if (found.attempts > before) found[(run.scope ?? 'full') === 'full' ? 'full_runs' : 'partial_runs'] += 1;
   }
   return { ...found, runs: [...runs] };
 }
@@ -937,7 +953,7 @@ export function startLoop(repo, name, options = {}) {
     warnings.push(`The working directory differs from the code the baseline ${base.run_id} ran on${movedFiles.length ? ` in ${named(movedFiles)}` : ''}: the loop starts on the baseline's code, so those edits are part of its change.`);
   }
   if (preLoop.runs) {
-    warnings.push(`Before this loop, ${plural(preLoop.runs, 'run')} of this Spec export ran outside a loop (${joined([...preLoop.head_runs, ...preLoop.trials])}${preLoop.failures ? `; ${preLoop.failures} failed` : ''}). They are not part of the loop.`);
+    warnings.push(`Before this loop, ${plural(preLoop.runs, 'run')} of this Spec export${preLoop.partial_runs ? `, ${preLoop.partial_runs} of them partial,` : ''} ran outside a loop (${joined([...preLoop.head_runs, ...preLoop.trials])}${preLoop.failures ? `; ${preLoop.failures} failed` : ''}). They are not part of the loop.`);
   }
   if (finals && iterations < 2) {
     warnings.push(`A budget of ${iterations} full run leaves no room for a final run: in this loop the first full run is a screen run, and only a passing final run after it can be accepted.`);
@@ -1282,10 +1298,17 @@ export function loopStatus(repo, name) {
   // cannot be told, and marked lost when it is the failure a run whose
   // record is gone counts as: what that run found cannot be read. It stops
   // nothing and changes no tier; the user hears of it before they accept.
+  // A check the latest full run failed itself, in any of its attempts, is
+  // not listed: that run shows the failure already, and the same failure on
+  // the same build before it is no second finding. A check it passed or left
+  // unknown is listed.
   const sameBuildFailures = [];
   const latestCode = latest ? identityOf(latest) : null;
   if (latestCode && isRecord(latest.build_digest)) {
     const ran = new Set((latest.cases ?? []).map((item) => item.id));
+    const failedHere = new Set([
+      ...[...(results.at(-1) ?? [])].filter(([, entry]) => entry.after === 'fail' || (entry.after_counts?.fail ?? 0) > 0).map(([key]) => key),
+      ...pool.filter((entry) => entry.run_id === latest.run_id && entry.result === 'fail' && !entry.lost).map((entry) => `${entry.case}\n${entry.check}`)]);
     const differing = new Map();
     const filesFrom = (run) => {
       if (!differing.has(run.run_id)) {
@@ -1298,7 +1321,7 @@ export function loopStatus(repo, name) {
     for (const entry of pool) {
       const built = wholeIdentity(latest.build_identity?.[entry.case]) ? latest.build_digest[entry.case] ?? null : null;
       if (entry.result !== 'fail' || !built || entry.build_digest !== built || !ran.has(entry.case) || !gating.has(`${entry.case}\n${entry.check}`)
-        || entry.code === latestCode || agentIn(entry.run, entry.case) !== agentIn(latest, entry.case) || entry.model !== (latest.environment_ref?.model ?? null)
+        || failedHere.has(`${entry.case}\n${entry.check}`) || entry.code === latestCode || agentIn(entry.run, entry.case) !== agentIn(latest, entry.case) || entry.model !== (latest.environment_ref?.model ?? null)
         || !samePackage(entryDigests(entry), digestsAt(latest, entry.case))) continue;
       sameBuildFailures.push({ case: entry.case, check: entry.check, run_id: entry.run_id, started_at: entry.started_at ?? null, attempt: entry.attempt, files: filesFrom(entry.run),
         ...(entry.lost ? { lost: true } : {}) });
@@ -1579,12 +1602,9 @@ export function loopStatus(repo, name) {
   // first, and what the budget has left. A partial run is a quick look, so its
   // attempts never lower the estimate.
   const estimate = { ...estimateRuns(repo, name, { base, plan, cases: evals.cases, runs }),
-    remaining: !budget ? null : { runs: Math.max(0, budget.iterations - used.iterations),
-      // In the budget's own measure: run minutes, or the clock for a budget
-      // recorded before run minutes.
-      minutes: typeof budget.run_minutes === 'number' ? Math.max(0, tenths(budget.run_minutes - used.run_minutes))
-        : typeof budget.minutes === 'number' ? Math.max(0, budget.minutes - used.minutes) : null,
-      ...(typeof budget.max_cost_usd === 'number' ? { cost_usd: Math.max(0, money(budget.max_cost_usd - (used.cost_usd ?? 0))) } : {}) } };
+    // In the budget's own measure: run minutes, or the clock for a budget
+    // recorded before run minutes.
+    remaining: !budget ? null : budgetRemaining(budget, used) };
   const latestFailedFinal = Boolean(latest && needed && latest.role === 'final' && counted(latest) && latest.verdict === 'fail');
   // The final runs that counted on a run's code and packages, other than it.
   const finalsOnCodeOf = (run) => runs.filter((other) => other !== run && counted(other) && identityOf(other) !== null
@@ -1889,7 +1909,9 @@ export function loopStatus(repo, name) {
   const history = { finals: finalsOfChange(repo, all), unknown: accepting ? unknownAttempts(repo, runsDirectory, all, identityOf(accepting), gating) : null };
   const openDisputes = records.disputes.filter((entry) => !entry.ruling);
   const testsOf = (code) => records.tests.filter((entry) => entry.code_digest && entry.code_digest === code);
-  const usageFacts = { runs: usage.runs, minutes: usage.minutes, cost_usd: usage.cost_usd,
+  // runs counts every run the budget counts minutes of; full_runs and
+  // partial_runs say how many ran every package and how many only some.
+  const usageFacts = { runs: usage.runs, full_runs: usage.full_runs, partial_runs: usage.partial_runs, minutes: usage.minutes, cost_usd: usage.cost_usd,
     tokens: usage.n_input_tokens === null && usage.n_output_tokens === null ? null : (usage.n_input_tokens ?? 0) + (usage.n_output_tokens ?? 0),
     trials: trials.map((run) => run.run_id), lost: lostRuns.map((run) => run.run_id), interrupted: interrupted.map((run) => run.run_id) };
   const budgetFacts = { original: loop.budget_original ?? records.revisions[0]?.from ?? budget, revisions: records.revisions, current: budget, used };
@@ -2238,10 +2260,14 @@ export function writeReport(repo, name, options = {}) {
   const baseline = run.baseline ?? `unavailable (${run.baseline_unavailable_reason})`;
   const codeChanges = screen && !files.length ? `Same code as screen run ${screen.run_id}: no file changed.`
     : `Files changed since ${from}:\n${files.length ? files.map((item) => `- \`${item}\``).join('\n') : '- none'}`;
+  // The run's place as the budget counts full runs, a full trial made in
+  // the loop before it and a lost full run included, so that the header and
+  // loop status give one count.
+  const place = budgetPlace(all, status.loop, id) || index + 1;
   const of = status.loop.budget ? ` of ${status.loop.budget.iterations}` : '';
   const text = `# ${name}: run ${id}${screen ? ` (final run of ${screen.run_id})` : ''}
 
-Code \`${short(run.code_snapshot?.commit)}\`${run.code_snapshot?.patch ? ' + code.patch' : ''} · verdict \`${run.verdict}\` · baseline \`${baseline}\` · run ${index + 1}${of} · tier \`${status.loop.tier}\`
+Code \`${short(run.code_snapshot?.commit)}\`${run.code_snapshot?.patch ? ' + code.patch' : ''} · verdict \`${run.verdict}\` · baseline \`${baseline}\` · full run ${place}${of} · tier \`${status.loop.tier}\`
 
 ## Result
 
@@ -2921,14 +2947,16 @@ export function acceptLoop(repo, name, options = {}) {
   };
   writeFileSync(accepted, `${JSON.stringify(record, null, 2)}\n`);
   const { budget } = status.loop;
-  const position = status.runs.findIndex((entry) => entry.run_id === run.run_id) + 1;
+  // The run's place among the full runs the budget counts, as its report
+  // names it.
+  const position = budgetPlace(all, loop, run.run_id) || status.runs.findIndex((entry) => entry.run_id === run.run_id) + 1;
   const late = Math.round((Date.parse(run.started_at) - Date.parse(status.loop.clock_started_at)) / 60_000);
   // Run minutes count the runs of this loop that started before it.
   const runMinutes = typeof budget?.run_minutes === 'number'
     ? spendUsage(runsDirectory, spent.filter((entry) => entry.started_at < run.started_at)).minutes ?? 0 : null;
   const overMinutes = runMinutes !== null ? runMinutes >= budget.run_minutes : typeof budget?.minutes === 'number' && late >= budget.minutes;
   if (budget && (position > budget.iterations || overMinutes)) {
-    warnings.push(`${run.run_id} was made past the budget the user agreed to (${position > budget.iterations ? `run ${position} of ${budget.iterations}`
+    warnings.push(`${run.run_id} was made past the budget the user agreed to (${position > budget.iterations ? `full run ${position} of ${budget.iterations}`
       : runMinutes !== null ? `started after ${shownMinutes(runMinutes)} of ${shownMinutes(budget.run_minutes)} run minutes` : `started ${late} minutes into ${budget.minutes}`}). The acceptance is recorded with the budget and what was used.`);
   }
   if (selfReview) warnings.push('The final review was a self review: the agent that changed the code reviewed it. accepted.json records that.');

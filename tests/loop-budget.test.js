@@ -368,6 +368,127 @@ test('after acceptance loop status reports done with who accepted, even with the
   assert.equal(status.acceptance.outdated, true);
 });
 
+test('a head run or a trial made in a loop the user accepted says that it counts in that loop\'s budget and what is left, and workflow status says so of the runs it offers', (t) => {
+  const project = inLoop(t, { iterations: 3, minutes: 10 });
+  const { repo } = project;
+  const END = 'A loop whose budget is used up ends once the user\'s acceptance no longer covers it, as after a change to the code, and the change is then locked until the user revises the budget (`loop budget`) or agrees to a new loop.';
+  // What a result says of the accepted loop's budget: [kind, partial, full
+  // runs used, run minutes used, full runs left, run minutes left], the last
+  // two null once the budget is used up.
+  const SAID = /^The user accepted run (\S+) of this loop, and this (run|trial) counts in the budget they agreed to for it \(3 full runs and 10 run minutes\)(: it is no full run, and its run minutes count)?\. With it the loop has used (\d+) of 3 full runs, ([\d.]+) of 10 run minutes(?:, which leaves (\d+) full runs? and ([\d.]+) run minutes|, so the budget is used up)\. (.*)$/;
+  const said = (result) => result.warnings.map((entry) => entry.match(SAID)).filter(Boolean).map(([, accepted, kind, partial, runs, minutes, runsLeft, minutesLeft, end]) => {
+    assert.deepEqual([accepted, end], [first.run_id, END]);
+    return [kind, Boolean(partial), Number(runs), Number(minutes), runsLeft === undefined ? null : Number(runsLeft), minutesLeft === undefined ? null : Number(minutesLeft)];
+  });
+  // What loop status counts after that run, in the same shape.
+  const counted = () => {
+    const { loop } = loopStatus(repo, CHANGE);
+    return { used: [loop.used.iterations, loop.used.run_minutes], left: [loop.estimate.remaining.runs, loop.estimate.remaining.minutes], exhausted: loop.exhausted };
+  };
+  const budgetNote = (status, ...flags) => actionOf(status, 'run', 'start', ...flags);
+
+  // Before the acceptance a run of the loop says nothing of the kind, nor
+  // does workflow status.
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  const first = fullRun(repo);
+  assert.deepEqual([first.verdict, said(first)], ['pass', []]);
+  let flow = workflowStatus(repo, CHANGE);
+  const headOf = (status) => status.actions.find((entry) => entry.command[0] === 'run' && entry.command[1] === 'start' && !entry.command.some((word) => ['--baseline', '--trial', '--affected'].includes(word)));
+  assert.deepEqual([headOf(flow).in_loop, headOf(flow).spends, headOf(flow).note], [true, 'loop_budget', undefined]);
+  reviewRun(project, first.run_id);
+  acceptLoop(repo, CHANGE, { run: first.run_id, ...CONSENT });
+  assert.deepEqual([loopStatus(repo, CHANGE).phase, counted().used[0]], ['done', 1]);
+
+  // After it, workflow status offers the head run, the trial and the run
+  // of the affected packages as before, each with what it spends: the loop
+  // is no running loop, and its budget still counts them.
+  flow = workflowStatus(repo, CHANGE);
+  const used = counted();
+  const usedText = `The loop has used 1 of 3 full runs, ${used.used[1]} of 10 run minutes, which leaves 2 full runs and ${used.left[1]} run minutes. ${END}`;
+  assert.deepEqual([headOf(flow).allowed, headOf(flow).in_loop, headOf(flow).acceptance, headOf(flow).spends], [true, false, false, 'loop_budget']);
+  assert.equal(headOf(flow).note, `the user accepted this loop, and a run made now still counts in its budget (3 full runs and 10 run minutes). ${usedText}`);
+  const trialAction = budgetNote(flow, '--trial');
+  assert.deepEqual([trialAction.allowed, trialAction.spends], [true, 'loop_budget']);
+  assert.equal(trialAction.note, `the user accepted this loop, and a trial made now still counts in its budget (3 full runs and 10 run minutes). ${usedText}`);
+  const affectedAction = budgetNote(flow, '--affected');
+  assert.deepEqual([affectedAction.in_loop, affectedAction.spends], [false, 'loop_budget']);
+  assert.ok(affectedAction.note.endsWith(` Here the user accepted this loop, and this run still counts in its budget (3 full runs and 10 run minutes): it is no full run, and its run minutes count. ${usedText}`), affectedAction.note);
+
+  // A full trial is the loop's second full run.
+  const trial = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual([trial.scope, trial.in_loop], ['full', true]);
+  let now = counted();
+  assert.deepEqual(said(trial), [['trial', false, 2, now.used[1], 1, now.left[1]]]);
+  assert.deepEqual([now.used[0], now.left[0], now.exhausted], [2, 1, false]);
+  // The record keeps the warning with the others.
+  assert.deepEqual(readRecord(trial).run.warnings.filter((entry) => SAID.test(entry)).length, 1);
+
+  // A partial run is no full run of the budget, and its minutes count.
+  const partial = startRun(repo, CHANGE, { case: [SUCCESS] });
+  now = counted();
+  assert.deepEqual(said(partial), [['run', true, 2, now.used[1], 1, now.left[1]]]);
+  assert.deepEqual([now.used[0], loopStatus(repo, CHANGE).loop.usage.partial_runs], [2, 1]);
+
+  // The third full run uses the budget up. The acceptance still covers the
+  // loop, so it is done, and workflow status says the budget is used up.
+  const third = fullRun(repo);
+  now = counted();
+  assert.deepEqual(said(third), [['run', false, 3, now.used[1], null, null]]);
+  assert.deepEqual([now.exhausted, loopStatus(repo, CHANGE).phase], [true, 'done']);
+  flow = workflowStatus(repo, CHANGE);
+  assert.equal(headOf(flow).note, `the user accepted this loop, and a run made now still counts in its budget (3 full runs and 10 run minutes). The loop has used 3 of 3 full runs, ${now.used[1]} of 10 run minutes, so the budget is used up. ${END}`);
+
+  // What the warning said: once the code changes, the acceptance no longer
+  // covers the loop, it has ended on its budget, and the change is locked.
+  changeCode(repo, AFTER, 'An edit after the acceptance');
+  assertStopBudget(loopStatus(repo, CHANGE), 'budget_used_up');
+  const lock = refusedBeforeRun(project, {}, 'change_locked');
+  assert.deepEqual([lock.reason, lock.acceptance.run_id], ['stop_budget', first.run_id]);
+  // No note is left on the actions of a loop that ended.
+  flow = workflowStatus(repo, CHANGE);
+  assert.deepEqual([headOf(flow).allowed, headOf(flow).spends, headOf(flow).note], [false, undefined, 'a pass outside a loop is a comparison, not acceptance']);
+});
+
+test('the report of a full run names its place among the full runs the budget counts, a full trial made in the loop before it included', (t) => {
+  const { repo, root } = inLoop(t, { iterations: 3, minutes: 10 });
+  const loopNow = () => loopStatus(repo, CHANGE).loop;
+  const placeIn = (run) => / · (full run \d+ of \d+) · /.exec(readFileSync(path.join(root, 'reports', `${run.run_id}.md`), 'utf8'))?.[1] ?? null;
+  // The first full run still fails a check.
+  changeCode(repo, { ...AFTER, [FAILURE]: { c1: 'fail' } }, 'Fix half of it');
+  const first = fullRun(repo);
+  assert.deepEqual([first.verdict, loopNow().used.iterations, placeIn(first)], ['fail', 1, 'full run 1 of 3']);
+  // A full trial made in the loop is the second full run its budget counts.
+  const trial = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual([trial.scope, trial.in_loop, loopNow().used.iterations, loopNow().usage.full_runs], ['full', true, 2, 2]);
+  // The next head run uses the budget up, and its report says so: full run
+  // 3 of 3, not the second of the loop's head runs with one left.
+  changeCode(repo, AFTER, 'Fix the rest');
+  const second = fullRun(repo);
+  const loop = loopNow();
+  assert.deepEqual([second.verdict, loop.used.iterations, loop.usage.full_runs, loop.exhausted, loop.estimate.remaining.runs], ['pass', 3, 3, true, 0]);
+  assert.equal(placeIn(second), 'full run 3 of 3');
+  // The report of the first run, written before the trial, keeps its place.
+  assert.equal(placeIn(first), 'full run 1 of 3');
+});
+
+test('loop status counts the partial head runs of a loop under partial_runs, and under usage.partial_runs every partial run its budget counts the minutes of, a partial trial among them', (t) => {
+  const { repo } = inLoop(t, { iterations: 3, minutes: 10 });
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  assert.equal(fullRun(repo).verdict, 'pass');
+  // A partial head run and a partial trial, both made in the loop.
+  const partial = startRun(repo, CHANGE, { case: [SUCCESS] });
+  const trial = startRun(repo, CHANGE, { trial: true, case: [SUCCESS] });
+  assert.deepEqual([partial.scope, partial.in_loop, trial.scope, trial.in_loop], ['partial', true, 'partial', true]);
+  const status = loopStatus(repo, CHANGE);
+  // A trial is no run of the loop: partial_runs and partial_since_full are
+  // of its head runs, and the trial is named under loop.trials.
+  assert.deepEqual([status.partial_runs, status.partial_since_full.map((entry) => entry.run_id), status.loop.trials], [1, [partial.run_id], [trial.run_id]]);
+  assert.equal(workflowStatus(repo, CHANGE).layers.loop.partial_runs, 1);
+  // The budget counts the minutes of both, so usage counts both, and
+  // neither as a full run.
+  assert.deepEqual([status.loop.usage.runs, status.loop.usage.full_runs, status.loop.usage.partial_runs, status.loop.used.iterations], [3, 1, 2, 1]);
+});
+
 test('a loop for a newly exported Spec can accept its own passing run, and the record keeps the earlier Spec\'s acceptance under earlier', (t) => {
   const project = inLoop(t);
   const { repo, root } = project;

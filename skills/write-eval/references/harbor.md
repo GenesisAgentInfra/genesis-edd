@@ -354,6 +354,21 @@ package's Compose file. A mounted path counts by the content and permission
 bits of its files and by its folders. The run-eval module's
 `references/run-records.md` lists every such reason.
 
+The images the CLI builds are untagged, and Harbor's own teardown at the end
+of a trial leaves them. A cleanup of Docker can remove them, and with them
+what the next build would reuse: `docker image prune`, `docker system
+prune`, a prune of the build cache, or a `docker rmi` of another image built
+on the same layers. The next build then makes the layers again and gives a
+new image ID although no file changed, so `run start --affected` counts the
+packages as affected (`build_changed`) until a run holds complete results
+under the new identity, which a full run gives every package. It is never
+the other way round: an image built from files that changed never has the
+earlier ID. That holds for every file a build copies, whatever Git makes
+of it: Docker reads `.dockerignore` and never `.gitignore`, so a file Git
+ignores that an image copies, such as a cache a test run writes or a
+local settings file, changes the image while the code Git sees stays the
+same. Keep such files out of the image in `.dockerignore`.
+
 ## Where Harbor comes from
 
 The CLI runs `harbor` from the `PATH`. When it is not installed there, set
