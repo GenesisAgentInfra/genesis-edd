@@ -2,14 +2,14 @@
 // revisions, the estimates a budget is checked against, the host variables a
 // run passes, and stuck as a warning.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { readJSON } from '../src/project.js';
-import { checkEval, startRun } from '../src/run.js';
+import { checkEval, runTools, startRun } from '../src/run.js';
 import { acceptLoop, budgetLoop, endLoop, loopStatus, startLoop as startLoopBare } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
-import { AFTER, BEFORE, CHANGE, cli, commit, confirmChecks, harborThen, readyProject, writeExpectations } from './helpers/edd.js';
+import { AFTER, AGENT, BEFORE, CHANGE, FAKE_HARBOR, FAKE_HARBOR_VERSION, cli, commit, confirmChecks, harborThen, readyProject, writeExpectations } from './helpers/edd.js';
 import {
   CONSENT, CONSENT_FLAGS, EXPECT, REF, USER, actionOf, assertEnded, assertGapShape, assertStopBudget, changeCode, codes, completeReport, FAILURE, SUCCESS,
   fullRun, gapOf, inLoop, loopPath, loopRecord, refusedBeforeRun, reviewRun, startLoop, withBaseline,
@@ -196,6 +196,8 @@ test('loop budget does not reopen a loop that ended for another reason or that t
   acceptLoop(accepted.repo, CHANGE, { run: run.run_id, by: 'Dana', ref: 'thread 9' });
   assert.throws(() => budgetLoop(accepted.repo, CHANGE, { by: 'Dana', ref: 'thread 10', iterations: 9 }), (error) => {
     assertGapShape(gapOf(error, 'already_accepted'), { owner: 'user', layer: 'loop' });
+    // The refusal says when a revision is taken, as the warning of a run in an accepted loop does.
+    assert.equal(error.message, `The budget cannot be revised: The user accepted run ${run.run_id} of this loop already. \`loop budget\` takes a revision once that acceptance no longer covers the loop, as after a change to the code: a loop whose budget is used up has then ended on it, and the revision lets it go on. Until then runs still count in the budget and warn.`);
     return true;
   });
 });
@@ -339,6 +341,105 @@ test('--allow-env and --yes pass the host variables the user agreed to, and the 
   assert.throws(() => startRun(repo, CHANGE, { allowEnv: 'API_TOKEN', yes: true }), /give one of them/);
   assert.throws(() => startRun(repo, CHANGE, { allowEnv: 'API-TOKEN' }), /--allow-env names host variables/);
   assert.equal(project.tools.runs().length, calls);
+});
+
+// Harbor loads a .env.local of its working directory into its environment,
+// so a variable the user withheld would come back from that file, and every
+// other key of it with it.
+test('every Harbor call starts in a folder made for it that holds no .env.local, wherever the CLI was called, and every path it is given is absolute', (t) => {
+  const project = readyProject(t, { check: false, confirm: false });
+  const { tools } = project;
+  const repo = realpathSync(project.repo);
+  const file = path.join(project.root, 'evals', FAILURE, 'task.toml');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}\n[environment.env]\nAPI_TOKEN = "\${API_TOKEN:-none}"\nREGION = "\${REGION:-eu-west}"\n`);
+  // The file a web project keeps beside its code, with a variable the package declares and one it does not.
+  writeFileSync(path.join(repo, '.env.local'), 'REGION=from-env-local\nOTHER=from-env-local\n');
+  commit(repo, 'Ask the host for two variables, beside a .env.local');
+  // The CLI is called from the project, with a Harbor command and a Python path given from there.
+  const from = process.cwd();
+  const saved = { harbor: process.env.GENESIS_EDD_HARBOR, python: process.env.PYTHONPATH, path: process.env.PATH };
+  process.chdir(repo);
+  t.after(() => {
+    process.chdir(from);
+    process.env.GENESIS_EDD_HARBOR = saved.harbor;
+    process.env.PATH = saved.path;
+    if (saved.python === undefined) delete process.env.PYTHONPATH;
+    else process.env.PYTHONPATH = saved.python;
+  });
+  // The command has a name of its own, so that nothing else on PATH answers to it.
+  const command = path.join(tools.directory, 'fake-harbor-by-path');
+  writeFileSync(command, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_HARBOR)} "$@"\n`);
+  chmodSync(command, 0o755);
+  process.env.GENESIS_EDD_HARBOR = JSON.stringify([path.relative(repo, command)]);
+  process.env.PYTHONPATH = ['lib', path.join(tools.directory, 'modules')].join(path.delimiter);
+  const before = tools.calls().length;
+  const checked = checkEval(repo, CHANGE, { allowEnv: 'API_TOKEN' });
+  assert.equal(checked.passed, true, JSON.stringify(checked, null, 2));
+  confirmChecks(project);
+  // The same command found by its name, through an entry of PATH given from the project.
+  process.env.GENESIS_EDD_HARBOR = JSON.stringify([path.basename(command)]);
+  process.env.PATH = [process.env.PATH, path.relative(repo, tools.directory)].join(path.delimiter);
+  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT), allowEnv: 'API_TOKEN' });
+  assert.deepEqual([base.execution_status, base.host_env], ['completed', { mode: 'listed', names: ['API_TOKEN'], declared: ['API_TOKEN', 'REGION'], withheld: ['REGION'] }]);
+  const calls = tools.calls().slice(before);
+  const agentOf = (call) => call.argv[call.argv.indexOf('-a') + 1];
+  // The version probe, the fixtures and the empty-run probe of eval check, and the run.
+  const kinds = new Set(calls.map((call) => (call.argv[0] === 'run' ? agentOf(call) : call.argv[0])));
+  assert.deepEqual([...kinds].sort(), ['--version', AGENT, 'genesis_fixture:FixtureAgent', 'nop'].sort());
+  for (const call of calls) {
+    const said = JSON.stringify(call);
+    assert.notEqual(call.cwd, repo, said);
+    assert.equal(call.env_local, false, said);
+    // The version probe too: a Harbor found through a relative entry of
+    // PYTHONPATH is found from wherever it starts.
+    const entries = call.env.PYTHONPATH.split(path.delimiter);
+    assert.ok(entries.every((entry) => path.isAbsolute(entry)), said);
+    // A relative entry still names the folder it named where the CLI was called.
+    assert.deepEqual(entries.slice(-2), [path.join(repo, 'lib'), path.join(tools.directory, 'modules')], said);
+    if (call.argv[0] !== 'run') {
+      // The probe's folder is outside the project, and is gone after it.
+      assert.ok(!call.cwd.startsWith(`${repo}${path.sep}`) && !existsSync(call.cwd), said);
+      continue;
+    }
+    // A call of a package starts in the folder the CLI made for it, which holds its logs.
+    const value = (flag) => (call.argv.includes(flag) ? call.argv[call.argv.indexOf(flag) + 1] : null);
+    assert.equal(call.cwd, path.dirname(value('-o')), said);
+    for (const flag of ['-p', '-o', '--extra-docker-compose']) assert.ok(value(flag) === null || path.isAbsolute(value(flag)), said);
+    for (const name of ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS']) assert.ok(path.isAbsolute(call.env[name]), said);
+  }
+});
+
+// GENESIS_EDD_HARBOR may name a script or a project by a path given from
+// where the CLI is called, as ["node", "tools/harbor.mjs"] does. Harbor
+// starts elsewhere, where such a path would name nothing.
+test('a later word of the Harbor command that is a path given from where the CLI was called is made absolute, and a command that cannot be found from elsewhere is told why', (t) => {
+  const project = readyProject(t, { check: false, confirm: false });
+  const { tools } = project;
+  const repo = realpathSync(project.repo);
+  mkdirSync(path.join(repo, 'tools'));
+  writeFileSync(path.join(repo, 'tools/harbor.mjs'), `import { spawnSync } from 'node:child_process';
+process.exit(spawnSync(process.execPath, [${JSON.stringify(FAKE_HARBOR)}, ...process.argv.slice(2)], { stdio: 'inherit' }).status ?? 1);\n`);
+  writeFileSync(path.join(repo, 'tools/setup.cjs'), '');
+  const from = process.cwd();
+  const saved = process.env.GENESIS_EDD_HARBOR;
+  process.chdir(repo);
+  t.after(() => {
+    process.chdir(from);
+    process.env.GENESIS_EDD_HARBOR = saved;
+  });
+  // A word that is a path, and one after the = of an option.
+  process.env.GENESIS_EDD_HARBOR = JSON.stringify([process.execPath, '--require=./tools/setup.cjs', 'tools/harbor.mjs']);
+  const before = tools.calls().length;
+  const found = runTools();
+  assert.deepEqual([found.harbor, found.gaps], [FAKE_HARBOR_VERSION, []]);
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  for (const call of tools.calls().slice(before)) assert.notEqual(call.cwd, repo, JSON.stringify(call));
+  // A word that names nothing from there stays as it is written, and the
+  // refusal says where Harbor starts.
+  process.env.GENESIS_EDD_HARBOR = JSON.stringify([process.execPath, 'tools/absent.mjs']);
+  const missing = runTools();
+  assert.deepEqual([missing.harbor, missing.gaps.map((gap) => gap.code)], [null, ['harbor_missing']]);
+  assert.match(missing.gaps[0].message, /^Harbor could not be run as `\S+ tools\/absent\.mjs`: .*Harbor is not started in the folder genesis-edd was called in, so a command that finds Harbor from its working directory, .* has to name that place by an absolute path\.$/s);
 });
 
 // --- Stuck is a warning ---

@@ -371,7 +371,7 @@ test('after acceptance loop status reports done with who accepted, even with the
 test('a head run or a trial made in a loop the user accepted says that it counts in that loop\'s budget and what is left, and workflow status says so of the runs it offers', (t) => {
   const project = inLoop(t, { iterations: 3, minutes: 10 });
   const { repo } = project;
-  const END = 'A loop whose budget is used up ends once the user\'s acceptance no longer covers it, as after a change to the code, and the change is then locked until the user revises the budget (`loop budget`) or agrees to a new loop.';
+  const END = 'A loop whose budget is used up ends once the user\'s acceptance no longer covers it, as after a change to the code, and the change is then locked until the user revises the budget or agrees to a new loop. `loop budget` takes a revision only then: while the acceptance covers the loop it refuses one (`already_accepted`).';
   // What a result says of the accepted loop's budget: [kind, partial, full
   // runs used, run minutes used, full runs left, run minutes left], the last
   // two null once the budget is used up.

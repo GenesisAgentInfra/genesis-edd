@@ -2,7 +2,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import os from 'node:os';
 import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
-import { ROOT, changeDirectory, digest, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
+import { ROOT, changeDirectory, digest, genesisRuleGap, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
 import { readRunIndex } from './records.js';
 import { frozenSpec, specHandoff, validateSpec } from './spec.js';
 
@@ -301,23 +301,267 @@ function packageAdapter(repo, directory, kit, fail = () => {}) {
   return shown(own.agent.trim(), 'package');
 }
 
-// The network_mode task.toml sets in its [environment] table, or null.
-// The image task.toml names for main ([environment] docker_image), or null.
-// Harbor runs it in place of a build of environment/Dockerfile.
-export function taskImage(directory) {
-  let text;
-  try { text = readFileSync(path.join(directory, 'task.toml'), 'utf8'); } catch { return null; }
-  let section = '';
-  for (const line of text.split('\n')) {
-    const header = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
-    if (header) { section = header[1].trim(); continue; }
-    const match = (section === 'environment' ? line.match(/^\s*docker_image\s*=\s*["']([^"']*)["']/) : null)
-      ?? (section === '' ? line.match(/^\s*environment\.docker_image\s*=\s*["']([^"']*)["']/) : null);
-    if (match) return match[1].trim() || null;
+// A value of TOML that is none of the kinds read here: a date or a time.
+class Other { constructor(text) { this.text = text; } }
+
+// A task.toml as TOML reads it, the way Harbor's parser does: its tables as
+// objects, an array of tables ([[steps]]) as an array of them, a string as
+// its text with its escapes resolved, a number as a number, true and false,
+// and a date or a time as an Other that holds its text. Every spelling of a
+// key or a table reads the same: bare or quoted, with an escape, dotted, as
+// a table header or in an inline table. Throws for a text it cannot read
+// as TOML: nothing is guessed from one.
+function parseToml(given) {
+  // Harbor reads the file with every line break as a line feed.
+  const text = given.replace(/\r\n/g, '\n');
+  const root = {};
+  // The tables and arrays a value wrote in full (an inline table, an
+  // array): a header or a dotted key adds nothing to them.
+  const closed = new WeakSet();
+  const fail = () => { throw new Error('task.toml is not TOML that is read here'); };
+  let at = text.startsWith('﻿') ? 1 : 0;
+  const blank = () => { while (text[at] === ' ' || text[at] === '\t') at += 1; };
+  const comment = () => { if (text[at] === '#') while (at < text.length && text[at] !== '\n') at += 1; };
+  const newline = () => (text[at] === '\n' ? 1 : text.startsWith('\r\n', at) ? 2 : 0);
+  // What may stand between the values of an array: blanks, comments, lines.
+  const space = () => {
+    for (;;) {
+      blank();
+      comment();
+      const width = newline();
+      if (!width) return;
+      at += width;
+    }
+  };
+  const escapes = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+  const escaped = () => {
+    const char = text[at + 1];
+    if (Object.hasOwn(escapes, char)) { at += 2; return escapes[char]; }
+    const digits = char === 'u' ? 4 : char === 'U' ? 8 : 0;
+    const code = text.slice(at + 2, at + 2 + digits);
+    if (!digits || !new RegExp(`^[0-9A-Fa-f]{${digits}}$`).test(code) || parseInt(code, 16) > 0x10ffff) fail();
+    at += 2 + digits;
+    return String.fromCodePoint(parseInt(code, 16));
+  };
+  const string = () => {
+    const quote = text[at];
+    const basic = quote === '"';
+    let out = '';
+    if (text.startsWith(quote.repeat(3), at)) {
+      at += 3;
+      // A line break right after the opening quotes is not part of the string.
+      at += newline();
+      for (;;) {
+        if (at >= text.length) fail();
+        if (text.startsWith(quote.repeat(3), at)) {
+          // Up to two quotes may stand right before the three that close it.
+          let extra = 0;
+          while (extra < 2 && text[at + 3 + extra] === quote) extra += 1;
+          at += 3 + extra;
+          return out + quote.repeat(extra);
+        }
+        if (basic && text[at] === '\\') {
+          // A backslash that ends a line takes the line break and every
+          // blank up to the next character with it.
+          const rest = text.slice(at + 1).match(/^[ \t]*\r?\n[ \t\r\n]*/);
+          if (rest) at += 1 + rest[0].length;
+          else out += escaped();
+        } else { out += text[at]; at += 1; }
+      }
+    }
+    at += 1;
+    for (;;) {
+      if (at >= text.length || text[at] === '\n' || text[at] === '\r') fail();
+      if (text[at] === quote) { at += 1; return out; }
+      if (basic && text[at] === '\\') out += escaped();
+      else { out += text[at]; at += 1; }
+    }
+  };
+  // The parts of a key: a.b, "a".'b', a . b.
+  const key = () => {
+    const parts = [];
+    for (;;) {
+      blank();
+      if (text[at] === '"' || text[at] === '\'') {
+        if (text.startsWith(text[at].repeat(3), at)) fail();
+        parts.push(string());
+      } else {
+        const bare = text.slice(at).match(/^[A-Za-z0-9_-]+/);
+        if (!bare) fail();
+        parts.push(bare[0]);
+        at += bare[0].length;
+      }
+      blank();
+      if (text[at] !== '.') return parts;
+      at += 1;
+    }
+  };
+  const table = (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Other);
+  // The table a dotted key leads to from another, made on the way.
+  const child = (from, name) => {
+    if (from[name] === undefined) from[name] = {};
+    if (!table(from[name]) || closed.has(from[name])) fail();
+    return from[name];
+  };
+  const assign = (into, parts, given) => {
+    const last = parts.at(-1);
+    const owner = parts.slice(0, -1).reduce(child, into);
+    if (owner[last] !== undefined) fail();
+    owner[last] = given;
+  };
+  const value = () => {
+    const char = text[at];
+    if (char === '"' || char === '\'') return string();
+    if (char === '[') {
+      at += 1;
+      const items = [];
+      for (;;) {
+        space();
+        if (text[at] === ']') break;
+        items.push(value());
+        space();
+        if (text[at] === ',') at += 1;
+        else if (text[at] !== ']') fail();
+      }
+      at += 1;
+      closed.add(items);
+      return items;
+    }
+    if (char === '{') {
+      at += 1;
+      const made = {};
+      blank();
+      while (text[at] !== '}') {
+        const parts = key();
+        if (text[at] !== '=') fail();
+        at += 1;
+        blank();
+        assign(made, parts, value());
+        blank();
+        if (text[at] === ',') { at += 1; blank(); if (text[at] === '}') fail(); } else if (text[at] !== '}') fail();
+      }
+      at += 1;
+      const close = (entry) => { if (table(entry)) { closed.add(entry); Object.values(entry).forEach(close); } };
+      close(made);
+      return made;
+    }
+    const [written] = text.slice(at).match(/^[^,\]}#\r\n]*/);
+    const word = written.trim();
+    if (!word) fail();
+    at += written.length;
+    if (word === 'true' || word === 'false') return word === 'true';
+    const plain = word.replaceAll('_', '');
+    if (/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(plain) || /^0(?:x[0-9A-Fa-f]+|o[0-7]+|b[01]+)$/.test(plain)) return Number(plain);
+    if (/^[+-]?(?:inf|nan)$/.test(word)) return Number(word.replace('inf', 'Infinity').replace('nan', 'NaN'));
+    // A date or a time; anything else is no value of TOML.
+    if (!/^\d{4}-\d{2}-\d{2}|^\d{2}:\d{2}/.test(word)) fail();
+    return new Other(word);
+  };
+  let current = root;
+  for (;;) {
+    space();
+    if (at >= text.length) return root;
+    if (text[at] === '[') {
+      const array = text[at + 1] === '[';
+      at += array ? 2 : 1;
+      const parts = key();
+      if (!text.startsWith(array ? ']]' : ']', at)) fail();
+      at += array ? 2 : 1;
+      // A name on the way that is an array of tables is its latest table.
+      const step = (from, name) => {
+        if (from[name] === undefined) from[name] = {};
+        const next = Array.isArray(from[name]) && !closed.has(from[name]) ? from[name].at(-1) : from[name];
+        if (!table(next) || closed.has(next)) fail();
+        return next;
+      };
+      const owner = parts.slice(0, -1).reduce(step, root);
+      const last = parts.at(-1);
+      if (array) {
+        if (owner[last] === undefined) owner[last] = [];
+        if (!Array.isArray(owner[last]) || closed.has(owner[last])) fail();
+        owner[last].push({});
+        current = owner[last].at(-1);
+      } else {
+        if (owner[last] === undefined) owner[last] = {};
+        if (!table(owner[last]) || closed.has(owner[last])) fail();
+        current = owner[last];
+      }
+    } else {
+      const parts = key();
+      if (text[at] !== '=') fail();
+      at += 1;
+      blank();
+      assign(current, parts, value());
+    }
+    blank();
+    comment();
+    if (at < text.length && !newline()) fail();
   }
-  return null;
 }
 
+// Whether a table of task.toml that holds a verifier's settings gives it an
+// environment of its own: environment_mode is anything but "shared", or it
+// has an environment. Harbor then runs the verifier in containers of their
+// own, built from tests/ where that folder holds a Dockerfile or a
+// docker-compose.yaml.
+const separateVerifier = (verifier) => record(verifier) && ((verifier.environment_mode !== undefined && verifier.environment_mode !== 'shared') || verifier.environment !== undefined);
+
+// What task.toml says of the containers of a package, for its build
+// identity and for whether it is sealed: { image, unread, verifier, sets,
+// env }. The file is read as TOML (parseToml), so a text that only mentions
+// a key, in a description or a note, says nothing here.
+//
+// image is the image task.toml names for main (docker_image of its
+// environment table), or null: Harbor runs it in place of a build of
+// environment/Dockerfile. An empty name is none, and the docker_image of
+// another table is not main's. unread says task.toml is there and cannot
+// be read as TOML, or names for main something that is no text: what main
+// runs, and everything else the file says, is then not known, and main is
+// not taken to be built.
+//
+// verifier says the verifier has an environment of its own
+// (separateVerifier): that of the task, that of a step task.toml declares,
+// or by the task.toml of a step's folder.
+//
+// sets are the Compose variables Harbor sets for this package because
+// task.toml gives it the value, so that they are no host variables here:
+// CPUS with cpus in the environment table, MEMORY with memory_mb, or
+// memory in its place, when that comes to a megabyte or more, and
+// PREBUILT_IMAGE_NAME with the image named for main. Without the value in
+// task.toml, Compose takes such a name from the host.
+//
+// env are the names task.toml gives Compose a value for itself (the env
+// table of its environment table). Harbor hands Compose these over the
+// host's and over the variables Genesis sets, so GENESIS_EDD_REPO,
+// GENESIS_EDD_HARNESS or HOME named there is not the folder the CLI passes
+// (composeOf).
+export function taskContainers(directory) {
+  const read = (file) => {
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { return {}; }
+    try { return parseToml(text); } catch { return null; }
+  };
+  const task = read(path.join(directory, 'task.toml'));
+  const environment = record(task?.environment) ? task.environment : {};
+  const named = environment.docker_image;
+  const image = typeof named === 'string' ? named.trim() || null : null;
+  // Harbor reads the older memory = "2G" as megabytes, rounded down.
+  const megabytes = (value) => {
+    const [, amount, unit] = (typeof value === 'string' ? value.trim().toUpperCase().match(/^(.*)([GMK])$/) : null) ?? [];
+    return unit ? Math.trunc(Number(amount) * { G: 1024, M: 1, K: 1 / 1024 }[unit]) : null;
+  };
+  const memory = typeof environment.memory_mb === 'number' ? environment.memory_mb : megabytes(environment.memory);
+  const steps = Array.isArray(task?.steps) ? task.steps : [];
+  return {
+    image, unread: task === null || (named !== undefined && typeof named !== 'string'),
+    verifier: separateVerifier(task?.verifier) || steps.some((step) => separateVerifier(step?.verifier))
+      || stepFolders(directory).some((step) => separateVerifier(read(path.join(directory, 'steps', step, 'task.toml'))?.verifier)),
+    sets: [...(typeof environment.cpus === 'number' ? ['CPUS'] : []), ...(memory > 0 ? ['MEMORY'] : []), ...(image ? ['PREBUILT_IMAGE_NAME'] : [])],
+    env: record(environment.env) ? Object.keys(environment.env) : [],
+  };
+}
+
+// The network_mode task.toml sets in its [environment] table, or null.
 function taskNetwork(text) {
   let section = '';
   for (const line of text.split('\n')) {
@@ -400,12 +644,20 @@ function readCompose(file) {
 // environment/docker-compose.yaml over its own and keeps the network settings
 // written there. With network_mode no-network or allowlist in task.toml it
 // puts every service that sets no network of its own behind its egress
-// sidecar. Anything that cannot be read is not sealed. The network only
+// sidecar. Anything that cannot be read is not sealed, a task.toml that is
+// no TOML among it, and so is a package whose verifier has an environment
+// of its own (taskContainers): those containers are made from tests/,
+// which is not read here. The network only
 // applies at run time: an image still builds with network access.
 export function sealedOf(directory) {
   const open = (reason) => ({ value: false, reason });
   let mode;
   try { mode = taskNetwork(readFileSync(path.join(directory, 'task.toml'), 'utf8')); } catch { return open('task.toml cannot be read'); }
+  const task = taskContainers(directory);
+  if (task.unread) return open('task.toml cannot be read as TOML, so what it says of the verifier and of the image main runs is not known');
+  if (task.verifier) {
+    return open('the verifier has an environment of its own (environment_mode other than "shared", or a [verifier.environment] table, in task.toml or in a step\'s), whose containers and network settings are not read here');
+  }
   if (mode === 'allowlist') return open('task.toml sets network_mode = "allowlist", so the package reaches the hosts it allows');
   const sidecar = mode === 'no-network';
   const file = path.join(directory, 'environment/docker-compose.yaml');
@@ -1600,21 +1852,64 @@ export const within = (folder, file) => {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 };
 
-// A path an environment file gives, with the variables Genesis sets during a
-// trial (GENESIS_EDD_REPO, GENESIS_EDD_HARNESS), HOME and a leading ~
-// resolved, or null when it names any other variable, whose value cannot be
-// told here.
-function resolveVariables(value, repo, kit) {
-  const known = { GENESIS_EDD_REPO: repo, GENESIS_EDD_HARNESS: kit, HOME: os.homedir() };
-  let unresolved = false;
-  const out = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?-][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (match, braced, bare) => {
-    const variable = braced ?? bare;
-    if (Object.hasOwn(known, variable)) return known[variable];
-    unresolved = true;
-    return match;
-  });
-  if (unresolved || out.includes('$')) return null;
-  return out.replace(/^~(?=\/|$)/, os.homedir());
+// A text of a Compose file with its variables filled in as Compose fills
+// them, for the variables whose value is known here (known, each of them set
+// and not empty): ${NAME}, $NAME, ${NAME:-word}, ${NAME-word}, ${NAME:?word}
+// and ${NAME?word} give the value of NAME; ${NAME:+word} and ${NAME+word}
+// give word, filled in the same way; $$ is a dollar sign, and so is a $ that
+// starts none of these. null when the text names any other variable or
+// holds a form that cannot be read: nothing is guessed.
+function interpolate(text, known) {
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== '$') { out += text[index]; index += 1; continue; }
+    const next = text[index + 1];
+    if (next === '$') { out += '$'; index += 2; continue; }
+    if (next === '{') {
+      // The brace that closes this variable: those inside its word count.
+      let depth = 1;
+      let end = index + 2;
+      for (; end < text.length && depth > 0; end += 1) depth += text[end] === '{' ? 1 : text[end] === '}' ? -1 : 0;
+      if (depth !== 0) return null;
+      const parts = text.slice(index + 2, end - 1).match(/^([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([\s\S]*))?$/);
+      if (!parts || !Object.hasOwn(known, parts[1])) return null;
+      const word = parts[2]?.endsWith('+') ? interpolate(parts[3], known) : known[parts[1]];
+      if (word === null) return null;
+      out += word;
+      index = end;
+      continue;
+    }
+    const bare = text.slice(index + 1).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if (!bare) { out += '$'; index += 1; continue; }
+    if (!Object.hasOwn(known, bare[0])) return null;
+    out += known[bare[0]];
+    index += 1 + bare[0].length;
+  }
+  return out;
+}
+
+// The variables of a Compose file whose value is known here: those Genesis
+// sets during a trial (GENESIS_EDD_REPO, GENESIS_EDD_HARNESS), HOME, and,
+// for a file read as part of a package, CONTEXT_DIR, which Harbor sets to
+// the package's environment/ folder whatever the host holds under that name.
+// replaced are the names the package's task.toml gives Compose a value for
+// (taskContainers): Harbor hands Compose that value in place of the host's
+// and of the one Genesis sets, so such a name is not known here. CONTEXT_DIR
+// is Harbor's own and stays.
+const knownVariables = (repo, kit, environment = null, replaced = []) => ({
+  ...Object.fromEntries(Object.entries({ GENESIS_EDD_REPO: repo, GENESIS_EDD_HARNESS: kit, HOME: os.homedir() }).filter(([name]) => !replaced.includes(name))),
+  ...(environment ? { CONTEXT_DIR: environment } : {}) });
+
+// A path a Compose file gives, with the variables known here (interpolate)
+// and a leading ~ resolved, or null when it names any other variable, whose
+// value cannot be told here, or keeps a dollar sign. ~ is the folder HOME
+// names, so it is not resolved where HOME is not known.
+function resolveVariables(value, known) {
+  const out = interpolate(value, known);
+  if (out === null || out.includes('$')) return null;
+  if (!/^~(?=\/|$)/.test(out)) return out;
+  return Object.hasOwn(known, 'HOME') ? out.replace(/^~/, known.HOME) : null;
 }
 
 const remoteSource = (value) => /^[a-z][a-z0-9+.-]*:\/\/|^git@/i.test(value);
@@ -1623,47 +1918,71 @@ const isDockerfile = (file) => /^(?:Dockerfile|Containerfile)(?:\.[\w.-]+)?$|\.(
 // What a Compose file hands its containers from the host, read as Compose
 // reads it during a trial: merge keys, the variables Genesis sets, and
 // relative paths from the file's folder, the project directory Harbor
-// passes. { error, entries, builds, include, extended, mainBuild }. entries
-// are [{ kind (context, additional_context, volume, config or secret),
-// service, value, target }], target the resolved host path or null when a
-// variable cannot be resolved; remote build contexts are left out. builds
-// are [{ service, context, dockerfile, inline }], context null when it is
-// remote or cannot be resolved. Compose's own tags, such as !reset, are not
-// YAML's, so the parser's warnings about them are not shown.
+// passes. environment is the environment/ folder of the package the file is
+// read for, which ${CONTEXT_DIR} names in a trial; without it that variable
+// is not resolved. replaced are the names that package's task.toml gives
+// Compose a value for (knownVariables): a path that names one of them is
+// not resolved, and the name counts among variables. { error, entries, builds, include, extended, mainBuild }.
+// entries are [{ kind (context, additional_context, volume, config or
+// secret), service, value, target }], target the resolved host path or null
+// when a variable cannot be resolved; remote build contexts are left out.
+// builds are [{ service, context, dockerfile, inline }], context null when
+// it is remote or cannot be resolved. inline is the text of an inline
+// Dockerfile as Compose hands it to the builder, its variables filled in
+// (interpolate) and $$ a dollar sign; with a variable that cannot be
+// resolved it is the text as written, and the build is unresolved. sockets
+// are the services that set use_api_socket, which mounts the Docker socket
+// into their containers. Compose's own tags, such as !reset, are not YAML's,
+// so the parser's warnings about them are not shown.
 //
 // For the build identity of a package it says more, which nothing else
 // reads: each build also has options (the keys its service gives the build
 // besides context, dockerfile and dockerfile_inline), remote (its context is
-// no host path) and unresolved (its context or its Dockerfile path has a
-// variable that cannot be resolved); images are the services that name an
-// image and build nothing, [{ service, image }]; env_files the files a
+// no host path) and unresolved (its context, its Dockerfile path or its
+// inline Dockerfile has a variable that cannot be resolved); images are the
+// services that name an image and build nothing, [{ service, image }];
+// built the image names of the services that build one, [{ service, image
+// }], which another service of the file may run; pulled the services whose
+// pull_policy has Compose ask the registry for their image whatever is
+// there (always, daily, weekly, every_<duration>, refresh: any policy but
+// build, never, missing and if_not_present), so that a name a build of the
+// file gave may run what the registry holds under it; profiles the services
+// that set profiles, which run or not by what the host says
+// (COMPOSE_PROFILES, COMPOSE_ENV_FILES, a .env file); env_files the files a
 // service reads its environment from, [{ service, value, target }]; devices
 // the named volumes bound to a host path, by name; extends whether any
 // service extends another; variables the host variables the file names
 // anywhere (hostVariablesIn), with those a service hands on by name alone
-// (`environment: [NAME]`); and mapping is false for a file that parses to
-// something other than a mapping. A service whose build the file takes away
-// (`build: !reset`) builds nothing here: resets names those services,
-// mainReset says main is one, and such a service runs the image it names.
+// (`environment: [NAME]`), among them CPUS, MEMORY and PREBUILT_IMAGE_NAME,
+// which Harbor sets only for some packages (taskContainers); and mapping is
+// false for a file that parses to something other than a mapping. A service
+// whose build the file takes away (`build: !reset`) builds nothing here:
+// resets names those services, mainReset says main is one, and such a
+// service runs the image it names.
 // An image mounted as a volume (`type: image`) is among images, with
 // volume: true. outside names what a container is handed that no file here
 // holds: `volume <name>` for an external volume, `volumes_from <container>`
 // for the volumes of a container the file does not declare.
-function composeOf(file, text, repo, kit) {
+function composeOf(file, text, repo, kit, environment = null, replaced = []) {
   const empty = { error: null, entries: [], builds: [], include: false, extended: [], mainBuild: false,
-    images: [], env_files: [], devices: [], extends: false, variables: [], mapping: true, resets: [], mainReset: false, outside: [] };
+    images: [], built: [], pulled: [], profiles: [], sockets: [], env_files: [], devices: [], extends: false, variables: [], mapping: true, resets: [], mainReset: false, outside: [] };
   let compose;
   try { compose = parse(text, { merge: true, logLevel: 'error' }); } catch (error) { return { ...empty, error: error.message.split('\n')[0] }; }
   if (!record(compose)) return { ...empty, mapping: compose === null || compose === undefined };
   const folder = path.dirname(file);
+  const known = knownVariables(repo, kit, environment, replaced);
   const resolve = (value) => {
-    const resolved = resolveVariables(value, repo, kit);
+    const resolved = resolveVariables(value, known);
     return resolved === null ? null : path.resolve(folder, resolved);
   };
   const entries = [];
   const builds = [];
   const extended = [];
   const images = [];
+  const built = [];
+  const pulled = [];
+  const profiles = [];
+  const sockets = [];
   const envFiles = [];
   const passed = [];
   const outside = [];
@@ -1679,7 +1998,10 @@ function composeOf(file, text, repo, kit) {
     if (record(service.extends) && typeof service.extends.file === 'string') extended.push({ service: id, file: service.extends.file });
     if (service.extends !== undefined && service.extends !== null) extendsAny = true;
     const build = resets.includes(id) ? null : service.build;
-    if (typeof service.image === 'string' && (build === undefined || build === null)) images.push({ service: id, image: service.image });
+    if (typeof service.image === 'string') (build === undefined || build === null ? images : built).push({ service: id, image: service.image });
+    if (service.pull_policy !== undefined && service.pull_policy !== null && !['build', 'never', 'missing', 'if_not_present'].includes(service.pull_policy)) pulled.push(id);
+    if (service.profiles !== undefined && service.profiles !== null && !(Array.isArray(service.profiles) && !service.profiles.length)) profiles.push(id);
+    if (service.use_api_socket !== undefined && service.use_api_socket !== null && service.use_api_socket !== false) sockets.push(id);
     // A name with no value takes the value the variable has on the host.
     if (Array.isArray(service.environment)) passed.push(...service.environment.filter((entry) => typeof entry === 'string' && !entry.includes('=')).map((entry) => entry.trim()));
     else if (record(service.environment)) passed.push(...Object.entries(service.environment).filter(([, value]) => value === null).map(([key]) => key));
@@ -1700,13 +2022,15 @@ function composeOf(file, text, repo, kit) {
         // An image, an OCI layout or another service's build is no host path.
         for (const entry of values) if (typeof entry === 'string' && !/^(?:docker-image|oci-layout|service|target):/i.test(entry)) add('additional_context', id, entry);
       }
-      const inline = record(build) && typeof build.dockerfile_inline === 'string' ? build.dockerfile_inline : null;
+      const written = record(build) && typeof build.dockerfile_inline === 'string' ? build.dockerfile_inline : null;
+      const filled = written === null ? null : interpolate(written, known);
+      const inline = filled ?? written;
       const given = record(build) && typeof build.dockerfile === 'string' ? build.dockerfile : 'Dockerfile';
-      const resolved = resolveVariables(given, repo, kit);
+      const resolved = resolveVariables(given, known);
       const remote = typeof value !== 'string' || remoteSource(value);
       builds.push({ service: id, context, dockerfile: inline === null && context !== null && resolved !== null ? path.resolve(context, resolved) : null, inline,
         options: record(build) ? Object.keys(build).filter((key) => !['context', 'dockerfile', 'dockerfile_inline'].includes(key)).sort() : [],
-        remote, unresolved: (!remote && context === null) || (inline === null && resolved === null) });
+        remote, unresolved: (!remote && context === null) || (inline === null && resolved === null) || (written !== null && filled === null) });
     }
     for (const volume of Array.isArray(service.volumes) ? service.volumes : []) {
       if (typeof volume === 'string') {
@@ -1737,8 +2061,8 @@ function composeOf(file, text, repo, kit) {
   const main = record(services.main) && !resets.includes('main') ? services.main : null;
   return { error: null, entries, builds, include: compose.include !== undefined, extended,
     mainBuild: Boolean(main) && main.build !== undefined && main.build !== null,
-    images, env_files: envFiles, devices, extends: extendsAny,
-    variables: [...new Set([...hostVariablesIn(compose), ...named, ...passed].filter((variable) => !SET_VARIABLES.includes(variable)))].sort(), mapping: true,
+    images, built, pulled, profiles, sockets, env_files: envFiles, devices, extends: extendsAny,
+    variables: [...new Set([...hostVariablesIn(compose, replaced), ...named, ...passed].filter((variable) => !Object.hasOwn(known, variable) && !HARBOR_VARIABLES.includes(variable)))].sort(), mapping: true,
     resets, mainReset: resets.includes('main'), outside: [...new Set(outside)].sort() };
 }
 
@@ -1778,23 +2102,38 @@ function resetBuilds(text, compose) {
 // names only these is known here.
 const SET_VARIABLES = ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS', 'HOME'];
 
+// The variables Harbor itself sets for every Compose call of a trial in
+// Docker, over whatever the host holds under these names: the package's
+// environment/ folder and the name it gives main's image. They are no host
+// variables. Only CONTEXT_DIR is a path that is known here (knownVariables):
+// a path that names MAIN_IMAGE_NAME is not resolved. Every other name
+// Harbor knows it sets only for some trials: CPUS, MEMORY and
+// PREBUILT_IMAGE_NAME by what task.toml says (taskContainers), and the six
+// names of its log folders (ENV_VERIFIER_LOGS_PATH, HOST_AGENT_LOGS_PATH
+// and the like) only for a trial that is given a host mount, which no run
+// of this CLI asks for. Compose fills such a name from the host.
+const HARBOR_VARIABLES = ['CONTEXT_DIR', 'MAIN_IMAGE_NAME'];
+
 // The host variables a text names as Compose would fill them in: ${NAME},
 // ${NAME:-default} and $NAME, also inside the braces of another variable
 // (${HOME:+${NAME}}), $$ being a literal dollar sign unless literal is
-// false. Those Genesis sets and HOME are not among them.
-export function hostVariablesOf(text, { literal = true } = {}) {
+// false. Those Genesis sets, HOME and those Harbor sets for every trial
+// (HARBOR_VARIABLES) are not among them, but one of the first three that
+// is among replaced, the names a task.toml gives Compose a value for, is:
+// its value is not the one known here.
+export function hostVariablesOf(text, { literal = true, replaced = [] } = {}) {
   const found = new Set();
   for (const match of (literal ? text.replaceAll('$$', '') : text).matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
-    if (!SET_VARIABLES.includes(match[1])) found.add(match[1]);
+    if ((!SET_VARIABLES.includes(match[1]) || replaced.includes(match[1])) && !HARBOR_VARIABLES.includes(match[1])) found.add(match[1]);
   }
   return [...found];
 }
 
 // The host variables a parsed Compose file names anywhere in a key or a
 // value (hostVariablesOf).
-function hostVariablesIn(compose) {
+function hostVariablesIn(compose, replaced = []) {
   const found = new Set();
-  const read = (text) => hostVariablesOf(text).forEach((variable) => found.add(variable));
+  const read = (text) => hostVariablesOf(text, { replaced }).forEach((variable) => found.add(variable));
   const walk = (value) => {
     if (typeof value === 'string') read(value);
     else if (Array.isArray(value)) value.forEach(walk);
@@ -1921,30 +2260,62 @@ function buildsOf(composes, directory) {
 }
 
 // The environment files of a package and of the kit, parsed: [{ file, own,
-// text, yaml, compose }], own for the package's own files.
+// text, yaml, compose }], own for the package's own files. Each is read as
+// Compose would read it in a trial of that package, the names its task.toml
+// gives Compose a value for among what is not known (composeOf).
 function environmentFiles(repo, kit, directory) {
+  const replaced = taskContainers(directory).env;
   return [...listFiles(path.join(directory, 'environment')).map((file) => ({ file, own: true })), ...kit.environment.map((file) => ({ file, own: false }))]
     .flatMap(({ file, own }) => {
       const yaml = /\.ya?ml$/.test(file);
       if (!yaml && !isDockerfile(file)) return [];
       let text;
       try { text = readFileSync(file, 'utf8'); } catch { return []; }
-      return [{ file, own, text, yaml, compose: yaml ? composeOf(file, text, repo, kit.directory) : null }];
+      return [{ file, own, text, yaml, compose: yaml ? composeOf(file, text, repo, kit.directory, path.join(directory, 'environment'), replaced) : null }];
     });
 }
 
-// The environment files of a package and of the kit as a run reads them
-// (environmentFiles), for the build identity of the package. tree is what
+// The Compose file of a package as a run reads it, for the build identity
+// of the package: its own environment/docker-compose.yaml, the one file of
+// the package Harbor hands Compose, parsed (composeOf), or null when the
+// package has none. No other YAML file under the package's environment/ or
+// the kit's is a Compose file of the run: one reaches Compose only through
+// include or extends, which composeOf names. A file that is there and
+// cannot be read has an error, like one that cannot be parsed. A variable
+// Genesis sets that the package's task.toml sets again for Compose is not
+// resolved (taskContainers). tree is what
 // ${GENESIS_EDD_REPO} names in that run: the project, unless the run rebuilt
 // its start code elsewhere. Read-only.
-export function packageEnvironment(repo, directory, tree = repo) {
-  const kit = kitDirectory(repo);
-  return environmentFiles(tree, { directory: kit, environment: listFiles(path.join(kit, 'environment')) }, directory);
+export function packageCompose(repo, directory, tree = repo) {
+  const file = path.join(directory, 'environment/docker-compose.yaml');
+  const read = (text) => composeOf(file, text, tree, kitDirectory(repo), path.dirname(file), taskContainers(directory).env);
+  try { return read(readFileSync(file, 'utf8')); } catch (error) { return error.code === 'ENOENT' ? null : { ...read(''), error: 'it cannot be read' }; }
 }
 
-// Whether the project's .dockerignore keeps .genesis out of a build from the
-// project root.
-const ignoresGenesis = (dockerignore) => /^\/?\.genesis\/?\s*$/m.test(dockerignore);
+// The ignore file BuildKit reads for a Dockerfile in place of the
+// .dockerignore of its build context: <the Dockerfile's name>.dockerignore
+// beside it. The classic builder reads the context's only. { file, text },
+// or null when the Dockerfile has none, as an inline Dockerfile never has.
+function ownIgnore(dockerfile) {
+  if (!dockerfile) return null;
+  const file = `${dockerfile}.dockerignore`;
+  if (!existsSync(file)) return null;
+  try { return { file, text: readFileSync(file, 'utf8') }; } catch { return { file, text: '' }; }
+}
+
+// Why a build from the project root with this Dockerfile (null for an inline
+// one) would hold .genesis, or null when it leaves it out: the project's
+// .dockerignore does not keep .genesis out (genesisRule), or the Dockerfile
+// has an ignore file of its own that does not, which BuildKit reads in the
+// project's place. Both have to, since which builder runs is the machine's.
+// { file (the ignore file, null for the project's), gap }.
+function rootBuildGap(dockerignore, dockerfile) {
+  const project = genesisRuleGap(dockerignore);
+  if (project) return { file: null, gap: project };
+  const own = ownIgnore(dockerfile);
+  const gap = own ? genesisRuleGap(own.text) : null;
+  return gap ? { file: own.file, gap } : null;
+}
 
 // What the evaluated program must never read: every change's records and
 // packages under .genesis/edd/, and the kit's verifier/ folder. The rest of
@@ -1970,15 +2341,14 @@ function environmentKeeps(repo, kit, directory, dockerignore) {
   const unresolved = composes.some((compose) => compose.entries.some((entry) => entry.target === null));
   if (unresolved) return new Set(roots.map((file) => path.basename(file)));
   const handed = composes.flatMap((compose) => compose.entries.filter((entry) => entry.kind !== 'context').map((entry) => entry.target));
-  const ignores = ignoresGenesis(dockerignore);
   const builds = buildsOf(composes, directory);
   const kept = new Set();
   for (const file of roots) {
     if (handed.some((target) => within(target, file))) { kept.add(path.basename(file)); continue; }
-    for (const { text, context } of builds) {
+    for (const { text, context, file: dockerfile } of builds) {
       if (context === null) continue;
-      // A build from the project root whose .dockerignore keeps .genesis out copies nothing of the kit.
-      if (context === repo && ignores) continue;
+      // A build from the project root that leaves .genesis out copies nothing of the kit.
+      if (context === repo && !rootBuildGap(dockerignore, dockerfile)) continue;
       if (copySources(text).some((source) => copyTakes(context, source, file))) { kept.add(path.basename(file)); break; }
     }
   }
@@ -1990,15 +2360,18 @@ function environmentKeeps(repo, kit, directory, dockerignore) {
 // an additional build context, a bind mount in the short or the long syntax,
 // a config or a secret that holds the project root, a folder above it or
 // .genesis/edd, or names checks.json; a path given by a variable that cannot
-// be resolved; a COPY that takes .genesis/edd or the kit's verifier/ into an
+// be resolved; a service that sets use_api_socket, which mounts the host's
+// Docker socket; a COPY that takes .genesis/edd or the kit's verifier/ into an
 // image; a text that names checks.json, ../tests or ../solution. A build from
-// the project root counts unless its .dockerignore keeps .genesis out, and a
-// build from the kit's root only by what it copies. [{ file, message,
-// service?, source? }], file relative to the project. Read-only.
+// the project root counts unless it leaves .genesis out (rootBuildGap): by
+// the project's .dockerignore and by the Dockerfile's own ignore file when
+// it has one; where the path of its Dockerfile has a variable that cannot
+// be resolved, whether it has one cannot be told, and the build counts. A
+// build from the kit's root counts only by what it copies. [{ file,
+// message, service?, source? }], file relative to the project. Read-only.
 function environmentExposures(context, directory) {
   const { repo, kit, dockerignore } = context;
   const roots = context.protected;
-  const ignores = ignoresGenesis(dockerignore);
   const ownEnvironment = path.join(directory, 'environment');
   const shown = (file) => relativeOf(repo, file);
   const reaches = (target) => roots.some((root) => within(root, target) || within(target, root));
@@ -2017,6 +2390,9 @@ function environmentExposures(context, directory) {
     for (const entry of compose.extended) {
       found.push({ file: shown(file), service: entry.service, message: `${shown(file)}: service ${entry.service} extends a service of ${entry.file}, whose mounts and build contexts are not read here.` });
     }
+    for (const service of compose.sockets) {
+      found.push({ file: shown(file), service, message: `${shown(file)}: service ${service} sets use_api_socket, which mounts the host's Docker socket into its containers, through which a container can mount any host path, the project included.` });
+    }
     for (const entry of compose.entries) {
       const what = { context: 'builds from', additional_context: 'has the additional build context', volume: 'mounts', config: 'hands as a config', secret: 'hands as a secret' }[entry.kind];
       const where = `${shown(file)}: ${entry.kind === 'config' || entry.kind === 'secret' ? `${entry.kind} ${entry.service}` : `service ${entry.service}`} ${what} ${entry.value}`;
@@ -2026,7 +2402,17 @@ function environmentExposures(context, directory) {
       if (entry.kind === 'volume' && path.basename(target) === 'docker.sock') { report('the host\'s Docker socket, through which a container can mount any host path, the project included'); continue; }
       if (target !== repo && within(target, repo)) { report('which holds the whole project, .genesis included'); continue; }
       if (target === repo) {
-        if (entry.kind === 'context') { if (!ignores) report('the project root, and the project\'s .dockerignore has no .genesis rule, so every package\'s tests and the user\'s records would be in the image'); }
+        if (entry.kind === 'context') {
+          const build = compose.builds.find((given) => given.service === entry.service);
+          const open = rootBuildGap(dockerignore, build?.dockerfile ?? null);
+          const ignore = open?.file ? `${shown(open.file)}, which BuildKit reads in place of the project's .dockerignore,` : 'the project\'s .dockerignore';
+          if (open) report(`the project root, and ${ignore} ${open.gap}, so every package's tests and the user's records would be in the image`);
+          // A Dockerfile that is no inline text and whose path is not
+          // known here may have an ignore file of its own beside it.
+          else if (build && build.inline === null && build.dockerfile === null) {
+            report('the project root, with a Dockerfile named by a path with a variable this cannot resolve, so whether that Dockerfile has an ignore file of its own (<Dockerfile name>.dockerignore beside it), which BuildKit reads in place of the project\'s .dockerignore, cannot be told');
+          }
+        }
         else report(`the project root, which holds .genesis; ${entry.kind === 'additional_context' ? 'an additional build context is not read with the project\'s .dockerignore here' : 'a mount is not filtered by .dockerignore'}`);
         continue;
       }
@@ -2038,7 +2424,7 @@ function environmentExposures(context, directory) {
   const composes = files.filter((entry) => entry.yaml && entry.compose && !entry.compose.error).map((entry) => ({ ...entry.compose, own: entry.own }));
   for (const build of buildsOf(composes, directory)) {
     const { context } = build;
-    // A build from the project root is judged by its .dockerignore above, one
+    // A build from the project root is judged by its ignore files above, one
     // from the package's own environment/ cannot reach anything else, and one
     // from inside .genesis/edd is named above already.
     if (context === null || within(context, repo) || within(ownEnvironment, context) || roots.some((root) => within(root, context))) continue;
@@ -2065,13 +2451,17 @@ function environmentExposures(context, directory) {
 export function projectReads(repo, name, ids) {
   const kit = kitDirectory(repo);
   const genesis = path.join(repo, '.genesis');
-  const files = [...ids.flatMap((id) => listFiles(path.join(eddDirectory(repo, name), 'evals', id, 'environment'))), ...listFiles(path.join(kit, 'environment'))]
-    .filter((file) => /\.ya?ml$/.test(file));
+  // ${CONTEXT_DIR} is the environment/ folder of the package a file is
+  // read for; in a file of the kit, which no one package owns, it is not
+  // resolved.
+  const environments = ids.map((id) => path.join(eddDirectory(repo, name), 'evals', id, 'environment'));
+  const files = [...environments.flatMap((environment) => listFiles(environment).map((file) => ({ file, environment }))),
+    ...listFiles(path.join(kit, 'environment')).map((file) => ({ file, environment: null }))].filter(({ file }) => /\.ya?ml$/.test(file));
   const found = [];
-  for (const file of files) {
+  for (const { file, environment } of files) {
     let text;
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
-    const { entries, env_files: envFiles } = composeOf(file, text, repo, kit);
+    const { entries, env_files: envFiles } = composeOf(file, text, repo, kit, environment);
     const shown = relativeOf(repo, file);
     for (const entry of [...entries, ...envFiles]) {
       if (/\$\{?GENESIS_EDD_REPO\b/.test(entry.value)) continue;

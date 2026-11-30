@@ -392,19 +392,40 @@ test('must_decide ranks what the user decides: a reworded expect, a manual line,
   const project = readyProject(t);
   const { repo } = project;
   const first = readJSON(confirmationFile(repo, CHANGE));
+  // What the reviewer brief says of verdicts kept from the last confirmation, and of the diff of a changed package.
+  const KEPT = (count) => `${count} line${count === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (lines[].review.carried), since what ${count === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.`;
+  const DIFF = (count) => ` For ${count === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.`;
+  // Right after the confirmation review.json still answers every line: no
+  // line is carried, and the brief does not say that any is.
+  let review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.lines.map((line) => line.review?.carried ?? null), [false, false, false]);
+  assert.ok(!review.reviewer_brief.then.includes('from the last confirmation') && !review.reviewer_brief.then.includes('the diff of a changed package'), review.reviewer_brief.then);
+  // Without review.json every line carries its confirmed verdict; no package
+  // changed, so nothing is said of a diff.
+  const answered = readFileSync(reviewFile(repo, CHANGE));
+  rmSync(reviewFile(repo, CHANGE));
+  review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.lines.map((line) => line.review?.carried ?? null), [true, true, true]);
+  assert.ok(review.reviewer_brief.then.includes(` ${KEPT(3)}`) && !review.reviewer_brief.then.includes('the diff of a changed package'), review.reviewer_brief.then);
+  writeFileSync(reviewFile(repo, CHANGE), answered);
   // A changed package. What it checks is as it was (the Dockerfile is no
   // part of it), so every line keeps its verdict, and the reviewer answers
   // only whether the diff loosens a line.
   changePackage(project, FAILURE);
-  let review = reviewEval(repo, CHANGE);
+  review = reviewEval(repo, CHANGE);
   assert.equal(review.current, false);
   assert.deepEqual(review.must_decide.map((entry) => [entry.code, entry.package, entry.files]), [['changed_since_confirmation', FAILURE, [`${FAILURE}/environment/Dockerfile`]]]);
   assert.deepEqual(review.review_template.lines.map((line) => [line.package, line.verdict]), [[FAILURE, 'faithful'], [SUCCESS, 'faithful'], [SUCCESS, 'faithful']]);
   assert.deepEqual(review.review_template.packages.map((item) => [item.package, item.loosens]), [[FAILURE, null]]);
   // review.json still answers the unchanged packages; the changed one carries the confirmed verdict.
   assert.deepEqual(review.lines.map((line) => line.review?.carried ?? null), [true, false, false]);
+  // The brief counts the lines this result shows as carried, and no others.
+  assert.ok(review.reviewer_brief.then.includes(` ${KEPT(1)}${DIFF(1)}`), review.reviewer_brief.then);
+  const answersBefore = readFileSync(reviewFile(repo, CHANGE));
   rmSync(reviewFile(repo, CHANGE));
   assert.deepEqual(reviewEval(repo, CHANGE).lines.map((line) => line.review), [FAILURE, SUCCESS, SUCCESS].map(() => ({ verdict: 'faithful', note: 'Synthetic verdict.', carried: true, origin: 'review' })));
+  assert.ok(reviewEval(repo, CHANGE).reviewer_brief.then.includes(` ${KEPT(3)}${DIFF(3)}`));
+  writeFileSync(reviewFile(repo, CHANGE), answersBefore);
   assert.deepEqual(review.questions.map((question) => [question.package, question.then ?? null]), [[FAILURE, null]]);
   // A revision needs the answer about the diff.
   writeReview(repo, (answers) => { delete answers.packages; });

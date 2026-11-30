@@ -200,6 +200,30 @@ test('without a finding, the suggestion to accept and the acceptance say nothing
   assert.deepEqual([accepted.warnings, accepted.must_show.review_findings, accepted.must_show.reviews], [[], undefined, undefined]);
 });
 
+test('workflow status marks the head run as needed while the loop waits for one, and no longer once a full run passed on this code', (t) => {
+  const project = inLoop(t);
+  const { repo } = project;
+  // The plain head run: not a trial, a base record or a run of the affected packages only.
+  const head = () => {
+    const status = workflowStatus(repo, CHANGE);
+    const action = status.actions.find((entry) => entry.command[0] === 'run' && entry.command[1] === 'start' && !['--trial', '--baseline', '--affected'].some((flag) => entry.command.includes(flag)));
+    return [status.layers.loop.situation.code, action.in_loop, action.needed, action.spends, status.suggestion?.command.slice(0, 2)];
+  };
+  assert.deepEqual(head(), ['open', true, true, 'loop_budget', ['run', 'start']]);
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  assert.deepEqual(head(), ['open', true, true, 'loop_budget', ['run', 'start']]);
+  // The run passed: what is left is the review and the user's acceptance.
+  // Another full run of this code is still allowed, and counts, but the
+  // workflow does not wait for one.
+  const run = fullRun(repo);
+  assert.deepEqual(head(), ['acceptable', true, false, 'loop_budget', ['loop', 'review']]);
+  reviewRun(project, run.run_id);
+  assert.deepEqual(head(), ['acceptable', true, false, 'loop_budget', ['loop', 'accept']]);
+  // Code that moved on waits for a head run again.
+  changeCode(repo, { ...AFTER, note: 'one more edit' }, 'One more edit');
+  assert.deepEqual(head().slice(1, 3), [true, true]);
+});
+
 test('a report labels a check that went from not passing to passing holds (fixed) and one that passed before holds (kept), while the records keep holds', (t) => {
   const project = inLoop(t);
   const { repo } = project;

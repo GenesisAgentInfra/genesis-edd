@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { IDENTITY_PREMISE, IDENTITY_REASONS, buildIdentities, identityDifference, wholeIdentity } from '../src/identity.js';
+import { sealedOf } from '../src/eval.js';
 import { checkEval, packageIdentities, readRuns, sameCodeResults, showRun, startRun } from '../src/run.js';
 import { acceptLoop, loopStatus } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
@@ -57,6 +58,9 @@ function assertNoMachinePath(value, folders, where) {
     for (const folder of folders) assert.ok(!text.includes(folder), `${where} names ${folder}: ${text}`);
   }
 }
+// The calls of `docker build` for these builds: each is made twice, the
+// second time to see that it gives the same image.
+const twice = (builds) => builds.flatMap((argv) => [argv, argv]);
 // What a trial says of each package's identity: { id: reasons }.
 const reasonsOf = (run) => Object.fromEntries(Object.entries(run.identity).map(([id, identity]) => {
   assert.equal(identity.decides, identity.reasons.length === 0, JSON.stringify(identity));
@@ -69,9 +73,9 @@ test('a run builds the image of every ready package before it starts and records
   const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
   assert.equal(base.is_baseline, true, JSON.stringify(base));
   // One build for each package, of its own Dockerfile with the project as
-  // its context: `docker build -q` and nothing else.
-  assert.deepEqual(tools.dockerBuilds().slice(builds).map((call) => call.argv), [FAILURE, SUCCESS].map((id) => ['build', '-q', '-f',
-    path.join(environmentOf(root, id), 'Dockerfile'), repo]));
+  // its context, made twice: `docker build -q` and nothing else.
+  assert.deepEqual(tools.dockerBuilds().slice(builds).map((call) => call.argv), twice([FAILURE, SUCCESS].map((id) => ['build', '-q', '-f',
+    path.join(environmentOf(root, id), 'Dockerfile'), repo])));
   assert.deepEqual(Object.keys(base.build_digest), [FAILURE, SUCCESS]);
   for (const digest of Object.values(base.build_digest)) assert.match(digest, IMAGE);
   assert.deepEqual(base.identity, { [FAILURE]: { decides: true, reasons: [] }, [SUCCESS]: { decides: true, reasons: [] } });
@@ -139,8 +143,8 @@ test('a package whose environment takes nothing from the project is built and re
   const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
   assert.equal(base.is_baseline, true, JSON.stringify(base));
   // The builds are made all the same: Harbor's own build finds their layers.
-  assert.deepEqual(tools.dockerBuilds().slice(builds).map((call) => call.argv), [FAILURE, SUCCESS].map((id) => ['build', '-q', '-f',
-    path.join(environmentOf(root, id), 'Dockerfile'), environmentOf(root, id)]));
+  assert.deepEqual(tools.dockerBuilds().slice(builds).map((call) => call.argv), twice([FAILURE, SUCCESS].map((id) => ['build', '-q', '-f',
+    path.join(environmentOf(root, id), 'Dockerfile'), environmentOf(root, id)])));
   const none = { [FAILURE]: null, [SUCCESS]: null };
   const facts = { [FAILURE]: { decides: false, reasons: ['no_project_input'] }, [SUCCESS]: { decides: false, reasons: ['no_project_input'] } };
   assert.deepEqual([base.build_digest, base.identity], [none, facts]);
@@ -182,7 +186,11 @@ test('packages that declare the same build share one build, and an inline Docker
   const before = tools.dockerBuilds().length;
   const shared = startRun(repo, CHANGE, { trial: true });
   assert.equal(shared.execution_status, 'completed', JSON.stringify(shared));
-  assert.deepEqual(tools.dockerBuilds().slice(before).map((call) => call.argv), [['build', '-q', '-f', path.join(kit, 'Dockerfile'), repo]]);
+  assert.deepEqual(tools.dockerBuilds().slice(before).map((call) => call.argv), twice([['build', '-q', '-f', path.join(kit, 'Dockerfile'), repo]]));
+  // Every build is made without BuildKit's default provenance record, which
+  // holds the time of the build and so gives the same files another image ID.
+  assert.deepEqual(tools.dockerBuilds().map((call) => call.attestations_off), tools.dockerBuilds().map(() => '1'));
+  assert.ok(tools.dockerBuilds().length > 0);
   const identity = readRecord(shared).run.build_identity;
   for (const id of [FAILURE, SUCCESS]) {
     assert.deepEqual(identity[id].images.map(({ image, ...rest }) => rest), [{ service: 'main', dockerfile: 'kit/environment/Dockerfile', context: 'project/.' }]);
@@ -199,14 +207,14 @@ test('packages that declare the same build share one build, and an inline Docker
   setCompose(root, SUCCESS, inline('FROM alpine:3.20\n'));
   const again = tools.dockerBuilds().length;
   const same = startRun(repo, CHANGE, { trial: true });
-  assert.deepEqual(tools.dockerBuilds().slice(again).map((call) => call.argv), [['build', '-q', '-f', '-', repo]]);
+  assert.deepEqual(tools.dockerBuilds().slice(again).map((call) => call.argv), twice([['build', '-q', '-f', '-', repo]]));
   const [entry] = readRecord(same).run.build_identity[FAILURE].images;
   assert.deepEqual([entry.dockerfile, entry.context, IMAGE.test(entry.inline), IMAGE.test(entry.image)], [null, 'project/.', true, true]);
   assert.notEqual(same.build_digest[FAILURE], shared.build_digest[FAILURE]);
   setCompose(root, SUCCESS, inline('FROM alpine:3.21\n'));
   const third = tools.dockerBuilds().length;
   const differing = startRun(repo, CHANGE, { trial: true });
-  assert.equal(tools.dockerBuilds().length, third + 2);
+  assert.equal(tools.dockerBuilds().length, third + 2 * 2);
   assert.deepEqual([differing.build_digest[FAILURE] === same.build_digest[FAILURE], differing.build_digest[SUCCESS] === same.build_digest[SUCCESS]], [true, false]);
   assert.deepEqual(reasonsOf(differing), { [FAILURE]: [], [SUCCESS]: [] });
 });
@@ -229,6 +237,43 @@ test('a build that fails is no error of the run: the package has no build digest
   const head = startRun(repo, CHANGE);
   assert.equal(head.verdict, 'pass');
   assert.deepEqual(head.identity[FAILURE], { decides: true, reasons: [] });
+});
+
+test('a build that does not give the same image twice is no identity: every build is made twice, and the package has no build digest and the reason build_varies', (t) => {
+  const { repo, tools } = readyProject(t, { layout: 'project' });
+  // One package's build answers another image on every call, as the classic
+  // builder does for an inline Dockerfile whose context has a .dockerignore
+  // and is copied whole.
+  tools.dockerImages({ [FAILURE]: 'varies' });
+  let builds = tools.dockerBuilds().length;
+  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  assert.deepEqual([base.execution_status, base.is_baseline], ['completed', true], JSON.stringify(base));
+  assert.equal(tools.dockerBuilds().length, builds + 2 * 2);
+  assert.equal(base.build_digest[FAILURE], null);
+  assert.match(base.build_digest[SUCCESS], IMAGE);
+  assert.deepEqual(base.identity, { [FAILURE]: { decides: false, reasons: ['build_varies'] }, [SUCCESS]: { decides: true, reasons: [] } });
+  // The image of the first build is listed, and marked.
+  const { run } = readRecord(base);
+  const [{ image, ...rest }] = run.build_identity[FAILURE].images;
+  assert.match(image, IMAGE);
+  assert.deepEqual([rest, run.build_identity[FAILURE].digest, wholeIdentity(run.build_identity[FAILURE])],
+    [{ service: 'main', dockerfile: 'package/environment/Dockerfile', context: 'project/.', varies: true }, null, false]);
+  assert.deepEqual(run.build_identity[SUCCESS], plain(base.build_digest[SUCCESS], run.build_identity[SUCCESS].images[0].image));
+  // A build that fails is made once; one that gives an image, twice.
+  tools.dockerImages({ [FAILURE]: 'fail' });
+  builds = tools.dockerBuilds().length;
+  const failed = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual([failed.identity[FAILURE].reasons, tools.dockerBuilds().length], [['build_failed'], builds + 1 + 2]);
+  // There is no digest exactly when a build failed or varies, nothing is
+  // built, or nothing of the project is taken.
+  for (const identity of [...Object.values(run.build_identity), ...Object.values(readRecord(failed).run.build_identity)]) {
+    assert.equal(identity.digest === null, ['build_failed', 'build_varies', 'no_build', 'no_project_input'].some((code) => identity.reasons.includes(code)), JSON.stringify(identity));
+  }
+  // With a repeatable build the package has its identity back.
+  tools.dockerImages({});
+  const steady = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual(steady.identity[FAILURE], { decides: true, reasons: [] });
+  assert.match(steady.build_digest[FAILURE], IMAGE);
 });
 
 test('an edit made while the images build, even one put back, shows as a change during the run', (t) => {
@@ -278,7 +323,7 @@ test('a run that executes nothing builds nothing: an unavailable baseline, and a
   assert.equal(tools.dockerBuilds().length, builds);
   // A run that executes builds; no Docker call tags, lists or removes an image.
   startRun(repo, CHANGE, { trial: true });
-  assert.equal(tools.dockerBuilds().length, builds + 2);
+  assert.equal(tools.dockerBuilds().length, builds + 2 * 2);
   assert.ok(tools.dockerCalls().every((call) => call.argv[0] === 'build' && call.argv[1] === '-q'
     && !['image', 'images', 'rmi', 'tag', 'prune', 'system', 'compose', '-t', '--tag'].some((word) => call.argv.includes(word))), JSON.stringify(tools.dockerCalls()));
 });
@@ -323,17 +368,26 @@ test('what a package\'s environment declares says when its build identity does n
   assert.deepEqual(readRecord(outside).run.build_identity[FAILURE].files, [{ kind: 'volume', service: 'main', path: null, count: null, digest: null, not_read: 'mount_outside' }]);
   assert.match(outside.build_digest[FAILURE], IMAGE);
 
-  // A package that can reach outside networks; a Compose file of the kit
-  // that cannot be parsed counts for every package.
+  // A package that can reach outside networks; a service that runs or not
+  // by a profile, which the host chooses.
   setCompose(root, FAILURE, openCompose(FAILURE));
-  setCompose(root, SUCCESS, success);
-  assert.deepEqual(reasonsOf(trial()), { [FAILURE]: ['not_sealed'], [SUCCESS]: [] });
+  setCompose(root, SUCCESS, `${success}  extra:\n    profiles: [extra]\n    image: postgres@sha256:${'a'.repeat(64)}\n    network_mode: none\n`);
+  assert.deepEqual(reasonsOf(trial()), { [FAILURE]: ['not_sealed'], [SUCCESS]: ['compose_profiles'] });
   setCompose(root, FAILURE, failure);
+  setCompose(root, SUCCESS, success);
+  // A YAML file under the kit's environment/ is no Compose file of any
+  // package, whatever it holds: Harbor hands Compose only the package's own
+  // docker-compose.yaml. One that cannot be parsed, a list, a data file of a
+  // stand-in that names $ref, and one that declares services nothing
+  // includes change no identity.
   const kit = path.join(repo, '.genesis/edd/harness/environment');
-  mkdirSync(kit, { recursive: true });
+  mkdirSync(path.join(kit, 'stub'), { recursive: true });
   writeFileSync(path.join(kit, 'broken.yaml'), 'services: [\n');
-  assert.deepEqual(reasonsOf(trial()), { [FAILURE]: ['compose_unreadable'], [SUCCESS]: ['compose_unreadable'] });
-  rmSync(path.join(kit, 'broken.yaml'));
+  writeFileSync(path.join(kit, 'seed.yml'), '- one\n- two\n');
+  writeFileSync(path.join(kit, 'stub/openapi.yaml'), 'components:\n  schemas:\n    Quote:\n      $ref: "#/components/schemas/Rate"\n');
+  writeFileSync(path.join(kit, 'unused.yaml'), 'services:\n  store:\n    image: postgres:16\n    environment:\n      - SYNTHETIC=${SYNTHETIC_HOST_VALUE}\n');
+  assert.deepEqual(reasonsOf(trial()), { [FAILURE]: [], [SUCCESS]: [] });
+  rmSync(kit, { recursive: true });
 
   // A host variable task.toml asks for. A package that builds its own
   // Dockerfile, in its own folder, takes nothing from the project: its
@@ -480,7 +534,7 @@ test('an environment that takes nothing from the project has no build identity: 
   const own = identityOf(item('own', { compose: SEALED, dockerfile: OWN_DOCKERFILE }));
   assert.match(own.images[0].image, IMAGE);
   assert.deepEqual(own, alone(own.images[0].image));
-  assert.equal(tools.dockerBuilds().length, builds + 1);
+  assert.equal(tools.dockerBuilds().length, builds + 2);
   // The image is the same whatever the project holds.
   writeFileSync(path.join(repo, 'app/handler.txt'), 'Synthetic handler, changed.\n');
   assert.deepEqual(identityOf(item('own', { compose: SEALED, dockerfile: OWN_DOCKERFILE })), own);
@@ -553,10 +607,8 @@ test('an environment that takes nothing from the project has no build identity: 
   writeFileSync(path.join(repo, 'service/main.txt'), 'Synthetic service.\n');
   assert.notEqual(folder().digest, first.digest);
   // One build from the project is enough beside builds that take nothing.
-  writeFileSync(path.join(kit, 'environment/shared.yaml'), 'services:\n  stand-in:\n    build:\n      context: .\n    network_mode: none\n');
-  const both = identityOf(item('both'));
+  const both = identityOf(item('both', { compose: adding('  stand-in:\n    build:\n      context: ${GENESIS_EDD_HARNESS}/environment\n    network_mode: none\n') }));
   assert.deepEqual([both.reasons, both.images.map((entry) => entry.context).sort()], [[], ['kit/environment', 'project/.']]);
-  rmSync(path.join(kit, 'environment/shared.yaml'));
   // However the Dockerfile names what it copies: a pattern, the whole
   // context, a list, a path from the root of the context, a folder a RUN
   // binds.
@@ -687,6 +739,14 @@ test('the reasons a run cannot show, read from a package directly: include, an u
   // The Docker socket is a mount from outside the project, and named apart.
   const socket = identityOf(item('socket', { compose: adding('    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n') }));
   assert.deepEqual([socket.reasons, socket.files], [['mount_outside', 'docker_socket'], [{ kind: 'volume', service: 'main', path: null, count: null, digest: null, not_read: 'docker_socket' }]]);
+  // use_api_socket hands a container the same socket with no mount written.
+  assert.deepEqual(reasons('api-socket', adding('    use_api_socket: true\n')), ['docker_socket']);
+  assert.deepEqual(reasons('no-api-socket', adding('    use_api_socket: false\n')), []);
+  // A service with profiles runs or not by what the host says
+  // (COMPOSE_PROFILES, COMPOSE_ENV_FILES, a .env file), whatever it builds.
+  const profiled = identityOf(item('profiles', { compose: adding(`  extra:\n    profiles: [extra]\n    image: postgres@sha256:${'a'.repeat(64)}\n    network_mode: none\n`) }));
+  assert.deepEqual([profiled.reasons, profiled.decides, IMAGE.test(profiled.digest), profiled.images.map((entry) => entry.service)], [['compose_profiles'], false, true, ['main', 'extra']]);
+  assert.deepEqual(reasons('profiles-none', adding('    profiles: []\n')), []);
   // A named volume bound to a host path, a secret from a host variable, an
   // env file and a secret outside the project.
   assert.deepEqual(reasons('device', adding('    volumes:\n      - store:/data\nvolumes:\n  store:\n    driver_opts:\n      type: none\n      o: bind\n      device: /srv/synthetic\n')), ['mount_outside']);
@@ -724,19 +784,53 @@ test('the reasons a run cannot show, read from a package directly: include, an u
   // nothing is built.
   assert.deepEqual(reasons('open', null), ['no_project_input', 'not_sealed']);
   assert.deepEqual(reasons('unbuilt', SEALED, { dockerfile: null }), ['no_build', 'no_project_input']);
-  // A Compose file of the kit counts for the package: a build it declares
-  // is built, and what it cannot say is a reason.
+  // A build of the kit the package's own Compose file declares is built.
   writeFileSync(path.join(kit, 'environment/Dockerfile'), 'FROM alpine:3.20\nRUN true\n');
-  writeFileSync(path.join(kit, 'environment/shared.yaml'), 'services:\n  stand-in:\n    build:\n      context: .\n    network_mode: none\n');
-  const withKit = identityOf(item('with-kit'));
+  const withKit = identityOf(item('with-kit', { compose: adding('  stand-in:\n    build:\n      context: ${GENESIS_EDD_HARNESS}/environment\n    network_mode: none\n') }));
   assert.deepEqual(withKit.images.map((entry) => [entry.service, entry.dockerfile, entry.context]),
     [['main', 'package/environment/Dockerfile', 'project/.'], ['stand-in', 'kit/environment/Dockerfile', 'kit/environment']]);
   assert.deepEqual(withKit.reasons, []);
   assert.notEqual(withKit.digest, whole.digest);
   // Every reason code a build identity can give is known by name.
-  assert.deepEqual(IDENTITY_REASONS, ['build_failed', 'no_build', 'no_project_input', 'compose_unreadable', 'compose_include', 'compose_extends', 'compose_variable', 'build_options',
-    'image_unpinned', 'mount_outside', 'docker_socket', 'mount_unreadable', 'host_env', 'not_sealed', 'live_dependency', 'code_test']);
+  assert.deepEqual(IDENTITY_REASONS, ['build_failed', 'build_varies', 'no_build', 'no_project_input', 'compose_unreadable', 'compose_include', 'compose_extends', 'compose_profiles',
+    'compose_variable', 'build_options', 'image_unpinned', 'verifier_environment', 'mount_outside', 'docker_socket', 'mount_unreadable', 'host_env', 'not_sealed', 'live_dependency',
+    'code_test']);
   assertNoMachinePath([socket, context, remote, absent, withKit], [repo, os.tmpdir()], 'the build identity');
+});
+
+test('only the package\'s own environment/docker-compose.yaml is its Compose file: no other YAML file of the package or of the kit declares a build, a mount or a reason', (t) => {
+  const { repo, kit, item, identityOf } = looseProject(t);
+  const whole = identityOf(item('plain'));
+  assert.deepEqual(whole, plain(whole.digest, whole.images[0].image));
+  // Files of the kit that are no Compose file of any run: one that declares
+  // a service nothing includes, a data file of a stand-in that names $ref,
+  // a list, a file of two documents, one that cannot be parsed.
+  mkdirSync(path.join(kit, 'environment/stub'));
+  for (const [name, text] of [['shared.yaml', 'services:\n  stand-in:\n    image: postgres:16\n    build:\n      context: ${SYNTHETIC_DIR}\n'],
+    ['stub/openapi.yaml', 'components:\n  schemas:\n    Quote:\n      $ref: "#/components/schemas/Rate"\n'], ['seed.yml', '- one\n- two\n'], ['two.yaml', 'a: 1\n---\nb: 2\n'],
+    ['broken.yaml', 'services: [\n'], ['include.yaml', 'include:\n  - zones\n']]) {
+    writeFileSync(path.join(kit, 'environment', name), text);
+    assert.deepEqual(identityOf(item('plain')), whole, name);
+  }
+  // The same files beside the package's own Compose file. A data file a
+  // config hands a container is read as a file: its bytes are in the
+  // digest, and a dollar sign in it names no host variable.
+  const beside = identityOf(item('data', { compose: adding('    configs:\n      - rates\nconfigs:\n  rates:\n    file: ./rates.yaml\n'),
+    files: { 'rates.yaml': 'currency: "$USD"\n', 'seed.yml': '- one\n', 'broken.yaml': 'services: [\n' } }));
+  assert.deepEqual([beside.reasons, beside.files.map((entry) => [entry.kind, entry.path, entry.count])], [[], [['config', 'package/environment/rates.yaml', 1]]]);
+  // A file Harbor never hands Compose does not stand in for main's build:
+  // main is built from environment/Dockerfile in its own folder, whatever
+  // docker-compose.override.yaml, docker-compose.yml or compose.yaml say.
+  const stray = 'services:\n  main:\n    build:\n      context: ${GENESIS_EDD_REPO}\n    volumes:\n      - ${GENESIS_EDD_REPO}/app:/app:ro\n';
+  for (const name of ['docker-compose.override.yaml', 'docker-compose.yml', 'compose.yaml']) {
+    const own = identityOf(item(`stray-${name}`, { compose: SEALED, dockerfile: OWN_DOCKERFILE, files: { [name]: stray } }));
+    assert.deepEqual(own, alone(own.images[0].image), name);
+  }
+  // Without a docker-compose.yaml, another file does not seal the package
+  // or build main either.
+  const none = identityOf(item('no-compose', { compose: null, dockerfile: OWN_DOCKERFILE, files: { 'compose.yaml': `${SEALED}    build:\n      context: \${GENESIS_EDD_REPO}\n` } }));
+  assert.deepEqual([none.reasons, none.images.map((entry) => entry.context)], [['no_project_input', 'not_sealed'], ['package/environment']]);
+  assertNoMachinePath([beside, none], [repo, os.tmpdir()], 'the build identity');
 });
 
 test('what a container is handed from outside the images and the files read keeps the identity from deciding: a host variable by name, an env file that names one, a volume or an image from elsewhere', (t) => {
@@ -757,6 +851,25 @@ test('what a container is handed from outside the images and the files read keep
   // A variable inside the braces of one Genesis sets is filled all the same.
   assert.deepEqual(reasons('nested', '    environment:\n      - TOKEN=${HOME:+${SYNTHETIC_HOST_TOKEN}}\n'), ['compose_variable']);
   assert.deepEqual(reasons('nested-bare', '    environment:\n      - TOKEN=${GENESIS_EDD_REPO:+$SYNTHETIC_HOST_TOKEN}\n'), ['compose_variable']);
+  // The two variables Harbor itself sets for every Compose call are no
+  // host variables: the package's environment/ folder and the name it
+  // gives main's image.
+  assert.deepEqual(reasons('harbor-names', '    image: ${MAIN_IMAGE_NAME}\n    environment:\n      - WHERE=$CONTEXT_DIR\n'), []);
+  // The names of its log folders Harbor sets only for a trial that is
+  // given a host mount, which no run here asks for: Compose fills such a
+  // name from the host, like any other.
+  for (const name of ['ENV_VERIFIER_LOGS_PATH', 'HOST_VERIFIER_LOGS_PATH', 'ENV_AGENT_LOGS_PATH', 'HOST_AGENT_LOGS_PATH', 'ENV_ARTIFACTS_PATH', 'HOST_ARTIFACTS_PATH']) {
+    assert.deepEqual(reasons(`harbor-${name.toLowerCase().replaceAll('_', '-')}`, `    environment:\n      - LOGS=\${${name}}\n`), ['compose_variable'], name);
+  }
+  // CPUS and MEMORY are Harbor's only when task.toml gives the value;
+  // without it, or with no memory at all, Compose takes the name from the
+  // host.
+  const limits = '    deploy:\n      resources:\n        limits:\n          cpus: ${CPUS}\n          memory: ${MEMORY}\n';
+  assert.deepEqual(reasons('harbor-limits-unset', limits), ['compose_variable']);
+  assert.deepEqual(reasons('harbor-limits', limits, { toml: `${TASK}cpus = 2\nmemory_mb = 2048\n` }), []);
+  assert.deepEqual(reasons('harbor-limits-older', limits, { toml: `${TASK}cpus = 0.5\nmemory = "2G"\n` }), []);
+  assert.deepEqual(reasons('harbor-limits-half', limits, { toml: `${TASK}cpus = 2\n` }), ['compose_variable']);
+  assert.deepEqual(reasons('harbor-limits-zero', limits, { toml: `${TASK}cpus = 2\nmemory_mb = 0\n` }), ['compose_variable']);
   // Compose fills the variables in the values of an env file from the host
   // too: the file's bytes, which the digest covers, stay what they were.
   const envFile = identityOf(item('env-file', { compose: adding('    env_file: ./service.env\n'), files: { 'service.env': 'TOKEN=${SYNTHETIC_HOST_TOKEN}\n' } }));
@@ -778,6 +891,136 @@ test('what a container is handed from outside the images and the files read keep
   assert.notEqual(pinnedVolume.digest, whole.digest);
 });
 
+test('a variable in a path is filled as Compose fills it, or the path is not resolved: every form of ${NAME}, and the folder Harbor names CONTEXT_DIR', (t) => {
+  const { repo, tools, item, identityOf } = looseProject(t);
+  mkdirSync(path.join(repo, 'data'));
+  writeFileSync(path.join(repo, 'data/rates.txt'), 'Synthetic rates.\n');
+  const mounted = (id, source, rest = {}) => {
+    const identity = identityOf(item(id, { compose: adding(`    volumes:\n      - type: bind\n        source: ${source}\n        target: /data\n        read_only: true\n`), ...rest }));
+    return [identity.reasons, identity.files.map((entry) => entry.path ?? entry.not_read)];
+  };
+  // A variable Genesis sets is set and not empty, so these forms give its
+  // value, and the word after it is not used.
+  for (const [id, source] of [['braced', '${GENESIS_EDD_REPO}/data'], ['bare', '$GENESIS_EDD_REPO/data'], ['default', '${GENESIS_EDD_REPO:-/etc}/data'], ['default-unset', '${GENESIS_EDD_REPO-/etc}/data'],
+    ['required', '${GENESIS_EDD_REPO:?no project}/data'], ['required-unset', '${GENESIS_EDD_REPO?no project}/data']]) {
+    assert.deepEqual(mounted(id, source), [[], ['project/data']], source);
+  }
+  // ${NAME:+word} and ${NAME+word} give the word, not the value: here a
+  // path outside the project, which the identity must not take for one of
+  // it. The word is filled in the same way.
+  assert.deepEqual(mounted('alternate', '${GENESIS_EDD_REPO:+/etc}/hostname'), [['mount_outside'], ['mount_outside']]);
+  assert.deepEqual(mounted('alternate-unset', '${GENESIS_EDD_HARNESS+/etc}/hostname'), [['mount_outside'], ['mount_outside']]);
+  assert.deepEqual(mounted('alternate-nested', '${HOME:+${GENESIS_EDD_REPO}/data}'), [[], ['project/data']]);
+  // A form that cannot be read, another variable, and a literal dollar sign
+  // give no path: nothing is guessed.
+  for (const [id, source] of [['other', '${SYNTHETIC_DIR:+/etc}/data'], ['assign', '${GENESIS_EDD_REPO:=/etc}/data'], ['open', '"${GENESIS_EDD_REPO/data"'], ['alternate-other', '${HOME:+$SYNTHETIC_DIR}/data'],
+    ['literal', '$$GENESIS_EDD_REPO/data'], ['harbor-log', '${HOST_VERIFIER_LOGS_PATH}']]) {
+    assert.deepEqual(mounted(id, source), [['compose_variable'], ['compose_variable']], source);
+  }
+  // A variable Genesis sets that task.toml sets again for Compose (the env
+  // table of its environment table) is not the folder the CLI passes:
+  // Harbor hands Compose that value over the host's. A path that names it is
+  // not resolved, a build from it is not made, and ~ is the folder HOME
+  // names. A value of the package's own under another name changes nothing.
+  assert.deepEqual(mounted('task-env-other', '${GENESIS_EDD_REPO}/data', { toml: `${TASK}\n[environment.env]\nMODE = "synthetic"\n` }), [[], ['project/data']]);
+  const builds = tools.dockerBuilds().length;
+  for (const [id, toml] of [['table', `${TASK}\n[environment.env]\nGENESIS_EDD_REPO = "/srv/synthetic"\n`], ['inline', `${TASK}env = { GENESIS_EDD_REPO = "/srv/synthetic" }\n`],
+    ['dotted', `${TASK}env.GENESIS_EDD_REPO = "/srv/synthetic"\n`], ['quoted', `[environment."env"]\n"GENESIS_EDD_REPO" = '/srv/synthetic'\n`]]) {
+    const replaced = identityOf(item(`task-env-${id}`, { toml }));
+    assert.deepEqual([replaced.decides, replaced.reasons, replaced.digest, replaced.images.map((entry) => [entry.context, entry.failed])],
+      [false, ['build_failed', 'no_project_input', 'compose_variable'], null, [[null, 'unresolved']]], id);
+  }
+  assert.equal(tools.dockerBuilds().length, builds);
+  assert.deepEqual(mounted('task-env-harness', '${GENESIS_EDD_HARNESS}/environment', { toml: `${TASK}env.GENESIS_EDD_HARNESS = "/srv/synthetic"\n` }), [['compose_variable'], ['compose_variable']]);
+  assert.deepEqual(mounted('task-env-home', '~/synthetic-data', { toml: `${TASK}env.HOME = "/srv/synthetic"\n` }), [['compose_variable'], ['compose_variable']]);
+  // Handed to a container as a value, the name is no longer one whose
+  // value is known here.
+  assert.deepEqual(identityOf(item('task-env-value', { toml: `${TASK}env.HOME = "\${SYNTHETIC_HOST_HOME}"\n`, compose: adding('    environment:\n      - WHERE=${HOME}\n') })).reasons, ['compose_variable']);
+  // CONTEXT_DIR is the package's environment/ folder, whatever the host
+  // holds under that name: a build from it is the build Harbor makes of
+  // environment/Dockerfile, and the image name Harbor gives main is no host
+  // variable.
+  const kept = process.env.CONTEXT_DIR;
+  process.env.CONTEXT_DIR = '/etc';
+  t.after(() => { if (kept === undefined) delete process.env.CONTEXT_DIR; else process.env.CONTEXT_DIR = kept; });
+  const harbor = identityOf(item('harbor-context', { dockerfile: OWN_DOCKERFILE, files: { 'seed.txt': 'Synthetic seed.\n' },
+    compose: `${SEALED}    build:\n      context: \${CONTEXT_DIR}\n    image: \${MAIN_IMAGE_NAME}\n    volumes:\n      - \${GENESIS_EDD_REPO}/data:/data:ro\n      - \${CONTEXT_DIR}/seed.txt:/seed.txt:ro\n` }));
+  assert.deepEqual([harbor.reasons, harbor.decides, harbor.images.map((entry) => [entry.service, entry.dockerfile, entry.context, IMAGE.test(entry.image)]), harbor.files.map((entry) => entry.path)],
+    [[], true, [['main', 'package/environment/Dockerfile', 'package/environment', true]], ['project/data', 'package/environment/seed.txt']]);
+  assertNoMachinePath(harbor, [repo, os.tmpdir(), tools.directory], 'the build identity');
+});
+
+test('an inline Dockerfile is built from the text Compose hands the builder: $$ is a dollar sign, the variables Genesis sets are filled, and any other variable leaves it unbuilt', (t) => {
+  const { repo, tools, item, identityOf } = looseProject(t);
+  const inline = (text) => `${SEALED}    build:\n      context: \${GENESIS_EDD_REPO}\n      dockerfile_inline: ${JSON.stringify(text)}\n`;
+  // The text Docker is handed on stdin, by the image the fake Docker makes
+  // of it: the same as for a Dockerfile that holds that text.
+  const fromFile = (id, text) => identityOf(item(id, { dockerfile: text })).images[0].image;
+  const written = 'ARG TAG=3.20\nFROM alpine:$${TAG}\nCOPY app/ /app/\nRUN echo $(date) $$HOME > /stamp\n';
+  const escaped = identityOf(item('escaped', { compose: inline(written), dockerfile: null }));
+  assert.deepEqual([escaped.reasons, escaped.decides], [[], true]);
+  assert.equal(escaped.images[0].image, fromFile('escaped-file', 'ARG TAG=3.20\nFROM alpine:${TAG}\nCOPY app/ /app/\nRUN echo $(date) $HOME > /stamp\n'));
+  assert.deepEqual(escaped.images.map(({ image, inline: text, ...rest }) => [rest, IMAGE.test(text)]), [[{ service: 'main', dockerfile: null, context: 'project/.' }, true]]);
+  // A variable Genesis sets is filled in, as Compose fills it before the
+  // builder sees the text; the record holds a digest of the text, no path.
+  const filled = identityOf(item('filled', { compose: inline('FROM alpine:3.20\nLABEL where="${GENESIS_EDD_REPO}"\nCOPY ${GENESIS_EDD_REPO:+app}/ /app/\n'), dockerfile: null }));
+  assert.deepEqual(filled.reasons, []);
+  assert.equal(filled.images[0].image, fromFile('filled-file', `FROM alpine:3.20\nLABEL where="${repo}"\nCOPY app/ /app/\n`));
+  assertNoMachinePath(filled, [repo, os.tmpdir(), tools.directory], 'the build identity');
+  // Any other variable is the host's: the text Compose would build is not
+  // known, so nothing is built.
+  const builds = tools.dockerBuilds().length;
+  const unknown = identityOf(item('unknown', { compose: inline('FROM alpine:${SYNTHETIC_TAG}\nCOPY app/ /app/\n'), dockerfile: null }));
+  assert.deepEqual([unknown.reasons, unknown.digest, unknown.images[0].failed, tools.dockerBuilds().length], [['build_failed', 'compose_variable'], null, 'unresolved', builds]);
+});
+
+test('a verifier with an environment of its own keeps the identity from deciding and the package from being sealed: its containers are made from tests/, which nothing reads', (t) => {
+  const { item, identityOf } = looseProject(t);
+  const whole = identityOf(item('shared', { toml: `[verifier]\nenvironment_mode = "shared"\n\n${TASK}` }));
+  assert.deepEqual(whole, plain(whole.digest, whole.images[0].image));
+  // However task.toml says it: the mode, a table for the verifier's
+  // environment, a dotted key, an inline table, for the task or for a step.
+  for (const [id, toml] of [
+    ['mode', `[verifier]\nenvironment_mode = "separate"\n\n${TASK}`],
+    ['mode-quoted', `[verifier]\n"environment_mode" = 'separate' # synthetic\n\n${TASK}`],
+    ['mode-dotted', `verifier.environment_mode = "separate"\n${TASK}`],
+    ['mode-inline', `verifier = { timeout_sec = 600.0, environment_mode = "separate" }\n${TASK}`],
+    ['table', `${TASK}\n[verifier.environment]\ndocker_image = "registry.invalid/synthetic/verifier:latest"\n`],
+    ['table-quoted', `${TASK}\n[ verifier . "environment" ]\ncpus = 2\n`],
+    ['table-key', `[verifier]\nenvironment.cpus = 2\n\n${TASK}`],
+    ['table-inline', `[verifier]\nenvironment = { cpus = 2 }\n\n${TASK}`],
+    ['step-mode', `${TASK}\n[[steps]]\nname = "first"\n\n[steps.verifier]\nenvironment_mode = "separate"\n`],
+    ['step-table', `${TASK}\n[[steps]]\nname = "first"\n\n[steps.verifier.environment]\ncpus = 2\n`],
+    ['step-inline', `steps = [\n  { name = "first", verifier = { environment = { cpus = 2 } } },\n]\n${TASK}`],
+    // A key or a table written with an escape is the same key to TOML.
+    ['mode-escape', `[verifier]\n"environment\\u005fmode" = "separate"\n\n${TASK}`],
+    ['table-escape', `${TASK}\n[verifier."\\u0065nvironment"]\ncpus = 2\n`],
+    ['mode-lines', `[verifier]\nenvironment_mode = '''separate'''\n\n${TASK}`],
+  ]) {
+    const identity = identityOf(item(`separate-${id}`, { toml }));
+    // What was read is listed and has its digest, which no failure on the
+    // same build may rest on.
+    assert.deepEqual([identity.reasons, identity.decides, IMAGE.test(identity.digest), wholeIdentity(identity)], [['verifier_environment', 'not_sealed'], false, true, false], id);
+  }
+  // An env table of the verifier is no environment of its own, and neither
+  // is the word in a comment.
+  assert.deepEqual(identityOf(item('verifier-env', { toml: `${TASK}\n[verifier.env]\nMODE = "synthetic"\n# environment_mode = "separate"\n` })).reasons, []);
+  // Nor is it in a text that only mentions it: the task.toml `eval new`
+  // writes holds the names of the requirement and of the scenario in its
+  // description, and such a package stays sealed.
+  const written = (description) => `schema_version = "1.4"\n\n[task]\nname = "genesis-edd/synthetic--mode-s1"\ndescription = ${JSON.stringify(description)}\n\n[verifier]\ntimeout_sec = 600.0\nenvironment_mode = "shared"\n\n${TASK}`;
+  for (const [id, toml] of [['description', written('REQ-mode Show the environment_mode of a task: [verifier.environment] is not set')],
+    ['note', `[metadata]\nnote = \"\"\"\n[verifier]\nenvironment_mode = "separate"\n\"\"\"\n\n${TASK}`]]) {
+    const mentioned = item(`mentioned-${id}`, { toml });
+    assert.deepEqual([identityOf(mentioned).reasons, sealedOf(mentioned.directory).value], [[], true], id);
+  }
+  // A task.toml that is no TOML says nothing that can be relied on: the
+  // package is not sealed, and what main runs is not known.
+  const broken = item('broken', { toml: `${TASK}\n[verifier]\nenvironment_mode = "shared\n` });
+  assert.deepEqual([identityOf(broken).reasons, sealedOf(broken.directory)],
+    [['image_unpinned', 'not_sealed'], { value: false, reason: 'task.toml cannot be read as TOML, so what it says of the verifier and of the image main runs is not known' }]);
+});
+
 test('main runs the image task.toml names (docker_image), or the one its Compose file names once that takes its build away (!reset), not one built from environment/Dockerfile', (t) => {
   const { tools, item, identityOf } = looseProject(t);
   // Each package here has only its own environment/Dockerfile, which Harbor
@@ -796,10 +1039,49 @@ test('main runs the image task.toml names (docker_image), or the one its Compose
   const pinned = own('prebuilt-pinned', { toml: `${TASK}docker_image = "${pin}"\n` });
   assert.deepEqual([pinned.reasons, pinned.images], [['no_build', 'no_project_input'], [{ service: 'main', dockerfile: null, context: null, image: pin, pinned: true }]]);
   assert.equal(tools.dockerBuilds().length, builds);
-  // Another table's key of that name is none of it: the Dockerfile is built.
-  const other = own('other-table', { toml: `${TASK}\n[metadata]\ndocker_image = "synthetic:note"\n` });
-  assert.deepEqual(other, alone(other.images[0].image));
-  assert.equal(tools.dockerBuilds().length, builds + 1);
+  // The image is read however TOML lets it be written: a quoted key or
+  // table, a key or a table with an escape, a literal or a triple-quoted
+  // string, a string with an escape or over more lines, a dotted key before
+  // any table, an inline table, a comment after it.
+  const tag = 'registry.invalid/synthetic/app:latest';
+  for (const [id, toml] of [['quoted-key', `${TASK}"docker_image" = '${tag}' # synthetic\n`], ['quoted-table', `[ "environment" ]\nnetwork_mode = "public"\ndocker_image = \"\"\"${tag}\"\"\"\n`],
+    ['dotted-key', `environment.docker_image = "${tag}"\n${TASK}`], ['after-lines', `[task]\nkeywords = [\n  "[metadata]",\n]\nnote = \"\"\"\n[metadata]\n\"\"\"\n${TASK}docker_image = "${tag}"\n`],
+    ['escape-key', `${TASK}"docker\\u005fimage" = "${tag}"\n`], ['escape-table', `["\\u0065nvironment"]\nnetwork_mode = "public"\ndocker_image = "${tag}"\n`],
+    ['escape', `${TASK}docker_image = "registry.invalid/synthetic/app\\u003alatest"\n`], ['lines', `${TASK}docker_image = \"\"\"\n${tag}\"\"\"\n`],
+    ['inline-table', `environment = { network_mode = "public", docker_image = "${tag}" }\n`]]) {
+    const spelled = own(`prebuilt-${id}`, { toml });
+    assert.deepEqual([spelled.reasons, spelled.images], [['no_build', 'no_project_input', 'image_unpinned'], []], id);
+  }
+  for (const [id, toml] of [['quoted', `${TASK}'docker_image' = "${pin}"\n`], ['inline-table', `environment = { network_mode = "public", docker_image = "${pin}" }\n`]]) {
+    const spelled = own(`prebuilt-${id}-pinned`, { toml });
+    assert.deepEqual([spelled.reasons, spelled.images], [pinned.reasons, pinned.images], id);
+  }
+  // A task.toml that is no TOML, or one that names for main something that
+  // is no text, leaves what main runs unknown: it is not taken to be built
+  // from the Dockerfile, and it counts as an image that is not pinned.
+  for (const [id, toml] of [['unclosed', `${TASK}docker_image = "${pin}\n`], ['no-text', `${TASK}docker_image = 3\n`], ['no-value', `${TASK}docker_image =\n`]]) {
+    const unread = own(`prebuilt-${id}`, { toml });
+    assert.deepEqual([unread.reasons, unread.digest, unread.images], [['no_build', 'no_project_input', 'image_unpinned', 'not_sealed'], null, []], id);
+  }
+  assert.equal(tools.dockerBuilds().length, builds);
+  // An empty name is none, another table's key of that name is none of it,
+  // and neither is a text that only mentions the key, on one line or over
+  // several: the Dockerfile is built.
+  const empty = own('prebuilt-empty', { toml: `${TASK}docker_image = ""\n` });
+  assert.deepEqual(empty, alone(empty.images[0].image));
+  for (const [id, toml] of [['other-table', `${TASK}\n[metadata]\ndocker_image = "synthetic:note"\n`], ['other-key', `${TASK}\n[task]\nenvironment.docker_image = "synthetic:note"\n`],
+    ['mentioned', `[metadata]\nnote = "main is built here: docker_image = is not set"\n\n${TASK}`],
+    ['mentioned-lines', `[metadata]\nnote = \"\"\"\nTo run an image instead, set\ndocker_image = "name@sha256:..."\nunder [environment].\n\"\"\"\n\n${TASK}`]]) {
+    const other = own(id, { toml });
+    assert.deepEqual(other, alone(other.images[0].image), id);
+  }
+  assert.equal(tools.dockerBuilds().length, builds + 5 * 2);
+  // Harbor fills PREBUILT_IMAGE_NAME with the image task.toml names, so a
+  // service that runs it runs that image.
+  const filled = own('prebuilt-name', { toml: `${TASK}docker_image = "${pin}"\n`, compose: `${SEALED}  worker:\n    image: \${PREBUILT_IMAGE_NAME}\n    network_mode: none\n` });
+  assert.deepEqual([filled.reasons, filled.images.map((entry) => [entry.service, entry.image, entry.pinned])], [['no_build', 'no_project_input'], [['main', pin, true], ['worker', pin, true]]]);
+  const unfilled = own('prebuilt-name-unset', { compose: `${SEALED}  worker:\n    image: \${PREBUILT_IMAGE_NAME}\n    network_mode: none\n` });
+  assert.deepEqual(unfilled.reasons, ['no_project_input', 'compose_variable', 'image_unpinned']);
 
   // Harbor merges the package's Compose file over its own, which gives main
   // its build: !reset takes that build away, so main runs the image named.
@@ -818,8 +1100,40 @@ test('main runs the image task.toml names (docker_image), or the one its Compose
   assert.deepEqual(named, alone(named.images[0].image));
   // Beside a build from the project the same holds: main is built from the
   // project, and the name is only its tag.
-  const tag = identityOf(item('named-project', { compose: adding('    image: synthetic-app:dev\n') }));
-  assert.deepEqual(tag, plain(tag.digest, tag.images[0].image));
+  const named2 = identityOf(item('named-project', { compose: adding('    image: synthetic-app:dev\n') }));
+  assert.deepEqual(named2, plain(named2.digest, named2.images[0].image));
+  // An image another service of the file builds is that build, and no image
+  // run by a tag: a second service that names it adds nothing. Any other
+  // name is an image the package does not build.
+  const worker = (image) => `  worker:\n    image: ${image}\n    network_mode: none\n`;
+  const sharedImage = identityOf(item('shared-image', { compose: adding(`    image: synthetic-app:dev\n${worker('synthetic-app:dev')}`) }));
+  assert.deepEqual(sharedImage, plain(sharedImage.digest, sharedImage.images[0].image));
+  assert.deepEqual(identityOf(item('other-image', { compose: adding(`    image: synthetic-app:dev\n${worker('synthetic-other:dev')}`) })).reasons, ['image_unpinned']);
+  assert.deepEqual(identityOf(item('unnamed-image', { compose: adding(worker('synthetic-app:dev')) })).reasons, ['image_unpinned']);
+  // The same for the image Harbor builds from environment/Dockerfile under
+  // the name the file gives main, and for the name Harbor itself gives it.
+  for (const image of ['synthetic-app:dev', '${MAIN_IMAGE_NAME}']) {
+    const sharedOwn = own(`shared-own-${image.length}`, { compose: `${SEALED}    image: ${image}\n${worker(image)}` });
+    assert.deepEqual(sharedOwn, alone(sharedOwn.images[0].image), image);
+  }
+  // A service told to pull its image whatever is there (pull_policy) runs
+  // what the registry holds under the name of a build, where it holds one:
+  // the service that runs the name, the one that builds it, and main as
+  // Harbor builds it. A policy that pulls nothing changes nothing.
+  const pulling = (policy) => `    pull_policy: ${policy}\n`;
+  for (const policy of ['always', 'daily', 'weekly', 'every_12h', 'refresh']) {
+    assert.deepEqual(identityOf(item(`pulled-worker-${policy}`, { compose: adding(`    image: synthetic-app:dev\n${worker('synthetic-app:dev')}${pulling(policy)}`) })).reasons, ['image_unpinned'], policy);
+  }
+  assert.deepEqual(identityOf(item('pulled-builder', { compose: adding(`    image: synthetic-app:dev\n${pulling('always')}`) })).reasons, ['image_unpinned']);
+  assert.deepEqual(identityOf(item('pulled-unnamed', { compose: adding(pulling('always')) })).reasons, ['image_unpinned']);
+  assert.deepEqual(own('pulled-own', { compose: `${SEALED}${pulling('always')}` }).reasons, ['no_project_input', 'image_unpinned']);
+  for (const policy of ['build', 'never', 'missing', 'if_not_present']) {
+    const kept = identityOf(item(`kept-${policy}`, { compose: adding(`    image: synthetic-app:dev\n${pulling(policy)}${worker('synthetic-app:dev')}${pulling(policy)}`) }));
+    assert.deepEqual(kept, plain(kept.digest, kept.images[0].image), policy);
+  }
+  // An image named by its digest is the same one however often it is pulled.
+  const pinnedWorker = `registry.invalid/synthetic/worker@sha256:${'d'.repeat(64)}`;
+  assert.deepEqual(identityOf(item('pulled-pinned', { compose: adding(`${worker(pinnedWorker)}${pulling('always')}`) })).reasons, []);
 });
 
 test('a host variable task.toml asks for is a reason however its env table is written: under its own header, inline, or with dotted keys', (t) => {
@@ -842,14 +1156,19 @@ test('a build that passes its timeout, prints no image ID or cannot be started g
   const { tools, item, identityOf, repo } = looseProject(t);
   const one = item('one');
   const two = item('two', { dockerfile: 'FROM alpine:3.21\n' });
-  // Two packages, two builds, each waiting: the seconds are those of both.
+  // Two packages, two builds, each made twice and each time waiting: the
+  // seconds are those of all four calls.
   tools.dockerBuildWait(300);
   const timed = buildIdentities(repo, [one, two]);
-  assert.deepEqual([timed.builds, Object.keys(timed.identities)], [2, ['one', 'two']]);
-  assert.ok(timed.seconds >= 0.6, String(timed.seconds));
-  // The timeout is the minutes one build may take.
-  const late = identityOf(one, { timeout: 0.002 });
+  assert.deepEqual([timed.builds, timed.calls, Object.keys(timed.identities)], [2, 4, ['one', 'two']]);
+  assert.ok(timed.seconds >= 1.2, String(timed.seconds));
+  // The timeout is the minutes one build may take. A build that gives no
+  // image is not made a second time.
+  const before = tools.dockerBuilds().length;
+  const slow = buildIdentities(repo, [one], { timeout: 0.002 });
+  const late = slow.identities.one;
   assert.deepEqual([late.reasons, late.digest, late.images[0].failed], [['build_failed'], null, 'timeout']);
+  assert.deepEqual([slow.builds, slow.calls, tools.dockerBuilds().length - before], [1, 1, 1]);
   tools.dockerBuildWait(0);
   // Docker gone between the probe and the build.
   tools.docker(false);
@@ -885,7 +1204,7 @@ test('a baseline on the rebuilt start code has the build identity of that code, 
   assert.equal(again.is_baseline, true, JSON.stringify(again));
   assert.deepEqual(again.build_digest, base.build_digest);
   const contexts = tools.dockerBuilds().slice(before).map((call) => call.argv.at(-1));
-  assert.equal(contexts.length, 2);
+  assert.equal(contexts.length, 2 * 2);
   for (const context of contexts) assert.ok(path.relative(repo, context).startsWith('..') && existsSync(path.join(context, 'app')) === false, `the build context ${context} is in the working directory, or is still there`);
   const { run } = readRecord(again);
   assert.equal(run.at_start, true);
@@ -1160,7 +1479,8 @@ test('no failure is shown as on the same build for a package whose build identit
   // digest there is nothing to compare.
   const digest = imageId('synthetic');
   assert.deepEqual(IDENTITY_REASONS.filter((code) => !wholeIdentity({ digest, reasons: [code] })),
-    ['compose_unreadable', 'compose_include', 'compose_extends', 'compose_variable', 'build_options', 'image_unpinned', 'mount_outside', 'docker_socket', 'mount_unreadable']);
+    ['compose_unreadable', 'compose_include', 'compose_extends', 'compose_profiles', 'compose_variable', 'build_options', 'image_unpinned', 'verifier_environment', 'mount_outside',
+      'docker_socket', 'mount_unreadable']);
   assert.deepEqual([wholeIdentity({ digest, reasons: [] }), wholeIdentity({ digest: null, reasons: [] }), wholeIdentity(undefined)], [true, false, false]);
 });
 

@@ -9,7 +9,7 @@ import { validateEval } from '../../src/eval.js';
 import { acceptLoop, loopStatus, startLoop as startLoopBare } from '../../src/loop.js';
 import { readDecisions } from '../../src/records.js';
 import {
-  AFTER, AGENT, BEFORE, CHANGE, CONSENT, FAKE_HARBOR_VERSION, OWN_DOCKERFILE, PACKAGES, REF, USER, assertGapShape, cli, commit, imageId, projectCompose, projectDockerfile, readRecord,
+  AFTER, AGENT, BEFORE, CHANGE, CONSENT, FAKE_HARBOR, FAKE_HARBOR_VERSION, OWN_DOCKERFILE, PACKAGES, REF, USER, assertGapShape, cli, commit, imageId, projectCompose, projectDockerfile, readRecord,
   readyProject, setResults, startLoop, writeExpectations,
 } from './edd.js';
 import {
@@ -125,6 +125,15 @@ test('the fake Docker reports the CPUs a test gives it, and the fake Harbor wait
   assert.equal(call.argv[call.argv.indexOf('--extra-docker-compose') + 1], path.join(trial.directory, FAILURE, 'stop-grace.compose.yaml'));
   // Calls made one after another ran beside none.
   assert.deepEqual(call.beside, []);
+  // Every call says where it was started, and whether a .env.local was
+  // there for the real Harbor to load: here the folder of the call, which
+  // holds none.
+  assert.deepEqual([call.cwd, call.env_local], [path.join(trial.directory, FAILURE), false]);
+  // Started by hand in a folder that holds one, it says so.
+  writeFileSync(path.join(tools.directory, '.env.local'), 'NAME=value\n');
+  const before = tools.calls().length;
+  assert.equal(spawnSync(process.execPath, [FAKE_HARBOR, '--version'], { cwd: tools.directory, encoding: 'utf8' }).status, 0);
+  assert.deepEqual(tools.calls().slice(before).map((entry) => [entry.argv, path.basename(entry.cwd), entry.env_local]), [[['--version'], path.basename(tools.directory), true]]);
 });
 
 test('the fake Docker answers a build with an image ID that follows the Dockerfile and the files it copies from its context, or with what a test gives it', (t) => {
@@ -220,6 +229,11 @@ test('the fake Docker answers a build with an image ID that follows the Dockerfi
   assert.equal(idOf(build(FAILURE)), imageId('all'));
   const failed = build(SUCCESS);
   assert.deepEqual([failed.status, failed.stdout], [1, '']);
+  // A build that is not repeatable gives another image on every call.
+  tools.dockerImages({ '*': imageId('all'), [SUCCESS]: 'varies' });
+  const varied = [idOf(build(SUCCESS)), idOf(build(SUCCESS)), idOf(build(FAILURE))];
+  assert.ok(varied[0] !== varied[1] && varied.every((id) => /^sha256:[0-9a-f]{64}$/.test(id)) && varied[2] === imageId('all'), JSON.stringify(varied));
+  tools.dockerImages({ '*': imageId('all'), [SUCCESS]: 'fail' });
   // What a test gave the builds stays when it sets the compose objects, and
   // the other way round.
   tools.dockerObjects({ containers: [{ id: 'c-1', project: 'p' }] });
@@ -227,7 +241,7 @@ test('the fake Docker answers a build with an image ID that follows the Dockerfi
   tools.dockerImages({});
   assert.deepEqual(tools.dockerObjects(), { containers: [{ id: 'c-1', project: 'p' }], networks: [], volumes: [] });
   assert.equal(idOf(build(SUCCESS)), first);
-  assert.throws(() => tools.dockerImages({ [FAILURE]: 'latest' }), /an image ID is sha256/);
+  assert.throws(() => tools.dockerImages({ [FAILURE]: 'latest' }), /an image ID is sha256: and 64 hex digits, 'fail' or 'varies'/);
   // A build takes as long as a test says.
   tools.dockerBuildWait(150);
   const before = Date.now();

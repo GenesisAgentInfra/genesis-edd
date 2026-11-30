@@ -48,12 +48,15 @@
 //
 // When FAKE_HARBOR_LOG names a file, every call appends one JSON line when it
 // ends, with its arguments, the environment Genesis EDD passes, and when it
-// started and ended (started_ms, finished_ms), so tests can assert on it. The
-// line also has the call's id and, under beside, the ids of the calls that
-// ran at the same time as it. That is read from FAKE_HARBOR_LOG.order, where
-// every call appends a line when it starts and another when it ends, so it
-// rests on the order of those lines and on no clock. A call that is killed
-// logs nothing, and later calls count it as still running.
+// started and ended (started_ms, finished_ms), so tests can assert on it. It
+// has the folder the call was started in (cwd) and whether that folder held a
+// `.env.local` then (env_local), the file the real Harbor loads into its
+// environment from its working directory. The line also has the call's id
+// and, under beside, the ids of the calls that ran at the same time as it.
+// That is read from FAKE_HARBOR_LOG.order, where every call appends a line
+// when it starts and another when it ends, so it rests on the order of those
+// lines and on no clock. A call that is killed logs nothing, and later calls
+// count it as still running.
 //
 // FAKE_HARBOR_MEET, a JSON object { "<case>": n }, makes every `run` call of
 // that package end only once n calls, itself among them, were running at one
@@ -104,11 +107,13 @@ function company() {
 if (ORDER) {
   const env = Object.fromEntries(LOGGED_ENV.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
   const started = Date.now();
+  const cwd = process.cwd();
+  const dotenv = existsSync(path.join(cwd, '.env.local'));
   appendFileSync(ORDER, `+${ID}\n`);
   process.on('exit', () => {
     const { beside } = company();
     appendFileSync(ORDER, `-${ID}\n`);
-    appendFileSync(process.env.FAKE_HARBOR_LOG, `${JSON.stringify({ argv, env, started_ms: started, finished_ms: Date.now(), id: ID, beside })}\n`);
+    appendFileSync(process.env.FAKE_HARBOR_LOG, `${JSON.stringify({ argv, env, cwd, env_local: dotenv, started_ms: started, finished_ms: Date.now(), id: ID, beside })}\n`);
   });
 }
 

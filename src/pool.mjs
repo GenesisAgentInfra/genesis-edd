@@ -2,16 +2,17 @@
 // Runs a group of commands at once for the CLI, which itself runs one thing
 // at a time. It reads one JSON object on stdin:
 //
-//   { "jobs": N, "children": [{ "command": [...], "env": {...}, "unset": [...],
-//     "timeout_ms": N, "log": "FILE" }] }
+//   { "jobs": N, "children": [{ "command": [...], "cwd": "FOLDER", "env": {...},
+//     "unset": [...], "timeout_ms": N, "log": "FILE" }] }
 //
 // and starts the children in order, at most N at a time. Each child runs in a
-// process group of its own, with this process's environment less the names in
-// unset and with env over it, and with its output, stdout and stderr together,
-// written to its log file. A child still running at its timeout has its
-// process group told to stop (SIGTERM); the others go on. A stop signal this
-// process receives goes to every running child's group, and no further child
-// starts.
+// process group of its own, in the folder cwd names (this process's working
+// directory when it names none), with this process's environment less the
+// names in unset and with env over it, and with its output, stdout and stderr
+// together, written to its log file. A child still running at its timeout
+// has its process group told to stop (SIGTERM); the others go on. A stop
+// signal this process receives goes to every running child's group, and no
+// further child starts.
 //
 // It prints one JSON value a line on stdout: { "started": INDEX, "pid": N }
 // when a child starts and { "ended": INDEX } when it ends, so whoever started
@@ -52,7 +53,7 @@ function start() {
   while (!stopping && running.size < Math.max(1, jobs) && next < children.length) {
     const index = next;
     next += 1;
-    const { command, env = {}, unset = [], timeout_ms: timeout, log } = children[index];
+    const { command, cwd, env = {}, unset = [], timeout_ms: timeout, log } = children[index];
     const result = results[index];
     result.started = true;
     let timer = null;
@@ -71,7 +72,7 @@ function start() {
     try {
       const output = openSync(log, 'w');
       try {
-        child = spawn(command[0], command.slice(1), { stdio: ['ignore', output, output], detached: true,
+        child = spawn(command[0], command.slice(1), { stdio: ['ignore', output, output], detached: true, ...(cwd ? { cwd } : {}),
           env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !unset.includes(key))), ...env } });
       } finally { closeSync(output); }
     } catch (error) {

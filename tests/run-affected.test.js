@@ -13,7 +13,7 @@ import { exportSpec } from '../src/spec.js';
 import { rebindEval } from '../src/eval.js';
 import { IDENTITY_PREMISE } from '../src/identity.js';
 import { readRuns, sameCodeResults, startRun } from '../src/run.js';
-import { acceptLoop, loopStatus } from '../src/loop.js';
+import { acceptLoop, endLoop, loopStatus } from '../src/loop.js';
 import {
   AFTER, APPROVAL, BEFORE, CHANGE, FAKE_HARBOR, OWN_DOCKERFILE, SPECS, THREE_PACKAGES, cli, commit, everyCheck, harborWhile, imageId, projectCompose, projectDockerfile, readRecord,
   readyProject, setResults, writeExpectations, writeSpec,
@@ -92,8 +92,8 @@ test('with no package affected, --affected runs nothing, writes no record and sp
   assert.deepEqual(result.identity, Object.fromEntries(IDS.map((id) => [id, { decides: true, reasons: [] }])));
   assertNoRoutes(result);
 
-  // The images were built to know that; nothing else happened.
-  assert.equal(tools.dockerBuilds().length, before.builds + IDS.length);
+  // The images were built to know that, each twice; nothing else happened.
+  assert.equal(tools.dockerBuilds().length, before.builds + IDS.length * 2);
   assert.deepEqual(traces(project), { folders: before.folders, index: before.index, harbor: before.harbor });
   const status = loopStatus(repo, CHANGE);
   assert.deepEqual(status.loop.used, before.used);
@@ -353,10 +353,63 @@ test('with every ready package affected, --affected runs nothing and points at t
 
   // Asked again on that very code, nothing is affected, and the run that
   // holds the results ran this code: they are results of it, and the
-  // command does not say that no package has one.
+  // command does not say that no package has one. No loop is running, so
+  // it speaks of no run that can be accepted.
   const again = startRun(repo, CHANGE, { affected: true });
-  assert.deepEqual([again.outcome, again.not_run.map(withoutEarlier)], ['nothing_affected', IDS.map((id) => leftOut(id, full.run_id, full.build_digest[id], true))]);
-  assert.equal(again.summary, `The code as it is now changes the build identity of no package against the runs that hold their results (${full.run_id}), so nothing was run. Those runs ran the code as it is now, so the results they hold are results of this code. Only a full run among them can be accepted.`);
+  assert.deepEqual([again.outcome, again.in_loop, again.not_run.map(withoutEarlier)], ['nothing_affected', false, IDS.map((id) => leftOut(id, full.run_id, full.build_digest[id], true))]);
+  assert.equal(again.summary, `The code as it is now changes the build identity of no package against the runs that hold their results (${full.run_id}), so nothing was run. Those runs ran the code as it is now, so the results they hold are results of this code. No loop is running for this change, so none of them can be accepted: a loop accepts only the full runs made in it.`);
+});
+
+// What `--affected` says when the runs it names all ran this very code.
+const heldBy = (run, last) => `The code as it is now changes the build identity of no package against the runs that hold their results (${run.run_id}), so nothing was run. Those runs ran the code as it is now, so the results they hold are results of this code. ${last}`;
+const NONE_OF_LOOP = 'None of them is a full head run of this loop, so acceptance still needs `run start`.';
+
+test('--affected that runs nothing speaks of a run that can be accepted only when a full head run of the loop is among the runs it names', (t) => {
+  const project = based(t, { copies: {} });
+  const { repo } = project;
+  startLoop(repo, CHANGE);
+  changeCode(repo, AFTER3, 'Send every notice as the Spec asks');
+  // The only run of this code is a trial, which is never accepted.
+  const trial = startRun(repo, CHANGE, { trial: true });
+  for (const options of [{ trial: true, affected: true }, { affected: true }]) {
+    const result = startRun(repo, CHANGE, options);
+    assert.deepEqual([result.outcome, result.not_run.map((entry) => entry.reference)], ['nothing_affected', IDS.map(() => trial.run_id)], JSON.stringify(options));
+    assert.equal(result.summary, heldBy(trial, NONE_OF_LOOP), JSON.stringify(options));
+  }
+  // Once a full head run of the loop holds the results, the sentence names it.
+  const full = startRun(repo, CHANGE);
+  assert.deepEqual([full.scope, full.verdict], ['full', 'pass']);
+  assert.equal(startRun(repo, CHANGE, { affected: true }).summary, heldBy(full, `Only a full run of this loop can be accepted: among them that is ${full.run_id}.`));
+});
+
+test('--affected that runs nothing speaks of no run that can be accepted when the full head run it names is of an earlier loop or ran outside a loop: a loop accepts only its own runs', (t) => {
+  // What the loop makes of the run the result names: it is no run the loop
+  // can accept, the loop still waits for a head run, and the result says so.
+  const assertNotAcceptable = (repo, run, refusal) => {
+    const result = startRun(repo, CHANGE, { affected: true });
+    assert.deepEqual([result.outcome, result.in_loop, result.not_run.map((entry) => [entry.reference, entry.same_code])], ['nothing_affected', true, IDS.map(() => [run.run_id, true])]);
+    assert.equal(result.summary, heldBy(run, NONE_OF_LOOP));
+    assert.throws(() => acceptLoop(repo, CHANGE, { run: run.run_id, ...CONSENT }), (error) => error.gaps?.some((gap) => gap.code === refusal));
+    assert.equal(loopStatus(repo, CHANGE).situation.code, 'open');
+  };
+  // An earlier loop: its full run passed, the loop ended without an
+  // acceptance, and the user agreed to a new loop on the same code.
+  const earlier = based(t, { copies: {} });
+  startLoop(earlier.repo, CHANGE);
+  changeCode(earlier.repo, AFTER3, 'Send every notice as the Spec asks');
+  const before = startRun(earlier.repo, CHANGE);
+  assert.deepEqual([before.scope, before.verdict], ['full', 'pass']);
+  endLoop(earlier.repo, CHANGE, { reason: 'The user stops here.', ...CONSENT });
+  startLoop(earlier.repo, CHANGE);
+  assert.equal(loopStatus(earlier.repo, CHANGE).situation.passed_before, before.run_id);
+  assertNotAcceptable(earlier.repo, before, 'run_unknown');
+  // Outside a loop: a pass there is a comparison, never acceptance.
+  const outside = based(t, { copies: {} });
+  changeCode(outside.repo, AFTER3, 'Send every notice as the Spec asks');
+  const loose = startRun(outside.repo, CHANGE);
+  assert.deepEqual([loose.scope, loose.verdict, loose.in_loop], ['full', 'pass', false]);
+  startLoop(outside.repo, CHANGE);
+  assertNotAcceptable(outside.repo, loose, 'outside_loop');
 });
 
 test('the run --affected points at when every package is affected is of the same kind and on the same code, and is not said to pass when it cannot', (t) => {
@@ -392,7 +445,7 @@ test('the run --affected points at when every package is affected is of the same
   assert.deepEqual(atStart.affected, IDS.map((id) => changedSince(id, project.base, { same_code: true })));
   const [startSaid, ...more] = atStart.warnings.filter((entry) => entry.includes('changed although the code did not'));
   assert.deepEqual([more, startSaid.startsWith(`The build identity of ${IDS.join(', ')} changed although the code did not: ${project.base.run_id} ran the start code, and the code is what Git sees of the application. The builds of ${IDS.map((id) => `${id} (main)`).join(', ')} give other images now.`),
-    startSaid.includes(' With --at-start the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores, so an image that copies such a file is another than the one built in the project.')], [[], true, true]);
+    startSaid.includes(' With --at-start the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores and no .git folder, so an image that copies either is another than the one built in the project.')], [[], true, true]);
 
   // A head run beside a package that cannot run yet: the full run named
   // leaves that package out, so it is no pass whatever its checks show.
@@ -456,7 +509,7 @@ test('a package whose build changed names the latest earlier run that would be i
 // What the warning of a build identity that changed on the same code says
 // after the packages are named: of an image that is another, and of how
 // long the packages count as affected.
-const ANOTHER_IMAGE = 'Another image from the same code comes from something Git does not see in what the image copies (a file Git ignores, a file under .genesis or openspec that .dockerignore does not leave out, an empty folder, or permission bits Git does not record), from Docker\'s images or build cache having been removed, or from a build that does not give the same image twice.';
+const ANOTHER_IMAGE = 'Another image from the same code comes from something Git does not see in what the image copies (a file Git ignores, a file under .genesis or openspec that .dockerignore does not leave out, an empty folder, or permission bits Git does not record), from the .git folder, which an image that copies the whole project holds unless .dockerignore leaves it out and which a commit, a git add or Git refreshing its index changes, from Docker\'s images or build cache having been removed, or from a build that follows something besides its files, such as a base image named by a tag.';
 const UNTIL_REFERENCE = 'Such a package counts as affected (build_changed) until a run holds complete results under its new identity: a run that completes with a result of every gating check sets a new reference for each package it runs, and a full run does so for all of them.';
 const sameCodeSaid = (result) => result.warnings.filter((entry) => entry.includes('changed although the code did not'));
 

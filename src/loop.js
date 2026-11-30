@@ -125,7 +125,7 @@ export function strengthOf(run, compare, tier = 'full', history = null) {
 export const END_ACTIONS = ['loop_ended', 'stop_budget', 'stop_stuck', 'stop_unstable', 'stop_incomplete', 'stop_no_gating'];
 // Where a loop stands that would lead to another head run. A stop that holds
 // ends the loop in its place.
-const HEAD_RUN_SITUATIONS = ['open', 'code_moved', 'run_not_settled', 'final_run_due', 'execution_incomplete', 'regression', 'screen_burned', 'eval_blocked', 'final_failed'];
+export const HEAD_RUN_SITUATIONS = ['open', 'code_moved', 'run_not_settled', 'final_run_due', 'execution_incomplete', 'regression', 'screen_burned', 'eval_blocked', 'final_failed'];
 
 // The layer and the owner of each end. A missing baseline is the agent's to
 // record again, and a package edit the agent's to undo or to bring to the
@@ -2509,7 +2509,8 @@ export function budgetLoop(repo, name, options = {}) {
   const phase = loopPhase(status);
   const budgetEnd = status.ended?.reason === 'stop_budget';
   const gaps = [];
-  if (phase === 'done') gaps.push(gap('already_accepted', 'loop', `The user accepted run ${status.acceptance?.run_id ?? 'unknown'} of this loop already.`, 'user', 'business'));
+  // The refusal is not for good: it says when a revision is taken.
+  if (phase === 'done') gaps.push(gap('already_accepted', 'loop', `The user accepted run ${status.acceptance?.run_id ?? 'unknown'} of this loop already. \`loop budget\` takes a revision once that acceptance no longer covers the loop, as after a change to the code: a loop whose budget is used up has then ended on it, and the revision lets it go on. Until then runs still count in the budget and warn.`, 'user', 'business'));
   else if (phase === 'ended' && !budgetEnd) {
     gaps.push({ ...endGap(status), message: `${status.ended.message} Only a loop that ended because its budget ran out goes on with a revised budget.` });
   }

@@ -84,7 +84,8 @@ test('loop status lists the partial runs since the latest full run, and workflow
   assert.equal(full.verdict, 'pass');
   status = loopStatus(repo, CHANGE);
   assert.deepEqual([status.partial_runs, status.partial_since_full, status.runs.length, status.loop.used.iterations], [2, [], 1, 1]);
-  assert.equal(tools.dockerBuilds().length, builds + 3 * 2);
+  // Each of the three runs built both images, each build twice.
+  assert.equal(tools.dockerBuilds().length, builds + 3 * 2 * 2);
 });
 
 test('workflow status does not offer --affected while no run could be a reference, where the head run is refused, or for the final run', (t) => {

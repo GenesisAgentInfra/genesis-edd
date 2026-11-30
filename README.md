@@ -151,7 +151,9 @@ records who decided and where you said so (`--by`, `--ref`):
   (`loop accept`, `loop decline`, `change abandon`).
 
 Host environment variables reach an eval only when you agree
-(`--yes` or `--allow-env NAME`). After a loop ends without your acceptance,
+(`--yes` or `--allow-env NAME`). A `.env.local` in your project passes none
+either: the CLI starts Harbor, which would load that file, in a folder of
+its own for each call. After a loop ends without your acceptance,
 runs of the changed code are refused until you agree to a new loop or abandon
 the change.
 
@@ -320,7 +322,7 @@ edd --version
 | `.genesis/edd/<change>/decisions.jsonl` | every recorded decision of the change, with who decided and where: starting, ending, declining and abandoning, budgets, reviews, disputes, test runs and cost approvals; an end caused by a new export is kept in `loop.json` and `accepted.json` | no |
 | `.genesis/edd/<change>/reports/` | one report per full run of the implementation loop: the results and changes from the records, and the agent's notes | yes |
 | `.genesis/edd/<change>/accepted.json` | your acceptance of a passing run, with what it rests on and what you were shown, and earlier ones | yes |
-| `.dockerignore` | a `.genesis` line, which the agent adds when a package builds from the project root, so expected results stay out of the image. The file decides what enters the image, so it counts as application code: added after `spec new`, it shows at confirmation as a code change before the baseline. Other lines in it are your call | yes |
+| `.dockerignore` | a `.genesis` line, which the agent adds when a package builds from the project root, so expected results stay out of the image. The file decides what enters the image, so it counts as application code: added after `spec new`, it shows at confirmation as a code change before the baseline. Other lines in it are your call. One to consider is `.git`: an image that copies the whole project holds that folder unless the file leaves it out, and then every commit changes the image, so `run start --affected` runs its packages again | yes |
 | `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | the four Genesis EDD skills, installed from a checkout by `init`, each with the same launcher, and your `LOCAL.md` if you add one | no |
 
 The paths marked no belong to this machine. A fresh clone has no package
@@ -430,6 +432,21 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   `loop status` no longer lists an earlier failure on the same build for a
   check the latest full run failed itself. No package file changes, and
   earlier records stay valid.
+- **Build identity on BuildKit, and stricter reading:** version 0.6.2 makes
+  the build identity work with BuildKit, where 0.6.0 and 0.6.1 got another
+  image ID on every build and so ran every package every time. Each build is
+  now made twice, and one that gives two IDs is reported (`build_varies`).
+  The identity reads only a package's own `environment/docker-compose.yaml`,
+  as Harbor does, and no longer decides for a package with a service behind
+  `profiles` or a verifier that runs in an environment of its own. Harbor
+  now starts in the folder of each call instead of your working directory,
+  so a `.env.local` there no longer hands it host variables you did not
+  allow; if `GENESIS_EDD_HARBOR` finds Harbor by the working directory (`uv
+  run harbor` inside a project), name it absolutely. `eval validate` also
+  reports a `.dockerignore` whose later `!` line, or a Dockerfile's own
+  ignore file, lets `.genesis` into an image. A build identity recorded
+  before can differ from the one recorded now, so the first run after the
+  update may run every package. No package file changes.
 
 ## License
 

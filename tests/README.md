@@ -52,25 +52,35 @@ lists and removes the compose objects a test gives it with
 
 The fake Docker also answers `docker build -q -f DOCKERFILE CONTEXT`, the
 build a run makes of every package before it starts, with an image ID and
-builds nothing. The ID is made of what a real build is made of: the
+builds nothing. Each build call in `tools.dockerBuilds()` carries
+`attestations_off`, the value of `BUILDX_NO_DEFAULT_ATTESTATIONS` the CLI
+started it with. The ID is made of what a real build is made of: the
 Dockerfile's text and, for every `COPY` or `ADD` in it, the relative path and
 the content of every file under each source, read from `CONTEXT`. Flags such
 as `--chown=...` are skipped, a `--from` copy reads nothing of the context,
 and a source that is not there adds nothing. The source `.` is the whole
-context without a top-level `.genesis` and `.git`, as with the `.dockerignore`
-a project that builds from its root has. No variable of the caller is read
+context without a top-level `.genesis` and `.git`, whatever `.dockerignore`
+says: a project that builds from its root has the `.genesis` line, and the
+fake stands for one that leaves `.git` out too. A real build of a project
+without a `.git` line copies that folder and follows every commit, which no
+test here shows. No variable of the caller is read
 and no absolute path is part of the ID, so a project copied from a template
 gets the same one. A Dockerfile that copies nothing gives the same image
 whatever the project holds.
 
 `tools.dockerImages({ "<package>": "sha256:..." })` gives a package's build
-another ID (`imageId(label)` makes one), `"*"` names every build, and `"fail"`
-makes a build exit 1. A package is the folder that holds the Dockerfile's
-`environment/` folder. Use it for a build that fails, and for an image no run
-has seen while nothing else changes; where a test is about the code changing
-and the image following it or not, change a file the image copies or one it
-does not. `tools.dockerBuildWait(ms)` makes every build take that long, and
-`tools.dockerBuilds()` lists the builds that were made.
+another ID (`imageId(label)` makes one), `"*"` names every build, `"fail"`
+makes a build exit 1, and `"varies"` makes it print another ID on every
+call, as a build that is not repeatable does. A package is the folder that
+holds the Dockerfile's `environment/` folder. Use it for a build that fails
+or varies, and for an image no run has seen while nothing else changes;
+where a test is about the code changing and the image following it or not,
+change a file the image copies or one it does not.
+`tools.dockerBuildWait(ms)` makes every build take that long, and
+`tools.dockerBuilds()` lists the calls of `docker build` that were made. A
+run makes each distinct build twice, to see that it gives the same image,
+and a build that fails once: a test that counts the calls counts two for
+every build that gives an image.
 
 By default a synthetic package builds its own `environment/Dockerfile`, which
 copies nothing, in its own folder. Its environment takes nothing from the
@@ -97,7 +107,9 @@ makes it report none. Nothing in the fake Harbor takes time unless a test
 asks: `"$wait_ms": n` in a case's object of `app/results.json`, or on a
 fixture in `checks.json`, makes each attempt of that call wait n
 milliseconds, for a test of a call that hangs. Every call is logged when it
-ends, with its `id` and, under `beside`, the ids of the calls that ran at the
+ends, with the folder it was started in (`cwd`), whether that folder held a
+`.env.local` (`env_local`), which the real Harbor would load into its
+environment, its `id` and, under `beside`, the ids of the calls that ran at the
 same time; the fake reads that from the order in which calls started and
 ended, not from a clock. A test that expects calls to overlap makes them wait
 for each other with `tools.meet({ "<case>": n })`: each call of that package
