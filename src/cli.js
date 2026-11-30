@@ -139,9 +139,10 @@ Runs
       acceptance, head runs and trials of the application code are refused
       until a new loop starts or the change is abandoned (change_locked). A
       pass outside a loop is not acceptance. Before a run starts, the CLI
-      builds the image of every package it could run (docker build) and
-      records each package's build identity: those images and the host files
-      its environment mounts. The builds count in the run's minutes.
+      builds the image of every package it could run (docker build, each
+      distinct build twice to see that it gives the same image) and records
+      each package's build identity: those images and the host files its
+      environment mounts. The builds count in the run's minutes.
       --affected makes a head run or a trial of the affected packages only:
       those whose build identity does not decide, or that have no earlier
       run with complete results under it. Like --case it is a partial run

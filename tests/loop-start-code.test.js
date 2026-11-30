@@ -68,6 +68,21 @@ test('off the pinned start code a base record is refused before it runs, and --a
   assert.equal(fullRun(repo).base_run, base.run_id);
 });
 
+test('--at-start refuses a start code whose .dockerignore does not keep .genesis out: without the line, or with a later ! line that takes part of it back in', (t) => {
+  for (const [ignore, said] of [['app/cache\n', '.dockerignore of the start code (commit %s) has no .genesis rule, so an image built from that code would hold every package\'s expected results.'],
+    ['.genesis\n!.genesis/edd/harness\n', '.dockerignore of the start code (commit %s) does not keep .genesis out: its line `!.genesis/edd/harness` takes a path under .genesis back in after the .genesis rule, so an image built from that code would hold every package\'s expected results.']]) {
+    const project = readyProject(t);
+    const { repo } = project;
+    writeFileSync(path.join(repo, '.dockerignore'), ignore);
+    commit(repo, 'A .dockerignore');
+    startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+    const { loop } = startLoop(repo, CHANGE);
+    changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+    const refusal = refusedBeforeRun(project, { baseline: true, atStart: true, expect: writeExpectations(repo, EXPECT) }, 'dockerignore_missing');
+    assert.ok(refusal.message.startsWith(said.replace('%s', loop.start_code.commit)), refusal.message);
+  }
+});
+
 test('once a loop ended off its start code, workflow status refuses a base record and a trial of the working directory and allows both --at-start, and a new loop starts on that base record', (t) => {
   const project = sealedLoop(t);
   const { repo, loop } = project;

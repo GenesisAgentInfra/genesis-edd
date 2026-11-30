@@ -10,7 +10,7 @@ import {
   acceptedBudgetFacts, acceptedHolding, budgetLimits, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
   referenceCandidate, restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun,
 } from './run.js';
-import { baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
+import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
 import { readDecisions } from './records.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
@@ -391,8 +391,12 @@ export function workflowStatus(repo, name) {
     const headBlocked = inLoop
       ? [...(status.gates?.head_run ? [status.gates.head_run.code] : []), ...runGaps, ...noReady, ...toolCodes]
       : [...(lock ? ['change_locked'] : []), ...(baseline?.recorded ? [] : ['baseline_missing']), ...runGaps, ...noReady, ...toolCodes];
+    // needed says the workflow waits for this action. In a loop that is so
+    // while its situation leads to another head run, and no longer once a
+    // full run passed on this code and the review and the acceptance are
+    // what is left: another run of that code would only add to its count.
     action(cmd('run', 'start'), { satisfies: inLoop ? ['failures_count_on_same_code', 'budget_stops_loop', 'final_run_when_results_vary'] : ['failures_count_on_same_code'],
-      needs: inLoop ? [] : costNeeds, blocked_by: headBlocked, in_loop: inLoop, needed: inLoop,
+      needs: inLoop ? [] : costNeeds, blocked_by: headBlocked, in_loop: inLoop, needed: inLoop && HEAD_RUN_SITUATIONS.includes(status.situation?.code),
       ...(inLoop ? { spends: 'loop_budget', role: status.situation?.code === 'final_run_due' ? 'final' : null }
         : acceptedLoop ? { acceptance: false, spends: 'loop_budget', note: budgetNote('a run made now') }
           : { acceptance: false, note: 'a pass outside a loop is a comparison, not acceptance' }) });

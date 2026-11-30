@@ -3,7 +3,7 @@
 // period, and the helper process that starts Harbor calls.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
@@ -584,6 +584,18 @@ process.exit(Number(index));`;
   const three = run(3, 3);
   assert.deepEqual([three.results.map((result) => [result.started, result.status, result.timed_out]), three.most], [ended, 3]);
   for (const index of [0, 1, 2]) assert.equal(readFileSync(path.join(folder, `child-${index}.log`), 'utf8'), `child ${index} left out\n`);
+});
+
+test('the helper starts a child in the folder it is given, and in its own working directory when it is given none', (t) => {
+  const folder = realpathSync(scratch(t, 'genesis-edd-pool-'));
+  const elsewhere = path.join(folder, 'elsewhere');
+  mkdirSync(elsewhere);
+  const child = (index, cwd) => ({ command: [process.execPath, '-e', 'console.log(process.cwd())'], ...(cwd ? { cwd } : {}), timeout_ms: 60_000, log: path.join(folder, `child-${index}.log`) });
+  const pool = spawnSync(process.execPath, [POOL], { input: JSON.stringify({ jobs: 1, children: [child(0, elsewhere), child(1)] }), encoding: 'utf8', cwd: folder });
+  assert.equal(pool.status, 0, pool.stderr);
+  assert.deepEqual(answerOf(pool.stdout).map((result) => result.status), [0, 0]);
+  assert.equal(readFileSync(path.join(folder, 'child-0.log'), 'utf8'), `${elsewhere}\n`);
+  assert.equal(readFileSync(path.join(folder, 'child-1.log'), 'utf8'), `${folder}\n`);
 });
 
 test('the helper does not stop a child whose timeout is longer than a timer can be, and reports a child that cannot be started while the others run', (t) => {

@@ -242,10 +242,14 @@ test('spec new warns when .dockerignore has no .genesis line, and not when it ha
   for (const [name, content, expected] of [
     ['plain', '.genesis\n', false], ['rooted', 'node_modules\n/.genesis/\n', false], ['all-below', '.genesis/**\n', false], ['crlf', 'dist\r\n.genesis\r\n', false],
     ['similar-name', '.genesis-old\n.git\n', true], ['comment', '# .genesis\n', true],
+    ['taken-back-before', '!.genesis/edd\n.genesis\n', false], ['others-taken-back', '**\n.genesis\n!app/\n!*.md\n', false],
   ]) {
     writeFileSync(path.join(repo, '.dockerignore'), content);
     assert.equal(noted(name), expected, name);
   }
+  // A line that takes part of .genesis back in after the .genesis line undoes it, and is named.
+  writeFileSync(path.join(repo, '.dockerignore'), '.genesis\n!.genesis/edd/harness\n');
+  assert.deepEqual(newSpec(repo, 'taken-back').warnings.filter((entry) => entry.includes('.dockerignore')), ['The code recorded for this change includes .dockerignore, and its line `!.genesis/edd/harness` takes a path under .genesis back in after the .genesis line. An eval package that builds from the project root needs all of .genesis left out, so expected results stay out of the image; changed after this point, the file shows at confirmation as a code change before the baseline. Its other lines are the user\'s call.']);
 });
 
 test('spec import makes a handoff written elsewhere the current export, checked with Genesis\'s own rules', (t) => {

@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdir
 import path from 'node:path';
 import { parse } from 'yaml';
 import {
-  MAP_COMPUTED, SCHEMA, captureContext, changeDirectory, codeNamedSteps, digest, listFiles, localPath,
+  MAP_COMPUTED, SCHEMA, captureContext, changeDirectory, codeNamedSteps, digest, genesisRule, listFiles, localPath,
   mapCopy, mapFacts, openspec, outsideFlows, readJSON, readMap, requireProject, writeJSON,
 } from './project.js';
 import { readDecisions } from './records.js';
@@ -69,8 +69,9 @@ export function newSpec(repo, name, options = {}) {
 function dockerignoreWarning(repo) {
   let text = '';
   try { text = readFileSync(path.join(repo, '.dockerignore'), 'utf8'); } catch { /* no .dockerignore */ }
-  const rule = text.split(/\r?\n/).map((line) => line.trim()).some((line) => /^\/?\.genesis(\/(\*\*)?)?$/.test(line));
-  if (rule) return [];
+  const { holds, undone } = genesisRule(text);
+  if (holds) return [];
+  if (undone) return [`The code recorded for this change includes .dockerignore, and its line \`${undone}\` takes a path under .genesis back in after the .genesis line. An eval package that builds from the project root needs all of .genesis left out, so expected results stay out of the image; changed after this point, the file shows at confirmation as a code change before the baseline. Its other lines are the user's call.`];
   return ['The code recorded for this change includes .dockerignore, and it has no .genesis line. An eval package that builds from the project root needs one, so expected results stay out of the image; added after this point, it shows at confirmation as a code change before the baseline. Its other lines are the user\'s call.'];
 }
 

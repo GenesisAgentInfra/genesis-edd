@@ -120,7 +120,9 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(objects)} "$@"
 // (every object with a project) or label=com.docker.compose.project=NAME, and
 // either --format (prints the project) or -q (prints the ids); `rm -f IDS`,
 // `network rm IDS` and `volume rm IDS` remove objects, and exit 1 for an id
-// that does not exist. Each such call is appended to FAKE_DOCKER_LOG.
+// that does not exist. Each such call is appended to FAKE_DOCKER_LOG; a
+// build is logged with attestations_off, the value of
+// BUILDX_NO_DEFAULT_ATTESTATIONS it was started with (null when unset).
 //
 // `build -q -f DOCKERFILE CONTEXT`, the one build the CLI makes, prints an
 // image ID and builds nothing; `-f -` reads the Dockerfile from stdin. The ID
@@ -137,16 +139,17 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(objects)} "$@"
 // Permission bits are not part of it, and no absolute path is, so a project
 // copied from a template gets the same ID. No variable of the caller is
 // read. The state file's images key overrides the ID: { '<package>':
-// 'sha256:...' | 'fail' }, by the package folder that holds the Dockerfile's
-// environment/ folder (the context's for `-f -`), '*' for every build;
-// 'fail' exits 1. build_wait_ms there makes every build take that long. A
-// Dockerfile that cannot be read exits 1, and so does any other form of
-// build.
-const DOCKER_OBJECTS = `import { createHash } from 'node:crypto';
+// 'sha256:...' | 'fail' | 'varies' }, by the package folder that holds the
+// Dockerfile's environment/ folder (the context's for `-f -`), '*' for every
+// build; 'fail' exits 1, and 'varies' prints another ID on every call, as a
+// build that is not repeatable does. build_wait_ms there makes every build
+// take that long. A Dockerfile that cannot be read exits 1, and so does any
+// other form of build.
+const DOCKER_OBJECTS = `import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const argv = process.argv.slice(2);
-if (process.env.FAKE_DOCKER_LOG) appendFileSync(process.env.FAKE_DOCKER_LOG, JSON.stringify({ argv }) + '\\n');
+if (process.env.FAKE_DOCKER_LOG) appendFileSync(process.env.FAKE_DOCKER_LOG, JSON.stringify({ argv, ...(argv[0] === 'build' ? { attestations_off: process.env.BUILDX_NO_DEFAULT_ATTESTATIONS ?? null } : {}) }) + '\\n');
 const file = process.env.FAKE_DOCKER_OBJECTS;
 const state = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 if (argv[0] === 'build') {
@@ -165,6 +168,7 @@ if (argv[0] === 'build') {
   const forced = images[owner] ?? images['*'] ?? null;
   if (Number.isInteger(state.build_wait_ms) && state.build_wait_ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.build_wait_ms);
   if (forced === 'fail') stop('the build of ' + owner + ' failed');
+  if (forced === 'varies') { process.stdout.write('sha256:' + randomBytes(32).toString('hex') + '\\n'); process.exit(0); }
   if (typeof forced === 'string') { process.stdout.write(forced + '\\n'); process.exit(0); }
   const hash = createHash('sha256').update(text);
   const root = path.resolve(context);
@@ -249,9 +253,11 @@ const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split
 // off (GENESIS_EDD_PROGRESS=0) unless the test turns it on.
 //   tools.directory        a folder of this test, removed when it ends
 //   tools.calls()          every Harbor call that ended so far, in the order they
-//                          ended: [{ argv, env, started_ms, finished_ms, id,
-//                          beside }], beside being the ids of the calls that
-//                          ran at the same time
+//                          ended: [{ argv, env, cwd, env_local, started_ms,
+//                          finished_ms, id, beside }], cwd being the folder the
+//                          call was started in, env_local whether that folder
+//                          held a .env.local, and beside the ids of the calls
+//                          that ran at the same time
 //   tools.runs()           only the `run` calls
 //   tools.meet({ id: n })  every `run` call of package id ends only once n
 //                          calls, itself among them, were running at one time;
@@ -268,8 +274,10 @@ const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split
 //                          argument, what it holds now
 //   tools.dockerImages(o)  the image ID `docker build -q` prints for the
 //                          Dockerfile of each package: { '<package id>':
-//                          'sha256:...' | 'fail' }, '*' for every build, 'fail'
-//                          for a build that exits 1; a package without an entry
+//                          'sha256:...' | 'fail' | 'varies' }, '*' for every
+//                          build, 'fail' for a build that exits 1, 'varies'
+//                          for one that prints another ID on every call; a
+//                          package without an entry
 //                          gets the default ID, which follows the Dockerfile
 //                          and the files it copies from its context. It
 //                          replaces what was set, and
@@ -339,7 +347,7 @@ export function useFakeTools(t) {
       const state = dockerState();
       if (given === undefined) return state.images ?? {};
       for (const [id, image] of Object.entries(given)) {
-        if (image !== 'fail' && !/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error(`dockerImages: ${id} is given ${image}; an image ID is sha256: and 64 hex digits, or 'fail'.`);
+        if (!['fail', 'varies'].includes(image) && !/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error(`dockerImages: ${id} is given ${image}; an image ID is sha256: and 64 hex digits, 'fail' or 'varies'.`);
       }
       const { images, ...rest } = state;
       writeFileSync(objects, `${JSON.stringify({ ...rest, ...(Object.keys(given).length ? { images: given } : {}) }, null, 2)}\n`);

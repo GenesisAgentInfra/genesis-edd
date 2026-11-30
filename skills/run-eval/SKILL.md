@@ -397,7 +397,12 @@ Host environment variables reach Harbor only with consent: `--yes` passes
 every variable a package's `task.toml` declares, `--allow-env NAME[,NAME]`
 only those named; without either none is passed. A declared variable without
 a default that is not passed can stop its package. The run records which were
-passed (`host_env`). `eval check` takes the same two flags.
+passed (`host_env`). `eval check` takes the same two flags. Harbor loads a
+`.env.local` from the folder it is started in, so the CLI starts every Harbor
+call in a folder it made for that call, among the change's records or in a
+temporary folder, and never where the command was given: a variable that is
+only in a `.env.local` of the project root, or of the folder the CLI is
+called from, is not passed.
 
 The exit code is 0 only when execution completed, or nothing was meant to run
 (`not_run`): a declared unavailable baseline, or `--affected` with no package
@@ -416,7 +421,9 @@ counts in that loop's budget: what the budget is, what the loop has used
 with this run, what that leaves, and that a loop whose budget is used up
 ends once the acceptance no longer covers it, as after a change to the
 code, which locks the change until the user revises the budget or agrees
-to a new loop. `edd run list <change>` lists the runs, with
+to a new loop; `loop budget` takes a revision only then, and refuses one
+while the acceptance covers the loop (`already_accepted`).
+`edd run list <change>` lists the runs, with
 `--side base|head|trial`; `edd run show <change> --run <id>` gives one run
 with its comparison, attempts and run index entries; `edd run compare
 <change> --run <id> [--against <base id>]` compares a run again with the
@@ -432,7 +439,7 @@ the adapter reported them, cost and tokens. Read the case's `logs/` and
 
 Before a run that executes anything starts, the CLI builds the image of every
 package the run could run, those it then leaves out included (`docker build
--q`, each distinct build once), and reads the host files each package's
+-q`, each distinct build twice), and reads the host files each package's
 environment hands its containers through bind mounts, configs, secrets and
 env files. Together they are the package's **build identity**: two runs of a
 package with the same build identity ran the same images over the same
@@ -440,15 +447,21 @@ files. It is recorded beside the results and is never part of what counts as
 the same code, which stays the whole repository's.
 
 - `build_digest` gives one digest per package, or `null` when a build gave no
-  image, the package builds nothing, or its environment takes nothing from
-  the project. A failed build is no error of the run: the package gets the
-  reason `build_failed`, and Harbor reports its own build failure when the
-  package runs. An environment that takes nothing from the project, with no
-  build that copies a file of the project into its image and no bind mount,
-  config or secret of the project outside `.genesis/`, has no build identity
-  that follows the code: its package gets the reason `no_project_input` and
-  always runs. A build from the project root whose Dockerfile copies nothing
-  is such a build, and an env file is no mount here.
+  image or not the same image twice, the package builds nothing, or its
+  environment takes nothing from the project. A failed build is no error of
+  the run: the package gets the reason `build_failed`, and Harbor reports
+  its own build failure when the package runs. Every build that gives an
+  image is made a second time, which Docker answers from its cache; a build
+  that then gives another image cannot tell one code from another, and its
+  package gets the reason `build_varies` and always runs
+  (`references/run-records.md` says which builds do that and what avoids
+  it). An environment that takes nothing
+  from the project, with no build that copies a file of the project into
+  its image and no bind mount, config or secret of the project outside
+  `.genesis/`, has no build identity that follows the code: its package
+  gets the reason `no_project_input` and always runs. A build from the
+  project root whose Dockerfile copies nothing is such a build, and an env
+  file is no mount here.
 - `identity` gives, per package, `decides` and `reasons`. `decides` is true
   when the identity may be used to conclude that a change cannot reach the
   package. It is false when something outside the images and the mounted
@@ -500,12 +513,15 @@ The result of such a run has:
   from something Git does not see in what the image copies (a file Git
   ignores, a file under `.genesis` or `openspec` that `.dockerignore` does
   not leave out, an empty folder, permission bits Git does not record),
-  from Docker's images or build cache having been removed, or from a build
-  that does not give the same image twice. A host file that is another
-  with the same images is such a file itself, a local settings or data
-  file that Git ignores for one. The package counts as affected until a
-  run holds complete results under its new identity, which a full run
-  gives every package.
+  from the `.git` folder, which an image that copies the whole project
+  holds unless `.dockerignore` leaves it out and which every commit,
+  `git add` or refresh of Git's index changes, from Docker's images or
+  build cache having been removed, or from a build that follows something
+  besides its files, such as a base image named by a tag. A host file that
+  is another with the same images is such a file itself, a local settings
+  or data file that Git ignores for one. The package counts as affected
+  until a run holds complete results under its new identity, which a full
+  run gives every package.
 - `not_run`: the packages left out as not affected, each with `reason`
   `not_affected`, its `reference` (the run that holds its results),
   `same_code` (whether that run ran the code this run is of: `true`,
@@ -520,7 +536,9 @@ The result of such a run has:
 When nothing would run or everything would, the command runs no package and
 writes no record, so nothing counts toward a budget: `execution_status` is
 `not_run` and `outcome` is `nothing_affected` (with `not_run`, and a
-`summary` that names the reference runs and says whether they ran this code)
+`summary` that names the reference runs and says whether they ran this code
+and whether a full run of the loop the command was given in, the only kind
+that loop can accept, is among them)
 or `all_affected` (with `affected`, and as the suggestion the same run
 without `--affected`, which keeps `--trial` and `--at-start`; its `why` says
 when that run cannot pass: a trial never does, nor does a full run beside a
@@ -597,6 +615,9 @@ every action the CLI would take now, each with who takes it (`by`), the rules
 it is about (`satisfies`, named in `rules`), the consent it needs (`needs`),
 whether it ends a running loop (`effect`), and the gaps that would refuse it
 (`blocked_by`). Its suggestion is always one of the actions not blocked now.
+`needed` says whether the workflow waits for an action now: the head run of
+a loop is needed while the loop waits for a run, and no longer once a full
+run passed on this code and the review and the acceptance are what is left.
 `run start --affected` is listed beside the head run where one is allowed,
 never as needed and never as the suggestion; it is blocked while no recorded
 run of the export could be a reference (`no_reference`), after a miss in the

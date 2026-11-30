@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ROOT, listFiles, readJSON, uncommittedArtifacts } from '../src/project.js';
+import { ROOT, genesisRule, listFiles, readJSON, uncommittedArtifacts } from '../src/project.js';
 import { exportSpec, specRequirements } from '../src/spec.js';
 import { evalSnapshot, isLive, kitSettings, legacyPackages, manualLines, newEval, syncEval, thenKey, validateEval } from '../src/eval.js';
 import { checkEval, startRun } from '../src/run.js';
@@ -728,6 +728,17 @@ test('the documented environment, which builds from the project root with .genes
   }
 });
 
+test('a variable Genesis sets that a package\'s task.toml sets again for Compose names no path the leak checks can tell: Harbor hands Compose that value, not the project', (t) => {
+  const { repo, root } = documentedProject(t);
+  const file = path.join(root, 'evals', FAILURE, 'task.toml');
+  const written = readFileSync(file, 'utf8');
+  // A value of the package's own under another name changes nothing.
+  writeFileSync(file, `${written}\n[environment.env]\nMODE = "synthetic"\n`);
+  assert.deepEqual(exposed(repo), []);
+  writeFileSync(file, `${written}\n[environment.env]\nGENESIS_EDD_REPO = "/srv/synthetic"\n`);
+  assert.deepEqual(exposed(repo), [`${FAILURE}: ${OWN_COMPOSE(FAILURE)}: service main builds from \${GENESIS_EDD_REPO}, a path with a variable this cannot resolve, so whether it reaches the project root, .genesis or a package's tests cannot be told.`]);
+});
+
 test('a build from the project root without .genesis in .dockerignore exposes the expected results, by variable or by a relative path', (t) => {
   const { repo, setCompose } = documentedProject(t, null);
   assert.deepEqual(exposed(repo), [ROOT_BUILD(FAILURE, OWN_COMPOSE(FAILURE), '${GENESIS_EDD_REPO}'), ROOT_BUILD(SUCCESS, OWN_COMPOSE(SUCCESS), '${GENESIS_EDD_REPO}')]);
@@ -746,6 +757,73 @@ test('a build from the project root without .genesis in .dockerignore exposes th
   assert.deepEqual(exposed(repo), []);
 });
 
+test('a .genesis rule that a later ! line undoes, or that the Dockerfile\'s own ignore file lacks, leaves a build from the project root exposed', (t) => {
+  const { repo, kit, setCompose } = documentedProject(t);
+  const built = (id, ignore) => `${id}: ${OWN_COMPOSE(id)}: service main builds from \${GENESIS_EDD_REPO}, the project root, and ${ignore}, so every package's tests and the user's records would be in the image.`;
+  const undone = (line) => `does not keep .genesis out: its line \`${line}\` takes a path under .genesis back in after the .genesis rule`;
+  const each = (ignore) => [built(FAILURE, ignore), built(SUCCESS, ignore)];
+  // A line that starts with ! after the .genesis line takes back in what it
+  // matches. A second .genesis line does not put the rule back: the classic
+  // builder still copies what the ! line named.
+  for (const [ignore, line] of [['.genesis\n!.genesis/edd/synthetic\n', '!.genesis/edd/synthetic'], ['.genesis\n!.genesis/edd\n.genesis\n', '!.genesis/edd'],
+    ['**\n.genesis\n!app/\n!**/*.py\n', '!**/*.py'], ['.genesis/\n! /.genesis/edd/\n', '! /.genesis/edd/'], ['.genesis\n!*\n', '!*'], ['.genesis\n!.g*\n!.genesis\n', '!.g*'],
+    // Docker cleans the path of a pattern before it matches it, so one
+    // that reaches .genesis through .. is a pattern under .genesis.
+    ['.genesis\n!app/../.genesis/edd\n', '!app/../.genesis/edd'], ['.genesis\n!./app/./../.genesis\n', '!./app/./../.genesis'],
+    ['.genesis\n!app/../.genesis/edd/harness/verifier\n', '!app/../.genesis/edd/harness/verifier']]) {
+    assert.deepEqual(genesisRule(ignore), { holds: false, undone: line }, ignore);
+    writeFileSync(path.join(repo, '.dockerignore'), ignore);
+    assert.deepEqual(exposed(repo), each(`the project's .dockerignore ${undone(line)}`), ignore);
+    assert.equal(validateEval(repo, CHANGE).valid, false, ignore);
+  }
+  // A ! line before the .genesis line, or one that cannot match a path
+  // under .genesis, undoes nothing, and neither does one that leaves the
+  // context. A .genesis line written through .. is the rule, and so is one
+  // behind a byte order mark at the start of the file.
+  for (const ignore of ['!.genesis/edd\n.genesis\n', '**\n.genesis/**\n!app/\n!*.md\n', '.genesis\n!app\n!README.md\n# !.genesis\n', '.genesis\n!.genesis/../app\n!../.genesis\n',
+    'app/../.genesis\n', '\uFEFF.genesis\n']) {
+    assert.deepEqual(genesisRule(ignore), { holds: true, undone: null }, ignore);
+    writeFileSync(path.join(repo, '.dockerignore'), ignore);
+    assert.deepEqual([invalid(repo), exposed(repo)], [[], []], ignore);
+  }
+  // Docker drops a byte order mark at the start of the file only: on a
+  // later line it is part of the pattern, which then names no .genesis.
+  const marked = 'app/cache\n\uFEFF.genesis\n';
+  assert.deepEqual(genesisRule(marked), { holds: false, undone: null });
+  writeFileSync(path.join(repo, '.dockerignore'), marked);
+  assert.deepEqual(exposed(repo), each('the project\'s .dockerignore has no .genesis rule'));
+  writeFileSync(path.join(repo, '.dockerignore'), '**\n!app/\n.genesis\n');
+  // BuildKit reads an ignore file named after the Dockerfile, beside it, in
+  // place of the project's .dockerignore; the classic builder reads the
+  // project's. Both have to leave .genesis out.
+  const own = '.genesis/edd/harness/environment/Dockerfile.dockerignore';
+  const read = `${own}, which BuildKit reads in place of the project's .dockerignore,`;
+  writeFileSync(path.join(kit, 'Dockerfile.dockerignore'), '**/__pycache__\n');
+  assert.deepEqual(exposed(repo), each(`${read} has no .genesis rule`));
+  assertGapShape(validateEval(repo, CHANGE).gaps.find((gap) => gap.code === 'expected_results_exposed'), { case: FAILURE, owner: 'agent', layer: 'package', path: OWN_COMPOSE(FAILURE),
+    service: 'main', source: '${GENESIS_EDD_REPO}' });
+  writeFileSync(path.join(kit, 'Dockerfile.dockerignore'), '.genesis\n!.genesis/edd/harness\n');
+  assert.deepEqual(exposed(repo), each(`${read} ${undone('!.genesis/edd/harness')}`));
+  writeFileSync(path.join(kit, 'Dockerfile.dockerignore'), '**/__pycache__\n.genesis\n');
+  assert.deepEqual([invalid(repo), exposed(repo)], [[], []]);
+  assert.equal(validateEval(repo, CHANGE).valid, true);
+  // A Dockerfile named by a path with a variable that cannot be resolved
+  // may have an ignore file of its own: which one it is cannot be told, so
+  // the build is not passed. Named by a variable Genesis sets, it is read.
+  const named = (dockerfile) => (context) => compose(context).replace('dockerfile: .genesis/edd/harness/environment/Dockerfile', `dockerfile: ${dockerfile}`);
+  setCompose(FAILURE, '${GENESIS_EDD_REPO}', named('${SYNTHETIC_DOCKERFILES:-.genesis/edd/harness/environment}/Dockerfile'));
+  assert.deepEqual(exposed(repo), [`${FAILURE}: ${OWN_COMPOSE(FAILURE)}: service main builds from \${GENESIS_EDD_REPO}, the project root, with a Dockerfile named by a path with a variable this cannot resolve, so whether that Dockerfile has an ignore file of its own (<Dockerfile name>.dockerignore beside it), which BuildKit reads in place of the project's .dockerignore, cannot be told.`]);
+  assert.equal(validateEval(repo, CHANGE).valid, false);
+  setCompose(FAILURE, '${GENESIS_EDD_REPO}', named('${GENESIS_EDD_HARNESS}/environment/Dockerfile'));
+  assert.deepEqual([invalid(repo), exposed(repo)], [[], []]);
+  writeFileSync(path.join(kit, 'Dockerfile.dockerignore'), '**/__pycache__\n');
+  assert.deepEqual(exposed(repo), each(`${read} has no .genesis rule`));
+  writeFileSync(path.join(kit, 'Dockerfile.dockerignore'), '**/__pycache__\n.genesis\n');
+  // Its own ignore file does not stand in for the project's.
+  writeFileSync(path.join(repo, '.dockerignore'), '**\n!app/\n');
+  assert.deepEqual(exposed(repo), [ROOT_BUILD(FAILURE, OWN_COMPOSE(FAILURE), '${GENESIS_EDD_REPO}'), ROOT_BUILD(SUCCESS, OWN_COMPOSE(SUCCESS), '${GENESIS_EDD_REPO}')]);
+});
+
 test('a build context that holds the package other than the project root exposes the expected results whatever .dockerignore says', (t) => {
   const { repo, setCompose } = documentedProject(t);
   // Compose's own tags are read without a warning from the YAML parser.
@@ -761,6 +839,29 @@ test('a build context that holds the package other than the project root exposes
     assert.deepEqual(exposed(repo), [], write.name);
   }
   assert.equal(warnings.mock.callCount(), 0, JSON.stringify(warnings.mock.calls.map((call) => String(call.arguments[0]))));
+});
+
+test('a service that sets use_api_socket is handed the Docker socket, which exposes the expected results like a mount of it; the folder Harbor names CONTEXT_DIR is the package\'s own environment/', (t) => {
+  const { repo, root, setCompose } = documentedProject(t);
+  const socket = (id, source) => `${id}: ${OWN_COMPOSE(id)}: service main mounts ${source}, the host's Docker socket, through which a container can mount any host path, the project included.`;
+  const mounting = (context) => `${compose(context)}`.replace('    depends_on:', '    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    depends_on:');
+  const using = (value) => (context) => `${compose(context)}`.replace('    depends_on:', `    use_api_socket: ${value}\n    depends_on:`);
+  setCompose(FAILURE, '${GENESIS_EDD_REPO}', mounting);
+  setCompose(SUCCESS, '${GENESIS_EDD_REPO}', using(true));
+  assert.deepEqual(exposed(repo), [socket(FAILURE, '/var/run/docker.sock'),
+    `${SUCCESS}: ${OWN_COMPOSE(SUCCESS)}: service main sets use_api_socket, which mounts the host's Docker socket into its containers, through which a container can mount any host path, the project included.`]);
+  setCompose(FAILURE, '${GENESIS_EDD_REPO}');
+  setCompose(SUCCESS, '${GENESIS_EDD_REPO}', using(false));
+  assert.deepEqual(exposed(repo), []);
+  // Harbor sets CONTEXT_DIR to the package's environment/ folder for every
+  // Compose call: a build from it holds nothing of another package, where a
+  // variable of the host names a folder that cannot be told.
+  writeFileSync(path.join(root, 'evals', SUCCESS, 'environment/Dockerfile'), 'FROM alpine:3.20\n');
+  const own = (context) => `services:\n  main:\n    build:\n      context: ${context}\n    image: \${MAIN_IMAGE_NAME}\n    network_mode: none\n`;
+  setCompose(SUCCESS, '${CONTEXT_DIR}', own);
+  assert.deepEqual(exposed(repo), []);
+  setCompose(SUCCESS, '${SYNTHETIC_DIR}', own);
+  assert.deepEqual(exposed(repo), [`${SUCCESS}: ${OWN_COMPOSE(SUCCESS)}: service main builds from \${SYNTHETIC_DIR}, a path with a variable this cannot resolve, so whether it reaches the project root, .genesis or a package's tests cannot be told.`]);
 });
 
 test('a package or kit environment file that names tests/, solution/ or checks.json exposes the expected results', (t) => {

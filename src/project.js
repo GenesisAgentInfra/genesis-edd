@@ -98,6 +98,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:03db1f642182b4a4bb2df0cb4cf76183fc2c550f0ba9dc474d849cb57dc971f7',
     'sha256:59d96f10ec7a70aa86be7f27722caec071a2ddd98138f17ddf35da7987996893',
     'sha256:7d96ff3ca028d5e322ddf1e5ecdd1c79de1601ff142383f3c5d8e27ef89a3ea4',
+    'sha256:52f4044ddb5c3a110ee71b9012bcfe769e957ade0c6abd5c1768f630e67ca4be',
   ],
   'run-eval/references/run-records.md': [
     'sha256:0f2bafd0cf20299e5ab7d0f28ffbdbc657450d986d56cd708352ec1e761c5c61',
@@ -111,6 +112,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:86fb100fa97266203d14722d974b8ae8720a6f4fe0155493392a8487f82bcc83',
     'sha256:d252a27575046dffa820d0b0114f71114ea28bf690dc0a16033a9f3cedb4bb52',
     'sha256:3073fe0d31d94be53dbf820dcd63375c1a1ab31d7d72f96176680293c36da3eb',
+    'sha256:b81cb4ca0909f18cc00e05d0089f19028029e3da7cbff0e69e5aa7ba0e3590ee',
   ],
   'write-eval/references/harbor.md': [
     'sha256:560385a1e4ac0c91e0a1699c52b15ef5038181ec6cc9cf3e47bedaedebbabbfa',
@@ -121,6 +123,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:93a3d8f51e60bb85c764812f216183a966d5106ddac9ef621af87c38eddcb141',
     'sha256:d15c51dbcdc60294b0318c96b4de8c8c2da82a9cfac95bb78f5f3b24df58c946',
     'sha256:4b7e6215b844cbdc5071b1bd622121221c00bf4228c26fa82b174713fc057b4c',
+    'sha256:c4894acdc731881b116489c674aff91bcdfce121d8c31571f97ec8929b86561b',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
@@ -150,6 +153,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:d7eb44a8a4b3fef1dea09bf7918e191b0274b9fa80243c160f23fb0d6c7826a0',
     'sha256:55d71f2878658c51cd064c1f714e1b4fda90310289cf5fcfdace6e3c06a44f45',
     'sha256:4a1448d2a066606f033d580d6ab97751a823077150c3a67d3f3c23eb5c879f51',
+    'sha256:98df566c338c876b81cd1256a4929f19f42e85ee8769e14276c286649a664713',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
@@ -193,6 +197,72 @@ const GENERATED = ['openspec/', '.genesis/', ...SKILLS.flatMap((skill) => [`.age
 export const isGenerated = (file) => GENERATED.some((prefix) => file.startsWith(prefix));
 export const digest = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 export const readJSON = (file) => JSON.parse(readFileSync(file, 'utf8'));
+
+// The characters Docker takes for blanks around a line of an ignore file
+// and around the pattern after a `!`. A byte order mark is none of them.
+const DOCKER_BLANK = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+const dockerTrim = (text) => text.replace(new RegExp(`^[${DOCKER_BLANK}]+|[${DOCKER_BLANK}]+$`, 'g'), '');
+// The path of a pattern as Docker cleans it: no `.` part, a `..` taking the
+// part before it away, no slash at either end. A `..` that leads out of the
+// context stays, and matches nothing in it.
+function cleanPattern(pattern) {
+  const rooted = pattern.startsWith('/');
+  const parts = [];
+  for (const part of pattern.split('/')) {
+    if (!part || part === '.') continue;
+    if (part !== '..') parts.push(part);
+    else if (parts.length && parts.at(-1) !== '..') parts.pop();
+    else if (!rooted) parts.push(part);
+  }
+  return parts.join('/');
+}
+
+// Whether an ignore file of Docker keeps .genesis out of an image built from
+// the folder it is read for. A .genesis line (`.genesis`, with or without a
+// leading slash, a trailing slash or `/**`) leaves everything under .genesis
+// out. A line after it that starts with `!` takes back in what its pattern
+// matches, so one that can match .genesis or a path under it undoes the
+// rule: a pattern is read from the root of the context, so that is one whose
+// first part can match the name .genesis, or one that starts with `**`. A
+// first part with a character class or an escape is not read here and
+// counts as one that can. A second .genesis line after such a line does not
+// put the rule back: the classic builder still copies what the `!` line
+// named. A `!` line before the first .genesis line undoes nothing.
+//
+// A line is read as Docker reads it: a byte order mark is dropped at the
+// start of the file only, the blanks around a pattern are those Docker
+// takes for blanks (a byte order mark is none), and the path of a pattern
+// is cleaned before it is matched, so `app/../.genesis` is the pattern
+// `.genesis`, in a rule and after a `!` alike.
+// { holds, undone }: undone is the first `!` line that undid the rule, null
+// when no .genesis line is there or the rule holds.
+export function genesisRule(text) {
+  let found = false;
+  let undone = null;
+  for (const [index, raw] of String(text ?? '').split(/\r?\n/).entries()) {
+    const line = dockerTrim(index === 0 ? raw.replace(/^\uFEFF/, '') : raw);
+    if (!line || line.startsWith('#')) continue;
+    const negated = line.startsWith('!');
+    const pattern = cleanPattern(negated ? dockerTrim(line.slice(1)) : line);
+    if (!negated) {
+      if (/^\.genesis(?:\/\*\*)?$/.test(pattern)) found = true;
+      continue;
+    }
+    if (!found || undone) continue;
+    const [first] = pattern.split('/');
+    const reaches = first.includes('**') || /[[\\]/.test(first)
+      || new RegExp(`^${first.replace(/[.+^${}()|]/g, '\\$&').replaceAll('*', '.*').replaceAll('?', '.')}$`).test('.genesis');
+    if (first && reaches) undone = line;
+  }
+  return { holds: found && !undone, undone };
+}
+// What is wrong with an ignore file whose .genesis rule does not hold, as the
+// words that follow the file's name in a message: it has no such line, or a
+// later line takes part of .genesis back in. null when the rule holds.
+export const genesisRuleGap = (text) => {
+  const { holds, undone } = genesisRule(text);
+  return holds ? null : undone ? `does not keep .genesis out: its line \`${undone}\` takes a path under .genesis back in after the .genesis rule` : 'has no .genesis rule';
+};
 
 export function writeJSON(file, value) {
   mkdirSync(path.dirname(file), { recursive: true });

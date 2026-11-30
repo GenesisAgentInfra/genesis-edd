@@ -61,7 +61,7 @@ services:
       api:
         condition: service_healthy
   api:
-    image: python:3.12-slim
+    image: python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
     configs:
       - source: simulator
         target: /opt/simulator.py
@@ -82,18 +82,42 @@ networks:
 - Add `.genesis` to the project's `.dockerignore`. Without it, a build from
   the project root puts every package's expected results into the image.
   Add only that line, and create the file with just that line when there is
-  none. Other exclusions change every Docker build of the project, so they
-  are the user's call. The file decides what enters the image, so it counts
-  as application code. When the packages build from the project root, add
-  the line before `spec new`. Added later, it makes the baseline run on other
-  code than `spec new` recorded, and `eval review` lists that for the user
+  none. The line keeps `.genesis` out only while no later line that starts
+  with `!` takes a path under it back in, however that path is written
+  (`!app/../.genesis/edd` is one), and a Dockerfile with an ignore
+  file of its own (`<Dockerfile name>.dockerignore` beside it, which
+  BuildKit reads in place of the project's) needs the line there too:
+  `eval validate` reports either as `expected_results_exposed`, and
+  likewise a build from the project root whose Dockerfile it cannot find
+  because the path names a variable it does not resolve. Other
+  exclusions change every Docker build of the project, so they are the
+  user's call. Tell the user of one of them: a Dockerfile that copies the
+  whole project root (`COPY . ...`) also copies `.git` unless
+  `.dockerignore` leaves it out, and every commit, `git add` or refresh of
+  Git's index then gives the image another ID while the code is the same,
+  so `run start --affected` runs the package again (`build_changed`). A
+  `.git` line avoids that, and adding it is the user's decision. The file
+  decides what enters the image, so it counts as application code. When
+  the packages build from the project root, add the `.genesis` line before
+  `spec new`. Added later, it makes the baseline run on other code than
+  `spec new` recorded, and `eval review` lists that for the user
   (`code_changed_before_baseline`). Tell the user before the baseline.
 - Reach the project only through `${GENESIS_EDD_REPO}`. A baseline on the
   rebuilt start code points that variable at the rebuilt code. A path of your
   own into the project would read the working directory instead, and
-  `run start --at-start` refuses it (`working_tree_read`).
+  `run start --at-start` refuses it (`working_tree_read`). Do not set
+  `GENESIS_EDD_REPO`, `GENESIS_EDD_HARNESS` or `HOME` under
+  `[environment.env]` in `task.toml`: Harbor hands Compose that value in
+  place of the one the CLI passes, so a path that names the variable is one
+  the CLI cannot resolve, which `eval validate` reports for a build context
+  or a mount.
 - Give each stand-in a healthcheck, and let `main` wait for
   `service_healthy`.
+- Name the image of a stand-in that is not built by digest
+  (`name:tag@sha256:...`), as `api` above: an image named by tag alone keeps
+  the package's build identity from deciding (`image_unpinned`, see
+  [Images](#images)), and `run start --affected` then always runs the
+  package.
 - Keep everything inside the package's own Compose project. Packages run at
   the same time, each in a project of its own, and a package runs alone when
   its compose file publishes host ports, sets `container_name`, gives
@@ -114,7 +138,7 @@ could pass it on, what decides its result:
   secret that holds the project root or a folder above it, or that reaches
   `.genesis/edd` or a `checks.json`. A mount of the project root is never
   filtered by `.dockerignore`.
-- the host's Docker socket;
+- the host's Docker socket, mounted or handed over with `use_api_socket`;
 - a COPY that takes `.genesis/edd` or the kit's `verifier/` into an image;
 - a path given by a variable it cannot resolve;
 - an `include` or `extends` whose files it does not read;
@@ -164,8 +188,12 @@ These are not sealed:
 - a package with only a Dockerfile and `public`, the default of earlier
   versions;
 - `allowlist`;
-- a file that cannot be read or parsed;
-- an `include`, or a service that `extends` another.
+- a file that cannot be read or parsed, a `task.toml` that is no TOML
+  among them;
+- an `include`, or a service that `extends` another;
+- a verifier with an environment of its own (`environment_mode` other than
+  `"shared"`, or a `[verifier.environment]` table, in `task.toml` or in a
+  step's): its containers are made from `tests/`, which is not read.
 
 A stand-in that reaches the outside unseals the package too, because it
 could pass requests on for `main`.
@@ -317,7 +345,12 @@ class ProjectAgent(BaseAgent):
   configuration itself.
 - Host variables named as `${NAME}` in an env table of `task.toml` reach
   Harbor only when the user agrees: `--yes` passes every declared one, and
-  `--allow-env NAME[,NAME]` passes the named ones.
+  `--allow-env NAME[,NAME]` passes the named ones. Harbor also loads a
+  `.env.local` from the folder it is started in, so the CLI starts every
+  Harbor call in a folder it made for that call, among the change's records
+  or in a temporary folder, and never where the command was given: a
+  `.env.local` in the project root, or in any folder the CLI is called
+  from, passes nothing.
 
 ## Images
 
@@ -326,10 +359,16 @@ so a code change reaches the next run without a rebuild flag. Docker reuses
 layers whose inputs did not change.
 
 Before a run starts, the CLI builds each package's images itself (`docker
-build -q`, each distinct build once) to read their image IDs, which it
-records with the host files the environment mounts as the package's build
-identity. Harbor's own build then reuses those layers. The CLI tags and
-removes nothing. The identity can tell that a change does not reach a
+build -q`, each distinct build twice, to see that it gives the same image)
+to read their image IDs, which it records with the host files the
+environment mounts as the package's build identity. Harbor's own build then
+reuses those layers. A build that gives another image the second time is no
+identity (`build_varies`), and its package always runs: with the classic
+builder that is an inline Dockerfile, or one outside its build context,
+whose context has a `.dockerignore` and is copied whole. The CLI tags and
+removes nothing, and builds without BuildKit's default provenance record
+(`BUILDX_NO_DEFAULT_ATTESTATIONS=1`), which would give the same files another
+image ID on every build. The identity can tell that a change does not reach a
 package only when the CLI can read everything the environment is made of,
 and only when the environment takes something from the project. An
 environment whose builds copy no file of the project and that mounts none
@@ -341,13 +380,28 @@ project is no such input, and a folder of the project that is a symbolic
 link to a folder outside it holds none. Build `main` from
 `${GENESIS_EDD_REPO}` with a Dockerfile that copies the code, as shown under
 The environment.
+
+For the build identity the CLI reads one Compose file per package, its own
+`environment/docker-compose.yaml`, which is the one Harbor hands Compose: a
+Compose file in the kit reaches a package only through `include` or
+`extends`, and any other YAML file under either `environment/` folder
+counts as data. The leak checks of `eval validate` still read them all.
 Build options beyond `context`, `dockerfile` and `dockerfile_inline`, an
 image a service does not build and that is not named by digest, `include`,
-`extends` or a host variable in a Compose file or in an env file it reads
-(other than `GENESIS_EDD_REPO`, `GENESIS_EDD_HARNESS` and `HOME`; a name
-with no value in a service's `environment` is one too), and a mount outside
-the project, the kit and the package, an `external` volume among them, each
-keep it from deciding. So does an image for `main` that is not named by
+`extends`, a service with `profiles` or a host variable in the Compose file
+or in an env file it reads (other than `GENESIS_EDD_REPO`,
+`GENESIS_EDD_HARNESS`, `HOME` and the two names Harbor sets for every
+trial, `CONTEXT_DIR` and `MAIN_IMAGE_NAME`; a name with no value in a
+service's `environment` is one too, and so is one of the first three that
+`task.toml` sets again under `[environment.env]`, which Compose then gets
+in place of the folder the CLI passes), and a mount outside the project,
+the kit and the package, an `external` volume among them, each keep it from
+deciding. So does a `pull_policy` such as `always` on a service that builds
+its image or runs one another service builds: the containers may then run
+what a registry holds under that name. So
+does a verifier with an environment of its own (`environment_mode` other
+than `"shared"`, or a `[verifier.environment]` table), whose containers the
+CLI does not read. So does an image for `main` that is not named by
 digest, where Harbor runs one instead of building `environment/Dockerfile`:
 `docker_image` in `task.toml`, or an `image` beside `build: !reset` in the
 package's Compose file. A mounted path counts by the content and permission
@@ -355,19 +409,22 @@ bits of its files and by its folders. The run-eval module's
 `references/run-records.md` lists every such reason.
 
 The images the CLI builds are untagged, and Harbor's own teardown at the end
-of a trial leaves them. A cleanup of Docker can remove them, and with them
-what the next build would reuse: `docker image prune`, `docker system
-prune`, a prune of the build cache, or a `docker rmi` of another image built
-on the same layers. The next build then makes the layers again and gives a
-new image ID although no file changed, so `run start --affected` counts the
-packages as affected (`build_changed`) until a run holds complete results
-under the new identity, which a full run gives every package. It is never
-the other way round: an image built from files that changed never has the
-earlier ID. That holds for every file a build copies, whatever Git makes
-of it: Docker reads `.dockerignore` and never `.gitignore`, so a file Git
-ignores that an image copies, such as a cache a test run writes or a
-local settings file, changes the image while the code Git sees stays the
-same. Keep such files out of the image in `.dockerignore`.
+of a trial leaves them. With BuildKit on a containerd image store Docker may
+hold no image under the ID the CLI records, which `docker image inspect`
+then does not find: the ID serves for comparison only. A cleanup of Docker
+can remove the images, and with them what the next build would reuse:
+`docker image prune`, `docker system prune`, a prune of the build cache, or
+a `docker rmi` of another image built on the same layers. The next build
+then makes the layers again and gives a new image ID although no file
+changed, so `run start --affected` counts the packages as affected
+(`build_changed`) until a run holds complete results under the new identity,
+which a full run gives every package. It is never the other way round: an
+image built from files that changed never has the earlier ID. That holds for
+every file a build copies, whatever Git makes of it: Docker reads
+`.dockerignore` and never `.gitignore`, so a file Git ignores that an image
+copies, such as a cache a test run writes or a local settings file, changes
+the image while the code Git sees stays the same. Keep such files out of the
+image in `.dockerignore`.
 
 ## Where Harbor comes from
 
@@ -375,7 +432,15 @@ The CLI runs `harbor` from the `PATH`. When it is not installed there, set
 `GENESIS_EDD_HARBOR` to the command as a JSON array, for example
 `GENESIS_EDD_HARBOR='["uvx","--from","harbor==0.27.0","harbor"]'`. That needs
 no global install. Use Harbor 0.27.0, the version this release is checked
-with.
+with. Harbor does not start in the folder the CLI was called in. The CLI
+makes absolute a relative first word, a later word (or what follows the `=`
+of an option) that is written as a path and names a file or a folder from
+where the CLI was called, and the relative entries of `PATH` and
+`PYTHONPATH`; it leaves every other word as it is. A command that finds
+Harbor from its working directory some other way, such as `uv run harbor`
+inside a project, has to name that place by an absolute path
+(`uv run --project /path/to/project harbor`); otherwise the CLI reports
+`harbor_missing` and says so.
 
 ## Reading a trial
 

@@ -643,6 +643,22 @@ test('whether a package is sealed is read from its compose file and task.toml, a
   setNetwork(root, FAILURE, { compose: 'services: [', task: 'public' });
   assert.equal(sealed().value, false);
   assert.match(sealed().reason, /^environment\/docker-compose\.yaml cannot be parsed/);
+  // A verifier with an environment of its own runs in containers made from
+  // tests/, which nothing here reads: environment/ alone does not seal the
+  // package, however the task says it.
+  setNetwork(root, FAILURE, { compose: 'services:\n  main:\n    network_mode: none\n' });
+  assert.equal(sealed().value, true);
+  const task = path.join(root, 'evals', FAILURE, 'task.toml');
+  const shared = readFileSync(task, 'utf8');
+  assert.match(shared, /^environment_mode = "shared"$/m);
+  const separate = { value: false, reason: 'the verifier has an environment of its own (environment_mode other than "shared", or a [verifier.environment] table, in task.toml or in a step\'s), whose containers and network settings are not read here' };
+  for (const text of [shared.replace('environment_mode = "shared"', 'environment_mode = "separate"'), `${shared.replace('environment_mode = "shared"\n', '')}\n[verifier.environment]\ncpus = 2\n`,
+    `${shared}\n[[steps]]\nname = "first"\n\n[steps.verifier]\nenvironment_mode = 'separate'\n`]) {
+    writeFileSync(task, text);
+    assert.deepEqual(sealed(), separate, text);
+  }
+  writeFileSync(task, shared);
+  assert.equal(sealed().value, true);
 });
 
 test('a package that can reach outside networks and declares no live dependency is a must_decide item, keeps the change out of the light tier, and no confirmation takes it until it is sealed or declared live', (t) => {

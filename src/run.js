@@ -4,7 +4,7 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSyn
 import os from 'node:os';
 import path from 'node:path';
 import { stringify } from 'yaml';
-import { ROOT, applicationDigest, codeState, digest, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
+import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
   PROBE_FOLDER, casesDigests, checksConfirmation, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
@@ -28,6 +28,13 @@ const UNAVAILABLE = ['no_implementation', 'execution_blocked', 'incompatible_tas
 const RESULTS = ['pass', 'fail', 'unknown'];
 
 // GENESIS_EDD_HARBOR holds a JSON array when Harbor is not on PATH as `harbor`.
+// Harbor does not start in the folder the CLI was called in (harborFolder), so
+// a word that is a relative path is made absolute here: the first word when
+// it is written as a path, and a later word, or what follows the `=` of an
+// option, when it is written as one (`.`, `..` or with a separator) and
+// names a file or a folder that is there from where the CLI was called, as
+// in ["node", "tools/harbor.mjs"] or ["uv", "run", "--project", "tools/harbor",
+// "harbor"]. Any other word stays as it is written.
 function harborCommand() {
   const custom = process.env.GENESIS_EDD_HARBOR;
   if (!custom) return ['harbor'];
@@ -35,7 +42,49 @@ function harborCommand() {
   if (!Array.isArray(command) || !command.length || command.some((part) => typeof part !== 'string')) {
     throw new Error('GENESIS_EDD_HARBOR must be a JSON array of command words.');
   }
-  return command;
+  const [bin, ...rest] = command;
+  const written = (word) => (/[\\/]/.test(word) || word === '.' || word === '..') && !path.isAbsolute(word) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(word);
+  const there = (word) => (written(word) && existsSync(path.resolve(word)) ? path.resolve(word) : word);
+  const later = (word) => {
+    const option = word.match(/^(-[^=]*=)(.+)$/s);
+    return option ? `${option[1]}${there(option[2])}` : word.startsWith('-') ? word : there(word);
+  };
+  return [/[\\/]/.test(bin) && !path.isAbsolute(bin) ? path.resolve(bin) : bin, ...rest.map(later)];
+}
+
+// Harbor loads a `.env.local` of its working directory into its own
+// environment (`harbor run` does, before it asks about host variables), which
+// would hand it a variable the user did not allow, and every other key of
+// that file. So no Harbor child starts where the CLI was called, which is
+// often the project: a call of a package starts in the folder the CLI made
+// for that call (harborCall), and the version probe in an empty folder made
+// for it and removed after it (harborFolder).
+
+// A list of folders such as PATH with every relative entry made absolute, so
+// that it names the same folders from there. An absolute entry stays as it
+// is written.
+const absoluteList = (value) => value.split(path.delimiter).map((entry) => (path.isAbsolute(entry) ? entry : path.resolve(entry))).join(path.delimiter);
+// What a Harbor child's environment gets for PATH: nothing when every entry
+// is absolute already.
+function harborPath() {
+  const given = process.env.PATH;
+  return given && absoluteList(given) !== given ? { PATH: absoluteList(given) } : {};
+}
+// The same for the PYTHONPATH the CLI was called with, which a Harbor found
+// through a relative entry of it needs wherever it starts.
+function pythonPath() {
+  const given = process.env.PYTHONPATH;
+  return given && absoluteList(given) !== given ? { PYTHONPATH: absoluteList(given) } : {};
+}
+// Runs `probe` with an empty folder for a Harbor child to start in. When no
+// temporary folder can be made the folder is the CLI's own Harbor module
+// folder, which ships with the CLI and holds no `.env.local` either.
+function harborFolder(probe) {
+  let folder = null;
+  try { folder = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-probe-')); } catch { /* the CLI's own folder */ }
+  try { return probe(path.resolve(folder ?? path.join(ROOT, 'src/harbor'))); } finally {
+    if (folder) rmSync(folder, { recursive: true, force: true });
+  }
 }
 
 // Docker and Harbor as they are on this machine: Harbor's version line, whether
@@ -44,14 +93,19 @@ function harborCommand() {
 export function runTools() {
   const gaps = [];
   const [bin, ...rest] = harborCommand();
-  const probe = spawnSync(bin, [...rest, '--version'], { encoding: 'utf8', timeout: 120_000 });
+  const probe = harborFolder((cwd) => spawnSync(bin, [...rest, '--version'], { cwd, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...harborPath(), ...pythonPath() } }));
   const harbor = probe.status === 0 ? probe.stdout.trim().split('\n').pop() : null;
   if (!harbor) {
     // A probe can fail for reasons other than a missing install, such as a
     // sandbox that blocks the tool's cache. Pass the tool's own words on.
     const reason = (probe.error?.message ?? probe.stderr ?? '').trim().split('\n').pop();
+    // A command of the user's own may have found Harbor from the folder the
+    // CLI was called in, which is not where Harbor starts.
+    const elsewhere = process.env.GENESIS_EDD_HARBOR
+      ? ' Harbor is not started in the folder genesis-edd was called in, so a command that finds Harbor from its working directory, by a relative path that names nothing there or by a project `uv run` looks for from there, has to name that place by an absolute path.'
+      : '';
     gaps.push({ code: 'harbor_missing', kind: 'technical', owner: 'agent', layer: 'machine',
-      message: `Harbor could not be run as \`${[bin, ...rest].join(' ')}\`${reason ? `: ${reason}.` : '.'} genesis-edd runs Harbor 0.27.0 (\`uv tool install harbor==0.27.0\`), or the command GENESIS_EDD_HARBOR names.` });
+      message: `Harbor could not be run as \`${[bin, ...rest].join(' ')}\`${reason ? `: ${reason}.` : '.'} genesis-edd runs Harbor 0.27.0 (\`uv tool install harbor==0.27.0\`), or the command GENESIS_EDD_HARBOR names.${elsewhere}` });
   }
   const info = spawnSync('docker', ['info', '--format', '{{.ServerVersion}} {{.NCPU}}'], { encoding: 'utf8', timeout: 30_000 });
   const docker = info.status === 0;
@@ -144,10 +198,11 @@ function declaredHostVariables(directory) {
 // execute on tree: the project, or its start code rebuilt elsewhere
 // (--at-start), which is what ${GENESIS_EDD_REPO} names in that run. items are
 // packages as a run holds them, with their folder, checks and dependencies.
-// It builds every image the packages declare, once each, so it needs Docker
-// and takes the time those builds take; timeout is the minutes one build may
-// take. A build that fails is no error: that package has no digest.
-// { identities (by package id, see buildIdentities), seconds, builds }.
+// It builds every image the packages declare, each distinct build twice to
+// see that it gives the same image, so it needs Docker and takes the time
+// those builds take; timeout is the minutes one build may take. A build that
+// fails is no error: that package has no digest.
+// { identities (by package id, see buildIdentities), seconds, builds, calls }.
 export function packageIdentities(repo, items, { tree = repo, timeout = 30 } = {}) {
   return buildIdentities(repo, items.map((item) => ({ id: item.id, directory: item.directory, checks: item.checks, dependencies: item.dependencies,
     host: declaredHostVariables(item.directory).map((entry) => entry.name) })), { tree, kit: kitDirectory(repo), timeout });
@@ -509,7 +564,9 @@ export function acceptedBudgetFacts(budget, used) {
     ...(left.cost_usd === undefined ? [] : [`${shownCost(left.cost_usd)} of the cost cap`])];
   return { used: budgetText(budget, used), left: parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0],
     reached: budgetReached(budget, used),
-    end: 'A loop whose budget is used up ends once the user\'s acceptance no longer covers it, as after a change to the code, and the change is then locked until the user revises the budget (`loop budget`) or agrees to a new loop.' };
+    // `loop budget` refuses a revision while the acceptance covers the
+    // loop, so the remedy is named with when it is taken.
+    end: 'A loop whose budget is used up ends once the user\'s acceptance no longer covers it, as after a change to the code, and the change is then locked until the user revises the budget or agrees to a new loop. `loop budget` takes a revision only then: while the acceptance covers the loop it refuses one (`already_accepted`).' };
 }
 
 // Where the verifiers of a package record its checks: the steps Harbor runs,
@@ -681,10 +738,6 @@ const saidBy = (result) => (result.error?.message ?? String(result.stderr ?? '')
 // The paths of a NUL-separated Git listing.
 const nulPaths = (output) => String(output ?? '').split('\0').filter(Boolean);
 
-// The .dockerignore rule that keeps the change's packages, and their expected
-// results, out of an image built from the application root.
-const IGNORES_GENESIS = /^\/?\.genesis\/?\s*$/m;
-
 // The start code of a loop, rebuilt outside the project for a baseline on it
 // (`run start --baseline --at-start`): the start commit as `git archive`
 // writes it, with the files that commit did not hold put back from the patch
@@ -725,8 +778,11 @@ function rebuildStart(repo, name, pin, held) {
   }
   let ignore = '';
   try { ignore = readFileSync(path.join(tree, '.dockerignore'), 'utf8'); } catch { /* reported below */ }
-  if (!IGNORES_GENESIS.test(ignore)) {
-    throw refuse('dockerignore_missing', `.dockerignore of the start code (${where}) ${ignore ? 'has no .genesis rule' : 'is missing'}, so an image built from that code would hold every package's expected results. No baseline is recorded on it as it is, and the start code stays fixed until a loop of this change is accepted or the user abandons the change. How to go on is the user's decision.`);
+  // The rule that keeps the change's packages, and their expected results,
+  // out of an image built from the application root (genesisRule).
+  const open = genesisRuleGap(ignore);
+  if (open) {
+    throw refuse('dockerignore_missing', `.dockerignore of the start code (${where}) ${ignore ? open : 'is missing'}, so an image built from that code would hold every package's expected results. No baseline is recorded on it as it is, and the start code stays fixed until a loop of this change is accepted or the user abandons the change. How to go on is the user's decision.`);
   }
   const uncommitted = Array.isArray(start.uncommitted_files) ? start.uncommitted_files : [];
   const fileDigests = Object.fromEntries(uncommitted.map((file) => {
@@ -1374,26 +1430,33 @@ function stopOverlay(directory, target) {
 const stopGraceOf = (calls) => ({ period: STOP_GRACE,
   kept: Object.fromEntries(calls.filter((call) => call.overlay.kept.length).map((call) => [call.id, call.overlay.kept])) });
 
-// One Harbor call of a package, ready to start: the command, what its
-// environment adds to this process's and leaves out of it, its timeout and
-// the file its output goes to. Its folder gets the stop overlay.
-function harborCall(harbor, item, target, options) {
+// One Harbor call of a package, ready to start: the command, the folder it
+// starts in, what its environment adds to this process's and leaves out of
+// it, its timeout and the file its output goes to. Its folder gets the stop
+// overlay. Harbor starts in that folder, which the CLI made for this call
+// and which holds no `.env.local` for Harbor to load (see harborFolder), so
+// every path the command and its environment carry is absolute.
+function harborCall(harbor, item, given, options) {
+  const target = path.resolve(given);
+  const directory = path.resolve(item.directory);
   const logs = path.join(target, 'logs');
   mkdirSync(logs, { recursive: true });
   const attempts = options.attempts ?? 1;
-  const overlay = stopOverlay(item.directory, target);
+  const overlay = stopOverlay(directory, target);
+  const modules = [options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay, log: path.join(logs, 'harbor.log'),
-    command: [...harbor, 'run', '-p', item.directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
+    command: [...harbor, 'run', '-p', directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
       '-o', logs, '--job-name', 'harbor', '--quiet',
       ...(options.model ? ['-m', options.model] : []), ...(options.yes ? ['--yes'] : []),
       ...(overlay.file ? ['--extra-docker-compose', overlay.file] : [])],
+    cwd: target,
     timeout_ms: options.timeout * attempts * 60_000,
     // Host variables the user did not allow (--allow-env) are left out.
     unset: options.withheld ?? [],
     // GENESIS_EDD_REPO lets a package build its image from the application as it
     // is now; GENESIS_EDD_HARNESS lets it use the kit's shared environment files.
-    env: { ...options.env, GENESIS_EDD_REPO: options.repo, GENESIS_EDD_HARNESS: options.harness,
-      PYTHONPATH: [options.harness, ...(options.modules ?? []), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) } };
+    env: { ...options.env, ...harborPath(), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
+      PYTHONPATH: [...modules, ...(process.env.PYTHONPATH ? [absoluteList(process.env.PYTHONPATH)] : [])].join(path.delimiter) } };
 }
 
 // Runs Harbor calls, up to jobs of them at the same time, and waits for all
@@ -1407,7 +1470,7 @@ function harborCall(harbor, item, target, options) {
 // check (what) stays unfinished.
 function runCalls(calls, jobs, what) {
   const pool = spawnSync(process.execPath, [path.join(ROOT, 'src/pool.mjs')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-    input: JSON.stringify({ jobs, children: calls.map(({ command, env, unset, timeout_ms: timeout, log }) => ({ command, env, unset, timeout_ms: timeout, log })) }) });
+    input: JSON.stringify({ jobs, children: calls.map(({ command, cwd, env, unset, timeout_ms: timeout, log }) => ({ command, cwd, env, unset, timeout_ms: timeout, log })) }) });
   const said = String(pool.stdout ?? '').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   const results = said.at(-1);
   if (Array.isArray(results) && results.length === calls.length) return results;
@@ -2965,7 +3028,9 @@ function recordRun(repo, name, options, held) {
   // nothing about them: the same code stays the whole repository's digest.
   if (executes) progress(`building the images of ${runnable.length} ${runnable.length === 1 ? 'package' : 'packages'} to read ${runnable.length === 1 ? 'its' : 'their'} build identity`);
   const identity = executes ? packageIdentities(repo, runnable, { tree: rebuilt?.tree ?? repo, timeout: options.timeout ?? 30 }) : null;
-  if (identity) progress(`build identity: ${identity.builds} ${identity.builds === 1 ? 'build' : 'builds'} in ${identity.seconds} s`);
+  // Each build that gives an image is made twice, the second time from
+  // Docker's cache, so the calls are more than the builds.
+  if (identity) progress(`build identity: ${identity.builds} ${identity.builds === 1 ? 'build' : 'builds'}, ${identity.calls} ${identity.calls === 1 ? 'call' : 'calls'} of docker build, in ${identity.seconds} s`);
   const buildDigest = identity ? buildDigests(identity.identities) : null;
   const digests = Object.fromEntries(cases.map((item) => [item.id, item.task_digest]));
   // What the run executes of each package, which leaves the fixtures out.
@@ -3023,9 +3088,12 @@ function recordRun(repo, name, options, held) {
     // list it: an image, or a host file handed to a container. The code is
     // what Git sees of the application, and the build identity covers more,
     // so the cause is given only as far as the parts tell it: an image that
-    // is another can come from a file Git does not see, from a cleanup of
-    // Docker or from a build that varies, and a host file that is another
-    // was never part of the code.
+    // is another can come from a file Git does not see, from the .git
+    // folder an image of the whole project holds, from a cleanup of Docker
+    // or from a build that follows something besides its files (one that
+    // gives another image when made twice at once has no digest at all:
+    // build_varies), and a host file that is another was never part of the
+    // code.
     const sameFiles = affected.filter(sameAsBefore).map((entry) => ({ case: entry.item.id, run_id: entry.before.run_id,
       differs: identityDifference(entry.before.build_identity?.[entry.item.id], identity.identities[entry.item.id]) }));
     if (sameFiles.length) {
@@ -3039,7 +3107,7 @@ function recordRun(repo, name, options, held) {
         ...(imaged.length ? [`${imaged.length === 1 ? 'The build' : 'The builds'} of ${named(imaged, 'images')} ${imaged.length === 1 ? 'gives another image' : 'give other images'} now.`] : []),
         ...(handed.length ? [`The host files handed to the containers of ${named(handed, 'files')} are others than in ${from.length === 1 ? 'that run' : 'those runs'}${handed.some((entry) => entry.differs.images.length) ? '' : `, and ${handed.length === 1 ? 'its images are' : 'their images are'} the same`}.`] : []),
         ...(untold.length ? [`What differs for ${listed(untold.map((entry) => entry.case))} cannot be told, an image or a host file handed to a container: the earlier run does not list the parts of its build identity.`] : []),
-        ...(imaged.length || untold.length ? [`Another image from the same code comes from something Git does not see in what the image copies (${unseen}), from Docker's images or build cache having been removed, or from a build that does not give the same image twice.${rebuilt ? ' With --at-start the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores, so an image that copies such a file is another than the one built in the project.' : ''}`] : []),
+        ...(imaged.length || untold.length ? [`Another image from the same code comes from something Git does not see in what the image copies (${unseen}), from the .git folder, which an image that copies the whole project holds unless .dockerignore leaves it out and which a commit, a git add or Git refreshing its index changes, from Docker's images or build cache having been removed, or from a build that follows something besides its files, such as a base image named by a tag.${rebuilt ? ' With --at-start the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores and no .git folder, so an image that copies either is another than the one built in the project.' : ''}`] : []),
         ...(handed.length || untold.length ? [`${imaged.length || untold.length ? 'A host file that is another while the code is the same is likewise something Git does not see.' : `A host file that is another while the code is the same is something Git does not see: ${unseen}.`}`] : []),
         'Such a package counts as affected (build_changed) until a run holds complete results under its new identity: a run that completes with a result of every gating check sets a new reference for each package it runs, and a full run does so for all of them.'].join(' '));
     }
@@ -3071,6 +3139,17 @@ function recordRun(repo, name, options, held) {
       // A reference that ran other code holds no result of this code; one
       // that ran this very code does.
       const elsewhere = notRun.filter((entry) => entry.same_code !== true);
+      // Only a full head run of the loop this run is made in can be
+      // accepted: a loop counts only its own runs, so a full head run of an
+      // earlier loop, or one made outside any loop, is none, and neither is
+      // a trial or a partial run. The result speaks of a run that can be
+      // accepted only when it names one of those, and says what acceptance
+      // still needs otherwise.
+      const ownFull = inLoop ? [...new Set(judged.filter((entry) => entry.reference && ofLoop(entry.reference.run, loop) && (entry.reference.run.scope ?? 'full') === 'full')
+        .map((entry) => entry.reference.run.run_id))] : [];
+      const acceptance = ownFull.length ? `Only a full run of this loop can be accepted: among them that is ${listed(ownFull)}.`
+        : inLoop ? 'None of them is a full head run of this loop, so acceptance still needs `run start`.'
+          : 'No loop is running for this change, so none of them can be accepted: a loop accepts only the full runs made in it.';
       // The same run without --affected, of the same kind and code.
       const whole = ['run', 'start', ...(trial ? ['--trial'] : []), ...(options.atStart ? ['--at-start'] : [])];
       const waiting = skipped.length;
@@ -3083,7 +3162,7 @@ function recordRun(repo, name, options, held) {
           ? `${rebuilt ? 'The start code, which --at-start rebuilds,' : 'The code as it is now'} changes the build identity of no package against the runs that hold their results (${listed([...new Set(notRun.map((entry) => entry.reference))])}), so nothing was run. ${elsewhere.length
             ? `${listed(elsewhere.map((entry) => entry.case))} ${elsewhere.length === 1 ? 'has' : 'have'} no result on ${rebuilt ? 'the start code' : 'this code'}: ${listed([...new Set(elsewhere.map((entry) => entry.reference))])} ran other code.${rebuilt ? '' : ' Acceptance needs a full run on this code.'}`
             : rebuilt ? 'Those runs ran the start code, so the results they hold are results of the start code, and of no change made since.'
-              : 'Those runs ran the code as it is now, so the results they hold are results of this code. Only a full run among them can be accepted.'}`
+              : `Those runs ran the code as it is now, so the results they hold are results of this code. ${acceptance}`}`
           : `Every package ${trial ? 'this trial would run' : 'that is ready'} is affected (${listed(affected.map((entry) => `${entry.item.id}: ${entry.reasons.join(', ')}`))}), so --affected would run them all and nothing was run. \`${whole.join(' ')}\` runs the same packages${trial ? '' : ' as a full run'}.`,
         cases: [], not_run: notRun, affected: affected.map(affectedEntry), skipped: [...skipped, ...notRun],
         warnings: [...evals.warnings, ...planWarnings,

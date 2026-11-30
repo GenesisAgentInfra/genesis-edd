@@ -470,7 +470,9 @@ budget has left, and `workflow status` says the same in the `note` of the
 run actions it offers then (`spends` `loop_budget`). A loop whose budget is
 used up ends once the acceptance no longer covers it, as after a change to
 the code, and the change is then locked until the user revises the budget
-(`loop budget`) or agrees to a new loop.
+(`loop budget`) or agrees to a new loop. `loop budget` takes a revision only
+then: while the acceptance covers the loop it refuses one
+(`already_accepted`).
 
 ## Declining, ending, budget, abandoning
 
