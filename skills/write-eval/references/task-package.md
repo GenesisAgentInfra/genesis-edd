@@ -85,8 +85,13 @@ or `shared/` under a step's `tests/` would stand in for the shipped one, and
 to find out again: how the evaluated program is started, each dependency and
 its stand-in, which records prove an effect, known traps and open gaps.
 Update it when a run teaches something. Never put one package's expected
-result in it. `eval validate` warns while it is missing or still the
-template.
+result in it. It says how the program is started and what it writes where,
+never how a check judges it: no expected value, comparison or tolerance,
+and not which check reads what. The reviewer reads it before writing
+counterexamples ([review.md](review.md), `reviewer_brief.give`), so a note
+there on how the verifier decides hands the reviewer what the review keeps
+from them until the counterexamples are proved. `eval validate` warns while
+it is missing or still the template.
 
 `Task.md` is for the person who commands this work. It covers these:
 

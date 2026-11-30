@@ -64,6 +64,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:fd565bd5caf5b245490ad42877f15b860b5fa19784b00e4d94325503aa270338',
     'sha256:623136ec69bba22784e4bc82ec94cfff9fda331874a39c326aef0604922df191',
     'sha256:65a914f5f4c70bfb05990d84e8309b71bf0b42919be40faa206395440ceaf048',
+    'sha256:d4598b6d8824c66f5eec7c3edbd53e4d5d867aca2706bb43e11be1408b9d5319',
   ],
   'agent-spec/scripts/run.mjs': ['sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
   'write-eval/SKILL.md': [
@@ -75,12 +76,14 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:675229d3b4bdf676d0b8fd25ef6cfb85c709a25cbe78306774f478a7b1e9bfd5',
     'sha256:cad5ef77d6634b22dd1badcad19075892b55ce4bf34c2892eaa21fa04a8d015d',
     'sha256:932a7620049c5328672cdac7f484342c419b6f140e6c0a95d08a955705143012',
+    'sha256:26776b5dea8647da4d85b4bf7a3d5556fb2380aaa50663fab0126a0c36691a62',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
     'sha256:d3b6a64a7a87de2785377f2f08374515ca822798c5e6244155aeb5fd4f1c41de',
     'sha256:a23eb196a3015ee88b5ee05294ab5680edf51ad10f24683bb6bd65e106382aa7',
     'sha256:4e0d9734535b2a50dece54d593f80a8b6774528858bfa9c09fd8407bf6e2e5c5',
+    'sha256:e1a4e40cfce128b60be85df2bab4975240b6b98b5ce323b2f9c59880569a13e2',
   ],
   'run-eval/SKILL.md': [
     'sha256:ffb9e10f3f25bffc007ed9381df23cb3d1e31b64dc8088352302158215f75ba7',
@@ -94,6 +97,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:773f7b648124d54adaaa560eddfdafb09c74d20513af543ceda445d2c1c15013',
     'sha256:03db1f642182b4a4bb2df0cb4cf76183fc2c550f0ba9dc474d849cb57dc971f7',
     'sha256:59d96f10ec7a70aa86be7f27722caec071a2ddd98138f17ddf35da7987996893',
+    'sha256:7d96ff3ca028d5e322ddf1e5ecdd1c79de1601ff142383f3c5d8e27ef89a3ea4',
   ],
   'run-eval/references/run-records.md': [
     'sha256:0f2bafd0cf20299e5ab7d0f28ffbdbc657450d986d56cd708352ec1e761c5c61',
@@ -106,6 +110,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:363285b7a55092afce817558294f41352c856dd7198ff6e09508698bc3eeae93',
     'sha256:86fb100fa97266203d14722d974b8ae8720a6f4fe0155493392a8487f82bcc83',
     'sha256:d252a27575046dffa820d0b0114f71114ea28bf690dc0a16033a9f3cedb4bb52',
+    'sha256:3073fe0d31d94be53dbf820dcd63375c1a1ab31d7d72f96176680293c36da3eb',
   ],
   'write-eval/references/harbor.md': [
     'sha256:560385a1e4ac0c91e0a1699c52b15ef5038181ec6cc9cf3e47bedaedebbabbfa',
@@ -115,6 +120,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:9916303b5193a5db63a73424be1dd5ca01129268e8c7e995f4ab0a8bd3507ee2',
     'sha256:93a3d8f51e60bb85c764812f216183a966d5106ddac9ef621af87c38eddcb141',
     'sha256:d15c51dbcdc60294b0318c96b4de8c8c2da82a9cfac95bb78f5f3b24df58c946',
+    'sha256:4b7e6215b844cbdc5071b1bd622121221c00bf4228c26fa82b174713fc057b4c',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
@@ -143,6 +149,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:8997cedd6d6ef680612c2c7e0998533b539c5d38c6a4d6e555615f72731a1638',
     'sha256:d7eb44a8a4b3fef1dea09bf7918e191b0274b9fa80243c160f23fb0d6c7826a0',
     'sha256:55d71f2878658c51cd064c1f714e1b4fda90310289cf5fcfdace6e3c06a44f45',
+    'sha256:4a1448d2a066606f033d580d6ab97751a823077150c3a67d3f3c23eb5c879f51',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
@@ -168,12 +175,14 @@ const PREVIOUS_SKILL_HASHES = {
   'write-eval/references/review.md': [
     'sha256:996f83cb259c77319269b7fba151de6b5c6c2d79205a9dedee3c5f969c6ccdad',
     'sha256:0b9a6a741e9d899d028626d24ac663d11a586273a5f960a9c90e8bfb1e2ac6f1',
+    'sha256:956c97c6f3899454bbec38b902205afaa5f76293f146f0cfd38f24b364e61155',
   ],
   'write-eval/examples/reportbot/.dockerignore': [
     'sha256:0ed2f109490a48faf8bc3ade6f4c152a59d80479a2726fd162176d1d8f92caab',
   ],
   'write-eval/examples/reportbot/.genesis/edd/harness/PROJECT.md': [
     'sha256:5ef24bc440703b6b72446c9b7037493d1e74845df7e39a351d38cd4b5392a4cf',
+    'sha256:d694a4c67af93a019c5a4ad56ef325ee7dea52b20419ffaa23928978d481fa5d',
   ],
   'write-eval/examples/reportbot/.genesis/edd/harness/reportbot_agent.py': [
     'sha256:6c0434fbfee538ee2b8a9a00f8f880daff80b19f394bd561e9cfbf350d15ce2c',

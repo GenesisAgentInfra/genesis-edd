@@ -658,7 +658,7 @@ test('the Changes section of a report lists the files changed since the baseline
   const secondReport = readFileSync(file, 'utf8');
   assert.ok(secondReport.includes(`Files changed since run ${first.run_id}:\n- \`app/extra.txt\`\n- \`app/handler.txt\`\n\n## Notes`), secondReport);
   assert.equal(path.basename(file), `${second.run_id}.md`);
-  assert.match(secondReport, /^Code `[0-9a-f]{7}` \+ code\.patch · verdict `fail` · baseline `\S+` · run 2 of 5 · tier `light`$/m);
+  assert.match(secondReport, /^Code `[0-9a-f]{7}` \+ code\.patch · verdict `fail` · baseline `\S+` · full run 2 of 5 · tier `light`$/m);
 });
 
 test('the Changes section compares content: files committed after a baseline with no commit are listed, unchanged ones are not', (t) => {

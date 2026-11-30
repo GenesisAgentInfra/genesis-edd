@@ -598,6 +598,14 @@ test('the documented review order: counterexamples written without the verifier 
   // No baseline and no counterexample: no line has a proof that its checks can fail yet.
   assert.deepEqual(first.reviewer_brief.lines, [{ package: FAILURE, then: LINE_FAILURE }, { package: SUCCESS, then: LINE_ONE }, { package: SUCCESS, then: LINE_NONE }]);
   assert.ok(first.reviewer_brief.first.startsWith('Without reading what reviewer_brief.withhold lists, which says how the checks judge, write a counterexample for each line in reviewer_brief.lines'), first.reviewer_brief.first);
+  // The kit's notes are given, and the brief says whose text they are.
+  assert.ok(first.reviewer_brief.give.includes('.genesis/edd/harness/PROJECT.md') && first.reviewer_brief.first.includes('The kit\'s PROJECT.md in reviewer_brief.give is the author\'s own text, given for how the program is started and what it writes where.'), first.reviewer_brief.first);
+  // Without the file, nothing in the brief speaks of it as if it were there.
+  const notes = path.join(repo, '.genesis/edd/harness/PROJECT.md');
+  const notesText = readFileSync(notes, 'utf8');
+  rmSync(notes);
+  assert.equal(reviewEval(repo, CHANGE).reviewer_brief.first.includes('PROJECT.md'), false);
+  writeFileSync(notes, notesText);
   // The questions and the template come after the counterexamples: both parts of the brief say so.
   assert.ok(first.reviewer_brief.first.includes('The questions and the review_template of this review are not given to the reviewer before `eval check` has proved the counterexamples'), first.reviewer_brief.first);
   assert.ok(first.reviewer_brief.then.startsWith('Then read the verifier and answer each question into review.json, from the review_template of this review, which the reviewer gets with the questions once the counterexamples are proved:'), first.reviewer_brief.then);

@@ -236,11 +236,17 @@ refused (`run_plan_fixed`); the same value is accepted.
 - `final`, `checks`, `regressions`, `lost_progress`, `stuck`, `unstable`,
   `loop` (plan, tier, budget, `used`, `exhausted`, `estimate`, `usage`,
   `trials`, `lost_runs`), `review`, `disputes`, `tests`, `acceptance`.
-- `partial_runs`, the number of partial runs of the loop, and
+  `used.iterations` counts the full runs the budget counts. `usage.runs`
+  counts every run whose minutes and attempts the loop sums, partial runs
+  too: `usage.full_runs` and `usage.partial_runs` say how many of each,
+  the trials made in the loop and its lost or interrupted runs among them.
+- `partial_runs`, the number of partial head runs of the loop, and
   `partial_since_full`, those made after its latest full run: each with its
   `run_id`, its `selection` (`case` or `affected`), the `cases` it ran and
   `checks`, how many gating checks got a result there. None of them stands
-  for a full run: the full run is still what the loop waits for.
+  for a full run: the full run is still what the loop waits for. A partial
+  trial is no run of the loop: `loop.trials` names it, and it counts in
+  `usage.partial_runs` and not in `partial_runs`.
 - `selection`: `misses`, the packages whose result changed in a full run of
   the loop although their build identity did not (each with its `run_id`,
   `reference` and `checks`; `trial: true` for a miss of a full trial made in
@@ -251,7 +257,9 @@ refused (`run_plan_fixed`); the same value is accepted.
   stops nothing else.
 - `same_build_failures`: failures of gating checks on other code than the
   loop's latest full run ran, in a run of this export whose package, agent,
-  model and build identity are that run's. Each has `case`, `check`,
+  model and build identity are that run's. A check that latest full run
+  failed itself, in any of its attempts, is not listed: the run shows that
+  failure already. Each has `case`, `check`,
   `run_id`, `started_at`, `attempt` and `files`, the files that differ
   between the two codes, or `null` when that cannot be told; `lost: true`
   marks the failure a run whose record is lost counts as, whatever it found.
@@ -455,7 +463,14 @@ are. The acceptance holds (`done`) while
 the code is the accepted run's, no full run after it fails, and no later run
 of that code fails a gating check; otherwise `loop status` marks it
 `outdated`, and a passing run of other code needs the user's acceptance
-again.
+again. A head run or a trial made after the acceptance, while it holds, is
+still recorded in this loop and counts in its budget: a full one as a full
+run, and the run minutes of each. Its result warns of that with what the
+budget has left, and `workflow status` says the same in the `note` of the
+run actions it offers then (`spends` `loop_budget`). A loop whose budget is
+used up ends once the acceptance no longer covers it, as after a change to
+the code, and the change is then locked until the user revises the budget
+(`loop budget`) or agrees to a new loop.
 
 ## Declining, ending, budget, abandoning
 

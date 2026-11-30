@@ -38,6 +38,9 @@ const ids = (items) => items.map((item) => item.id ?? item.case);
 // its reference ran the code the run asks about.
 const leftOut = (id, reference, digest, sameCode = false) => ({ case: id, reason: 'not_affected', reference, same_code: sameCode, build_digest: digest, premise: IDENTITY_PREMISE });
 const withoutEarlier = ({ earlier, ...entry }) => entry;
+// An affected entry of a package whose build changed since run, which would
+// be its reference but for the build digest it recorded there.
+const changedSince = (id, run, facts = {}) => ({ case: id, reasons: ['build_changed'], earlier_build: { run_id: run.run_id, build_digest: run.build_digest[id] }, ...facts });
 // What is on disk and what ran, to show that a call wrote and ran nothing.
 const traces = ({ runs, tools }) => ({ folders: runIds(runs), index: indexOf(runs).length, harbor: tools.runs().length });
 
@@ -132,7 +135,11 @@ test('with images built from the project, a change to a file an image copies mak
   writeFileSync(path.join(repo, 'app/handler.txt'), 'Tidy the handler\n');
   commit(repo, 'Tidy the handler');
   const first = affected();
-  assert.deepEqual([first.execution_status, ids(first.cases), first.affected], ['completed', [FAILURE, SUCCESS], [{ case: FAILURE, reasons: ['no_reference'] }, { case: SUCCESS, reasons: ['no_reference'] }]]);
+  // Each says why: its build is another than in the baseline, which would
+  // be its reference otherwise. The code changed, so nothing is said of a
+  // build that gave another image from the same files.
+  assert.deepEqual([first.execution_status, ids(first.cases), first.affected], ['completed', [FAILURE, SUCCESS], [changedSince(FAILURE, base), changedSince(SUCCESS, base)]]);
+  assert.deepEqual(first.warnings.filter((entry) => entry.includes('build identity')), []);
   assert.deepEqual(first.not_run.map(withoutEarlier), [leftOut(TIMEOUT, base.run_id, base.build_digest[TIMEOUT])]);
   assert.deepEqual(tools.runs().slice(calls).map(packageOf), [FAILURE, SUCCESS]);
   for (const id of [FAILURE, SUCCESS]) assert.notEqual(first.build_digest[id], base.build_digest[id]);
@@ -143,7 +150,9 @@ test('with images built from the project, a change to a file an image copies mak
   writeFileSync(path.join(repo, 'lib/synthetic.txt'), 'Synthetic content of lib/, changed.\n');
   commit(repo, 'Change the library');
   const second = affected();
-  assert.deepEqual([ids(second.cases), second.affected], [[TIMEOUT], [{ case: TIMEOUT, reasons: ['no_reference'] }]]);
+  // The run before it left the third out, so the baseline is the run it
+  // names.
+  assert.deepEqual([ids(second.cases), second.affected], [[TIMEOUT], [changedSince(TIMEOUT, base)]]);
   assert.deepEqual(second.not_run.map(withoutEarlier), [FAILURE, SUCCESS].map((id) => leftOut(id, first.run_id, first.build_digest[id])));
   assert.notEqual(second.build_digest[TIMEOUT], base.build_digest[TIMEOUT]);
   // Each of them is a partial run, and no pass.
@@ -327,10 +336,10 @@ test('with every ready package affected, --affected runs nothing and points at t
   const before = traces(project);
   const result = startRun(repo, CHANGE, { affected: true });
   assert.deepEqual([result.execution_status, result.selection, result.outcome, result.run_id], ['not_run', 'affected', 'all_affected', null]);
-  assert.deepEqual(result.affected, IDS.map((id) => ({ case: id, reasons: ['no_reference'] })));
+  assert.deepEqual(result.affected, IDS.map((id) => changedSince(id, project.base)));
   assert.deepEqual([result.not_run, result.cases], [[], []]);
   assert.deepEqual(result.suggestion, { command: ['run', 'start', CHANGE, '--repo', repo], why: 'every ready package is affected, so a full run runs the same packages' });
-  assert.match(result.summary, /^Every package that is ready is affected \(.*\), so --affected would run them all and nothing was run\. `run start` runs the same packages as a full run\.$/);
+  assert.equal(result.summary, `Every package that is ready is affected (${IDS.map((id) => `${id}: build_changed`).join(', ')}), so --affected would run them all and nothing was run. \`run start\` runs the same packages as a full run.`);
   assertNoRoutes(result);
   assert.deepEqual(traces(project), before);
   const called = cli(['run', 'start', CHANGE, '--repo', repo, '--affected']);
@@ -359,7 +368,7 @@ test('the run --affected points at when every package is affected is of the same
   const trial = startRun(repo, CHANGE, { trial: true, affected: true });
   assert.deepEqual([trial.outcome, trial.suggestion], ['all_affected', { command: ['run', 'start', CHANGE, '--repo', repo, '--trial'],
     why: 'every package the trial would run is affected, so the trial without --affected runs the same packages; a trial never passes' }]);
-  assert.equal(trial.summary, `Every package this trial would run is affected (${IDS.map((id) => `${id}: no_reference`).join(', ')}), so --affected would run them all and nothing was run. \`run start --trial\` runs the same packages.`);
+  assert.equal(trial.summary, `Every package this trial would run is affected (${IDS.map((id) => `${id}: build_changed`).join(', ')}), so --affected would run them all and nothing was run. \`run start --trial\` runs the same packages.`);
   // A trial of the start code, left to the images that code gives: they
   // are the baseline's, which ran the start code, so nothing is affected
   // there. The summary names the start code. It does not say that the
@@ -376,6 +385,14 @@ test('the run --affected points at when every package is affected is of the same
   const atStart = startRun(repo, CHANGE, { trial: true, atStart: true, affected: true });
   assert.deepEqual([atStart.outcome, atStart.suggestion.command], ['all_affected', ['run', 'start', CHANGE, '--repo', repo, '--trial', '--at-start']]);
   assert.match(atStart.summary, /`run start --trial --at-start` runs the same packages\.$/);
+  // The baseline ran the start code this trial is of, on other images: the
+  // code is the same, and the warning names the start code and what
+  // --at-start itself changes of an image, since the code rebuilt from Git
+  // holds no file Git ignores.
+  assert.deepEqual(atStart.affected, IDS.map((id) => changedSince(id, project.base, { same_code: true })));
+  const [startSaid, ...more] = atStart.warnings.filter((entry) => entry.includes('changed although the code did not'));
+  assert.deepEqual([more, startSaid.startsWith(`The build identity of ${IDS.join(', ')} changed although the code did not: ${project.base.run_id} ran the start code, and the code is what Git sees of the application. The builds of ${IDS.map((id) => `${id} (main)`).join(', ')} give other images now.`),
+    startSaid.includes(' With --at-start the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores, so an image that copies such a file is another than the one built in the project.')], [[], true, true]);
 
   // A head run beside a package that cannot run yet: the full run named
   // leaves that package out, so it is no pass whatever its checks show.
@@ -389,6 +406,138 @@ test('the run --affected points at when every package is affected is of the same
     why: 'every ready package is affected, so a full run runs the same packages; 1 other package does not run yet, so it cannot pass' }]);
   const full = startRun(waiting.repo, CHANGE);
   assert.deepEqual([full.scope, full.verdict, full.skipped.map((entry) => entry.case)], ['full', 'unverified', [TIMEOUT]]);
+});
+
+test('a package whose build changed names the latest earlier run that would be its reference otherwise; one no earlier run ran this way, completely, has no reference', (t) => {
+  // Every image copies lib/ and not app/.
+  const { repo, tools } = readyProject(t, { check: false, confirm: false, layout: 'project', copies: ['lib'] });
+  const trial = (options = {}) => startRun(repo, CHANGE, { trial: true, ...options });
+  // A full run that leaves a gating check of the successful submission
+  // without a result: complete for the failed submission only.
+  setResults(repo, { ...BEFORE, [SUCCESS]: { c1: 'pass' } });
+  const first = trial();
+  assert.deepEqual(first.cases.map((item) => [item.id, item.gating.unknown]), [[FAILURE, 0], [SUCCESS, 1]]);
+  // A file every image copies changes. The failed submission would have
+  // the first run as its reference but for its build; the successful one
+  // has no run that holds complete results of it under any build.
+  writeFileSync(path.join(repo, 'lib/synthetic.txt'), 'Synthetic content of lib/, changed.\n');
+  const both = trial({ affected: true });
+  assert.deepEqual([both.outcome, both.affected], ['all_affected', [changedSince(FAILURE, first), { case: SUCCESS, reasons: ['no_reference'] }]]);
+  assert.equal(both.summary, `Every package this trial would run is affected (${FAILURE}: build_changed, ${SUCCESS}: no_reference), so --affected would run them all and nothing was run. \`run start --trial\` runs the same packages.`);
+  // The code differs from the first run's, so no build is said to have
+  // given another image from the same files.
+  assert.deepEqual(both.warnings.filter((entry) => entry.includes('build identity')), []);
+
+  // A complete run on these images, and then a third image for the failed
+  // submission alone: it names the latest of the two runs, and that run's
+  // digest. The successful one has that run as its reference.
+  setResults(repo, BEFORE);
+  const second = trial();
+  for (const id of [FAILURE, SUCCESS]) assert.notEqual(second.build_digest[id], first.build_digest[id]);
+  assert.equal(trial({ affected: true }).outcome, 'nothing_affected');
+  changeCode(repo, BEFORE, 'Tidy the handler');
+  tools.dockerImages(held({ [FAILURE]: 'third' }));
+  const third = trial({ affected: true });
+  assert.deepEqual([ids(third.cases), third.affected, ids(third.not_run)], [[FAILURE], [changedSince(FAILURE, second)], [SUCCESS]]);
+  assert.notEqual(third.build_digest[FAILURE], second.build_digest[FAILURE]);
+
+  // With another agent or another model, no earlier run ran either package
+  // that way, whatever it built: no reference, on these images and on new
+  // ones alike.
+  for (const images of [{ [FAILURE]: 'third' }, { '*': 'fourth' }]) {
+    tools.dockerImages(held(images));
+    for (const options of [{ agent: 'synthetic.other:Agent' }, { model: 'synthetic/m1', ...APPROVAL }]) {
+      const other = trial({ affected: true, ...options });
+      assert.deepEqual([other.outcome, other.affected], ['all_affected', [FAILURE, SUCCESS].map((id) => ({ case: id, reasons: ['no_reference'] }))], JSON.stringify([images, options]));
+    }
+  }
+});
+
+// What the warning of a build identity that changed on the same code says
+// after the packages are named: of an image that is another, and of how
+// long the packages count as affected.
+const ANOTHER_IMAGE = 'Another image from the same code comes from something Git does not see in what the image copies (a file Git ignores, a file under .genesis or openspec that .dockerignore does not leave out, an empty folder, or permission bits Git does not record), from Docker\'s images or build cache having been removed, or from a build that does not give the same image twice.';
+const UNTIL_REFERENCE = 'Such a package counts as affected (build_changed) until a run holds complete results under its new identity: a run that completes with a result of every gating check sets a new reference for each package it runs, and a full run does so for all of them.';
+const sameCodeSaid = (result) => result.warnings.filter((entry) => entry.includes('changed although the code did not'));
+
+test('when a build gives another image although the code did not change, the package says so and the result warns once, until a run holds results under the new identity', (t) => {
+  const project = based(t);
+  const { repo, tools, base } = project;
+  const said = sameCodeSaid;
+  // The baseline ran this very code. Every build now gives an image no run
+  // has seen, as after the images or the build cache were removed.
+  tools.dockerImages(held({ '*': 'rebuilt' }));
+  const before = traces(project);
+  const all = startRun(repo, CHANGE, { affected: true });
+  assert.deepEqual([all.outcome, all.affected], ['all_affected', IDS.map((id) => changedSince(id, base, { same_code: true }))]);
+  assert.equal(all.summary, `Every package that is ready is affected (${IDS.map((id) => `${id}: build_changed`).join(', ')}), so --affected would run them all and nothing was run. \`run start\` runs the same packages as a full run.`);
+  // One warning for all of them, with the run that ran this code, the
+  // service of each package whose image is another, what can give another
+  // image from the same code, and what sets new references.
+  assert.deepEqual(said(all), [`The build identity of ${IDS.join(', ')} changed although the code did not: ${base.run_id} ran this very code, and the code is what Git sees of the application. The builds of ${IDS.map((id) => `${id} (main)`).join(', ')} give other images now. ${ANOTHER_IMAGE} ${UNTIL_REFERENCE}`]);
+  assert.deepEqual(traces(project), before);
+
+  // One package alone: it runs, the others keep the baseline as their
+  // reference, and the run and its record carry the warning once.
+  tools.dockerImages(held({ [SUCCESS]: 'rebuilt' }));
+  const one = startRun(repo, CHANGE, { affected: true });
+  assert.deepEqual([one.execution_status, ids(one.cases), one.affected, ids(one.not_run)], ['completed', [SUCCESS], [changedSince(SUCCESS, base, { same_code: true })], [FAILURE, TIMEOUT]]);
+  assert.deepEqual(said(one), [`The build identity of ${SUCCESS} changed although the code did not: ${base.run_id} ran this very code, and the code is what Git sees of the application. The build of ${SUCCESS} (main) gives another image now. ${ANOTHER_IMAGE} ${UNTIL_REFERENCE}`]);
+  assert.deepEqual(readRecord(one).run.warnings.filter((entry) => entry.includes('changed although the code did not')), said(one));
+  // That run holds complete results under the new identity: it is the
+  // reference now, and nothing more is said.
+  const again = startRun(repo, CHANGE, { affected: true });
+  assert.deepEqual([again.outcome, again.not_run.map((entry) => [entry.case, entry.reference]), said(again)],
+    ['nothing_affected', [[FAILURE, base.run_id], [SUCCESS, one.run_id], [TIMEOUT, base.run_id]], []]);
+
+  // Once the code changed, another image is what a change gives: the entry
+  // names the run and its digest, and neither says that the code is the same.
+  changeCode(repo, BEFORE3, 'Tidy the handler');
+  tools.dockerImages(held({ [SUCCESS]: 'after the change' }));
+  const changed = startRun(repo, CHANGE, { affected: true });
+  assert.deepEqual([ids(changed.cases), changed.affected, said(changed)], [[SUCCESS], [changedSince(SUCCESS, one)], []]);
+});
+
+test('a file Git ignores changes the build identity on the same code, and the warning says which part is another: a host file handed to a container, or an image', (t) => {
+  // "The same code" is what Git sees of the application. The build identity
+  // covers more: every image copies lib/, where Git ignores one file, and
+  // the successful submission is handed a folder Git ignores altogether.
+  const { repo, root } = readyProject(t, { check: false, confirm: false, layout: 'project', copies: ['lib'] });
+  const trial = (options = {}) => startRun(repo, CHANGE, { trial: true, ...options });
+  const identityOf = (run, id) => readRecord(run).run.build_identity[id];
+  const imagesOf = (run, id) => identityOf(run, id).images.map((entry) => [entry.service, entry.image]);
+  const filesOf = (run, id) => identityOf(run, id).files.map((entry) => [entry.path, entry.digest]);
+  writeFileSync(path.join(repo, '.gitignore'), 'data/\nlib/local.cfg\n');
+  mkdirSync(path.join(repo, 'data'));
+  writeFileSync(path.join(repo, 'data/settings.txt'), 'mode=first\n');
+  writeFileSync(path.join(repo, 'lib/local.cfg'), 'mode=first\n');
+  writeFileSync(path.join(root, 'evals', SUCCESS, 'environment/docker-compose.yaml'), `${projectCompose(SUCCESS)}    volumes:\n      - \${GENESIS_EDD_REPO}/data:/data:ro\n`);
+  commit(repo, 'Mount the local data folder');
+  const first = trial();
+  assert.deepEqual([first.execution_status, first.identity[SUCCESS], first.identity[FAILURE]], ['completed', { decides: true, reasons: [] }, { decides: true, reasons: [] }], JSON.stringify(first));
+  assert.equal(trial({ affected: true }).outcome, 'nothing_affected');
+
+  // The mounted file changes. Git does not see it, so the code is the code
+  // the first trial ran, and the build gives the image it gave there: only
+  // the host file is another. The package runs, and nothing says that its
+  // build gives another image or puts it down to a cleanup of Docker.
+  writeFileSync(path.join(repo, 'data/settings.txt'), 'mode=second\n');
+  const mounted = trial({ affected: true });
+  assert.deepEqual([mounted.execution_status, ids(mounted.cases), ids(mounted.not_run)], ['completed', [SUCCESS], [FAILURE]], JSON.stringify(mounted));
+  assert.deepEqual(mounted.affected, [changedSince(SUCCESS, first, { same_code: true })]);
+  assert.deepEqual(imagesOf(mounted, SUCCESS), imagesOf(first, SUCCESS));
+  assert.deepEqual([filesOf(first, SUCCESS).map(([file]) => file), filesOf(mounted, SUCCESS)[0][1] === filesOf(first, SUCCESS)[0][1]], [['project/data'], false]);
+  assert.deepEqual(sameCodeSaid(mounted), [`The build identity of ${SUCCESS} changed although the code did not: ${first.run_id} ran this very code, and the code is what Git sees of the application. The host files handed to the containers of ${SUCCESS} (project/data) are others than in that run, and its images are the same. A host file that is another while the code is the same is something Git does not see: a file Git ignores, a file under .genesis or openspec, an empty folder, or permission bits Git does not record. ${UNTIL_REFERENCE}`]);
+  assert.deepEqual(readRecord(mounted).run.warnings.filter((entry) => entry.includes('changed although the code did not')), sameCodeSaid(mounted));
+
+  // The ignored file every image copies changes. No image or cache was
+  // removed and the build gives the same image twice: the images are
+  // others because of a file Git does not see, which the warning names
+  // before the two causes Docker itself can be.
+  writeFileSync(path.join(repo, 'lib/local.cfg'), 'mode=second\n');
+  const copied = trial({ affected: true });
+  assert.deepEqual([copied.outcome, copied.affected], ['all_affected', [changedSince(FAILURE, first, { same_code: true }), changedSince(SUCCESS, mounted, { same_code: true })]], JSON.stringify(copied));
+  assert.deepEqual(sameCodeSaid(copied), [`The build identity of ${FAILURE}, ${SUCCESS} changed although the code did not: ${first.run_id}, ${mounted.run_id} ran this very code, and the code is what Git sees of the application. The builds of ${FAILURE} (main), ${SUCCESS} (main) give other images now. ${ANOTHER_IMAGE} ${UNTIL_REFERENCE}`]);
 });
 
 test('the summary of a run of the affected packages counts every package of the change that did not run, whatever kept it from running', (t) => {
@@ -436,7 +585,7 @@ test('with some packages affected, --affected runs exactly those, records the ot
   // last of the three.
   assert.deepEqual(ids(run.cases), [TIMEOUT, SUCCESS]);
   assert.deepEqual(tools.runs().slice(calls).map(packageOf), [TIMEOUT, SUCCESS]);
-  assert.deepEqual(run.affected, [{ case: TIMEOUT, reasons: ['no_reference'] }, { case: SUCCESS, reasons: ['no_reference'] }]);
+  assert.deepEqual(run.affected, [changedSince(TIMEOUT, base), changedSince(SUCCESS, base)]);
   const notRun = [{ ...leftOut(FAILURE, base.run_id, base.build_digest[FAILURE]), earlier: [{ run_id: base.run_id, attempt: 1, check: 'c1', result: 'pass' }] }];
   assert.deepEqual([run.not_run, run.skipped], [notRun, notRun]);
   // Every gating check that ran passed, and it is still no pass.
@@ -576,7 +725,9 @@ test('a run is a reference only when it is complete and ran the same package the
   const referenceNow = (options = {}) => {
     const result = startRun(repo, CHANGE, { affected: true, ...options });
     if (result.outcome === 'all_affected') {
-      assert.deepEqual(result.affected, IDS.map((id) => ({ case: id, reasons: ['no_reference'] })));
+      // Each is affected for one of the two reasons of an identity that
+      // decides: its build changed, or no earlier run ran it this way.
+      assert.deepEqual(result.affected.map((entry) => [entry.case, ['build_changed', 'no_reference'].includes(entry.reasons.join())]), IDS.map((id) => [id, true]));
       return null;
     }
     assert.deepEqual([ids(result.cases), ids(result.not_run)], [[FAILURE, TIMEOUT], [SUCCESS]], JSON.stringify(result));

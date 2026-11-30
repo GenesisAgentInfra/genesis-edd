@@ -10,7 +10,7 @@ import {
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   validateEval,
 } from './eval.js';
-import { buildDigests, buildIdentities, identityFacts } from './identity.js';
+import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
 import { appendDecision, appendRunIndex, latestDecision, readRunIndex } from './records.js';
 // run.js and loop.js import each other: a head run inside a loop asks
 // loopStatus whether the loop goes on and whether a full run is a screen run
@@ -457,12 +457,26 @@ export function budgetUsed(loop, fullRuns, acceptedAt, usage = null) {
   const used = { iterations: fullRuns.length,
     minutes: Math.max(0, Math.round(((Number.isFinite(stopped) ? stopped : Date.now()) - Date.parse(clock)) / 60_000)),
     run_minutes: usage?.minutes ?? 0, cost_usd: usage?.cost_usd ?? null };
-  const minutesUp = isNumber(budget.run_minutes) ? used.run_minutes >= budget.run_minutes : isNumber(budget.minutes) && used.minutes >= budget.minutes;
-  const costUp = isNumber(budget.max_cost_usd) && used.cost_usd !== null && used.cost_usd >= budget.max_cost_usd;
-  return { clock, used, exhausted: used.iterations >= budget.iterations || minutesUp || costUp };
+  return { clock, used, exhausted: budgetReached(budget, used) };
 }
 
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+
+// What a budget has left once used is spent of it: full runs, minutes in the
+// budget's own measure (run minutes, or the clock for a budget recorded
+// before run minutes; null when it limits neither) and, with a cost cap, the
+// cost. Never below 0.
+export function budgetRemaining(budget, used) {
+  return { runs: Math.max(0, budget.iterations - used.iterations),
+    minutes: isNumber(budget.run_minutes) ? Math.max(0, tenths(budget.run_minutes - (used.run_minutes ?? 0)))
+      : isNumber(budget.minutes) ? Math.max(0, budget.minutes - used.minutes) : null,
+    ...(isNumber(budget.max_cost_usd) ? { cost_usd: Math.max(0, money(budget.max_cost_usd - (used.cost_usd ?? 0))) } : {}) };
+}
+
+// Whether used reaches a budget in any of its limits.
+const budgetReached = (budget, used) => used.iterations >= budget.iterations
+  || (isNumber(budget.run_minutes) ? used.run_minutes >= budget.run_minutes : isNumber(budget.minutes) && used.minutes >= budget.minutes)
+  || (isNumber(budget.max_cost_usd) && used.cost_usd !== null && used.cost_usd !== undefined && used.cost_usd >= budget.max_cost_usd);
 
 // What a budget allows, for a message: "5 full runs and 30 run minutes".
 export function budgetLimits(budget) {
@@ -472,13 +486,30 @@ export function budgetLimits(budget) {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
 }
 
-// What a loop used of its budget, for a message: "2 of 5 runs, 12.5 of 30
-// run minutes".
+// What a loop used of its budget, for a message: "2 of 5 full runs, 12.5 of
+// 30 run minutes". A budget counts full runs only; the run minutes are those
+// of every run, partial ones too.
 export function budgetText(budget, used) {
-  return [`${used.iterations} of ${budget.iterations} runs`,
+  return [`${used.iterations} of ${budget.iterations} full runs`,
     ...(isNumber(budget.run_minutes) ? [`${shownMinutes(used.run_minutes ?? 0)} of ${shownMinutes(budget.run_minutes)} run minutes`]
       : isNumber(budget.minutes) ? [`${used.minutes} of ${budget.minutes} minutes`] : []),
     ...(isNumber(budget.max_cost_usd) ? [`${used.cost_usd === null || used.cost_usd === undefined ? 'no reported cost' : shownCost(used.cost_usd)} of ${shownCost(budget.max_cost_usd)}`] : [])].join(', ');
+}
+
+// What a run made in a loop the user already accepted means for that loop's
+// budget, as text for a message: what the loop has used of it (used, the run
+// itself included once it is made), what that leaves, whether that reaches
+// the budget, and what reaching it leads to. The counting is the budget's
+// own: a full head run or a full trial is one of its full runs, and the run
+// minutes of every run count, partial ones too. { used, left, reached, end }.
+export function acceptedBudgetFacts(budget, used) {
+  const left = budgetRemaining(budget, used);
+  const parts = [`${left.runs} full run${left.runs === 1 ? '' : 's'}`,
+    ...(left.minutes === null ? [] : [`${shownMinutes(left.minutes)} ${isNumber(budget.run_minutes) ? 'run minutes' : 'minutes'}`]),
+    ...(left.cost_usd === undefined ? [] : [`${shownCost(left.cost_usd)} of the cost cap`])];
+  return { used: budgetText(budget, used), left: parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0],
+    reached: budgetReached(budget, used),
+    end: 'A loop whose budget is used up ends once the user\'s acceptance no longer covers it, as after a change to the code, and the change is then locked until the user revises the budget (`loop budget`) or agrees to a new loop.' };
 }
 
 // Where the verifiers of a package record its checks: the steps Harbor runs,
@@ -1145,10 +1176,14 @@ export function runUsage(runsDirectory, run) {
 
 // Usage of several runs together: how many runs, their minutes, and the sums
 // of their attempts and of what the adapter reported. A sum leaves out the
-// runs that do not know it, and is null when none does.
+// runs that do not know it, and is null when none does. runs counts every
+// run given, and full_runs and partial_runs say how many of them ran every
+// package and how many only some (--case, --affected): a budget counts full
+// runs, and the minutes and attempts here are those of both.
 export function usageOfRuns(runsDirectory, runs) {
   const usages = runs.map((run) => runUsage(runsDirectory, run));
-  return { runs: runs.length, minutes: sumOf(usages.map((usage) => usage.minutes), tenths), attempts: sumOf(usages.map((usage) => usage.attempts)) ?? 0,
+  const full = runs.filter((run) => (run.scope ?? 'full') === 'full').length;
+  return { runs: runs.length, full_runs: full, partial_runs: runs.length - full, minutes: sumOf(usages.map((usage) => usage.minutes), tenths), attempts: sumOf(usages.map((usage) => usage.attempts)) ?? 0,
     reported: sumOf(usages.map((usage) => usage.reported)) ?? 0,
     ...Object.fromEntries(USAGE_KEYS.map((key) => [key, sumOf(usages.map((usage) => usage[key]), key === 'cost_usd' ? money : undefined)])) };
 }
@@ -2362,13 +2397,18 @@ export const agentIn = (run, id) => run?.environment_ref?.agents_by_case?.[id] ?
 // base, head and trial alike; a lost or an interrupted run never does.
 // Returns { run, counts (of each gating check, as readCounts gives them) },
 // or null without a build digest or without such a run.
-function referenceOf(runsDirectory, earlier, item, now) {
+// With otherBuild, the latest run that would be the reference but for its
+// build digest instead: every other condition holds, and it recorded a build
+// digest for the package that is not the one it has now. That run tells a
+// package whose build changed from one that no earlier run ever ran this way.
+function referenceOf(runsDirectory, earlier, item, now, { otherBuild = false } = {}) {
   if (!now.build) return null;
   const gating = item.checks.filter((check) => check.role === 'gating');
   for (let index = earlier.length - 1; index >= 0; index -= 1) {
     const run = earlier[index];
     if (!usableRun(run) || run.execution_status !== 'completed' || run.code_changed_during_run || run.packages_changed_during_run) continue;
-    if ((run.build_digest?.[item.id] ?? null) !== now.build) continue;
+    const built = run.build_digest?.[item.id] ?? null;
+    if (otherBuild ? typeof built !== 'string' || built === now.build : built !== now.build) continue;
     if ((run.cases ?? []).find((entry) => entry.id === item.id)?.execution?.status !== 'completed') continue;
     if (!samePackage(digestsAt(run, item.id), { task: now.task, run: now.run })) continue;
     const environment = run.environment_ref ?? {};
@@ -2544,6 +2584,11 @@ function recordRun(repo, name, options, held) {
   if (inLoop) statusNow();
   const refusal = loopNow ? headRunGap(loopNow) : null;
   if (refusal) throw blocked(refusal.message, repo, name, [refusal]);
+  // A loop the user's acceptance still covers takes head runs and trials as
+  // before, and its budget counts them as before: the result says so, with
+  // what the loop has used once this run is made.
+  const acceptedBudget = loopNow && loopPhase(loopNow) === 'done' && loopNow.loop?.budget
+    ? { run: loopNow.acceptance?.run_id ?? null, budget: loopNow.loop.budget, used: loopNow.loop.used } : null;
   // --affected is refused once a full run of the loop of this Spec export
   // showed a result that changed while the build identity of its package did
   // not: there the identity does not tell which packages a change reaches.
@@ -2931,8 +2976,9 @@ function recordRun(repo, name, options, held) {
   const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
   // The reference of a package among the runs before this one, as the
   // package, the plan, Harbor and its build identity are in this run.
-  const referenceFor = (item) => referenceOf(runs, earlier, item, { task: digests[item.id] ?? null, run: runDigests[item.id] ?? null, agent: agentOf(item), model,
+  const asNow = (item) => ({ task: digests[item.id] ?? null, run: runDigests[item.id] ?? null, agent: agentOf(item), model,
     harbor: tools.harbor, build: buildDigest?.[item.id] ?? null });
+  const referenceFor = (item) => referenceOf(runs, earlier, item, asNow(item));
   // How this run chose its packages: by name (--case), by their build
   // identity (--affected), or not at all.
   const selection = options.affected ? 'affected' : options.case?.length ? 'case' : null;
@@ -2941,7 +2987,12 @@ function recordRun(repo, name, options, held) {
   // build identity decides and it has a reference: its containers are made
   // of what they were made of in that run, so the run leaves it out and
   // names the reference. Every other package is affected and runs, with why:
-  // the reasons its identity does not decide, or no_reference. A package
+  // the reasons its identity does not decide, or, when it decides,
+  // build_changed or no_reference. build_changed: an earlier run would be
+  // its reference but for the build digest, so what differs is what its
+  // containers are made of, as after an edit to a file its image copies; the
+  // entry names the latest such run and its digest (earlier_build).
+  // no_reference: no earlier run ran this package this way at all. A package
   // left out gets no result from this run: its reference holds results of
   // the code that run ran.
   let notRun = [];
@@ -2951,9 +3002,47 @@ function recordRun(repo, name, options, held) {
     const judged = ready.map((item) => {
       const facts = identity.identities[item.id];
       const reference = facts?.decides ? referenceFor(item) : null;
-      return { item, reference, reasons: !facts?.decides ? facts?.reasons ?? [] : reference ? [] : ['no_reference'] };
+      const before = facts?.decides && !reference ? referenceOf(runs, earlier, item, asNow(item), { otherBuild: true })?.run ?? null : null;
+      return { item, reference, before, reasons: !facts?.decides ? facts?.reasons ?? [] : reference ? [] : [before ? 'build_changed' : 'no_reference'] };
     });
     const affected = judged.filter((entry) => !entry.reference);
+    // An affected package as the result lists it. One whose build changed
+    // names the earlier run and the digest it had there; when that run ran
+    // the code this run is of, by the identity of the whole repository, the
+    // build identity is another although the code is not (same_code).
+    const ranThisCode = new Map();
+    const sameAsBefore = (entry) => {
+      if (!entry.before) return false;
+      if (!ranThisCode.has(entry.before.run_id)) ranThisCode.set(entry.before.run_id, sameCode(entry.before.code_snapshot, code.snapshot, repo) === true);
+      return ranThisCode.get(entry.before.run_id);
+    };
+    const affectedEntry = (entry) => ({ case: entry.item.id, reasons: entry.reasons,
+      ...(entry.before ? { earlier_build: { run_id: entry.before.run_id, build_digest: entry.before.build_digest[entry.item.id] },
+        ...(sameAsBefore(entry) ? { same_code: true } : {}) } : {}) });
+    // Said once, of every such package, with what differs as the two runs
+    // list it: an image, or a host file handed to a container. The code is
+    // what Git sees of the application, and the build identity covers more,
+    // so the cause is given only as far as the parts tell it: an image that
+    // is another can come from a file Git does not see, from a cleanup of
+    // Docker or from a build that varies, and a host file that is another
+    // was never part of the code.
+    const sameFiles = affected.filter(sameAsBefore).map((entry) => ({ case: entry.item.id, run_id: entry.before.run_id,
+      differs: identityDifference(entry.before.build_identity?.[entry.item.id], identity.identities[entry.item.id]) }));
+    if (sameFiles.length) {
+      const from = [...new Set(sameFiles.map((entry) => entry.run_id))];
+      const named = (entries, key) => listed(entries.map((entry) => `${entry.case} (${entry.differs[key].join(', ')})`));
+      const imaged = sameFiles.filter((entry) => entry.differs?.images.length);
+      const handed = sameFiles.filter((entry) => entry.differs?.files.length);
+      const untold = sameFiles.filter((entry) => !entry.differs);
+      const unseen = `a file Git ignores, a file under .genesis or openspec${imaged.length || untold.length ? ' that .dockerignore does not leave out' : ''}, an empty folder, or permission bits Git does not record`;
+      planWarnings.push([`The build identity of ${listed(sameFiles.map((entry) => entry.case))} changed although the code did not: ${listed(from)} ran ${rebuilt ? 'the start code' : 'this very code'}, and the code is what Git sees of the application.`,
+        ...(imaged.length ? [`${imaged.length === 1 ? 'The build' : 'The builds'} of ${named(imaged, 'images')} ${imaged.length === 1 ? 'gives another image' : 'give other images'} now.`] : []),
+        ...(handed.length ? [`The host files handed to the containers of ${named(handed, 'files')} are others than in ${from.length === 1 ? 'that run' : 'those runs'}${handed.some((entry) => entry.differs.images.length) ? '' : `, and ${handed.length === 1 ? 'its images are' : 'their images are'} the same`}.`] : []),
+        ...(untold.length ? [`What differs for ${listed(untold.map((entry) => entry.case))} cannot be told, an image or a host file handed to a container: the earlier run does not list the parts of its build identity.`] : []),
+        ...(imaged.length || untold.length ? [`Another image from the same code comes from something Git does not see in what the image copies (${unseen}), from Docker's images or build cache having been removed, or from a build that does not give the same image twice.${rebuilt ? ' With --at-start the images are built from the start code as it is rebuilt from Git, which holds no file Git ignores, so an image that copies such a file is another than the one built in the project.' : ''}`] : []),
+        ...(handed.length || untold.length ? [`${imaged.length || untold.length ? 'A host file that is another while the code is the same is likewise something Git does not see.' : `A host file that is another while the code is the same is something Git does not see: ${unseen}.`}`] : []),
+        'Such a package counts as affected (build_changed) until a run holds complete results under its new identity: a run that completes with a result of every gating check sets a new reference for each package it runs, and a full run does so for all of them.'].join(' '));
+    }
     notRun = judged.filter((entry) => entry.reference).map(({ item, reference }) => ({ case: item.id, reason: 'not_affected', reference: reference.run.run_id,
       // Whether the reference ran the code this run is of, the code as it
       // is now or, with --at-start, the start code, by the identity of the
@@ -2996,7 +3085,7 @@ function recordRun(repo, name, options, held) {
             : rebuilt ? 'Those runs ran the start code, so the results they hold are results of the start code, and of no change made since.'
               : 'Those runs ran the code as it is now, so the results they hold are results of this code. Only a full run among them can be accepted.'}`
           : `Every package ${trial ? 'this trial would run' : 'that is ready'} is affected (${listed(affected.map((entry) => `${entry.item.id}: ${entry.reasons.join(', ')}`))}), so --affected would run them all and nothing was run. \`${whole.join(' ')}\` runs the same packages${trial ? '' : ' as a full run'}.`,
-        cases: [], not_run: notRun, affected: affected.map((entry) => ({ case: entry.item.id, reasons: entry.reasons })), skipped: [...skipped, ...notRun],
+        cases: [], not_run: notRun, affected: affected.map(affectedEntry), skipped: [...skipped, ...notRun],
         warnings: [...evals.warnings, ...planWarnings,
           ...(movedNow ? ['The code or the eval packages changed while the images were built, so the build identities do not describe one version of them: run it again.'] : [])],
         ...(movedNow ? { changed_during_build: true } : {}),
@@ -3021,7 +3110,7 @@ function recordRun(repo, name, options, held) {
     const ranked = affected.map((entry) => ({ item: entry.item, rank: rank(entry.item) }));
     ready = [0, 1, 2].flatMap((group) => ranked.filter((entry) => entry.rank === group).map((entry) => entry.item));
     order = ready;
-    affectedNow = ready.map((item) => ({ case: item.id, reasons: affected.find((entry) => entry.item === item).reasons }));
+    affectedNow = ready.map((item) => affectedEntry(affected.find((entry) => entry.item === item)));
     alone = aloneOf(order);
     host = hostEnvironment(order.map((item) => item.directory), options);
     skipped.push(...notRun);
@@ -3167,6 +3256,14 @@ function recordRun(repo, name, options, held) {
   const usage = { minutes: tenths((minutesBetween(started.toISOString(), finished.toISOString()) ?? 0) + (identity ? identity.seconds / 60 : 0)),
     ...(identity ? { identity_seconds: identity.seconds } : {}), attempt_minutes: attemptUsage.minutes,
     attempts: attemptUsage.attempts, reported: attemptUsage.reported, ...Object.fromEntries(USAGE_KEYS.map((key) => [key, attemptUsage[key]])) };
+  if (acceptedBudget && executes) {
+    const { budget, used: before } = acceptedBudget;
+    const after = { ...before, iterations: before.iterations + (scope === 'full' ? 1 : 0), run_minutes: tenths((before.run_minutes ?? 0) + (usage.minutes ?? 0)),
+      cost_usd: (before.cost_usd ?? null) === null && usage.cost_usd === null ? null : money((before.cost_usd ?? 0) + (usage.cost_usd ?? 0)) };
+    const facts = acceptedBudgetFacts(budget, after);
+    warnings.push(`The user accepted run ${acceptedBudget.run ?? 'unknown'} of this loop, and this ${trial ? 'trial' : 'run'} counts in the budget they agreed to for it (${budgetLimits(budget)})${scope === 'full'
+      ? '' : `: it is no full run${typeof budget.run_minutes === 'number' ? ', and its run minutes count' : ''}`}. With it the loop has used ${facts.used}${facts.reached ? ', so the budget is used up' : `, which leaves ${facts.left}`}. ${facts.end}`);
+  }
   // With a model, an adapter that reports nothing leaves the cost unknown.
   const silent = executes && model ? outcomes.filter((outcome) => outcome.usage.reported === 0
     && outcome.attempts.some((entry) => entry.status === 'completed')).map((outcome) => outcome.id) : [];

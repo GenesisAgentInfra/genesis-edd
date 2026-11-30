@@ -333,6 +333,20 @@ test('a pass outside a loop is no acceptance: loop accept refuses it, and the lo
   assert.deepEqual([record.run_id, record.worktree_moved, record.pre_loop], [run.run_id, true, loop.pre_loop]);
 });
 
+test('the runs made outside a loop before it are counted with how many of them were partial', (t) => {
+  const project = withBaseline(t);
+  const { repo } = project;
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  const full = fullRun(repo);
+  const partial = startRun(repo, CHANGE, { case: [SUCCESS] });
+  assert.deepEqual([full.scope, partial.scope], ['full', 'partial']);
+  const started = startLoop(repo, CHANGE);
+  const { runs, full_runs: fullRuns, partial_runs: partialRuns, head_runs: headRuns } = started.loop.pre_loop;
+  assert.deepEqual([runs, fullRuns, partialRuns, headRuns], [2, 1, 1, [full.run_id, partial.run_id]]);
+  assert.deepEqual(started.warnings.filter((entry) => entry.startsWith('Before this loop')),
+    [`Before this loop, 2 runs of this Spec export, 1 of them partial, ran outside a loop (${full.run_id} and ${partial.run_id}). They are not part of the loop.`]);
+});
+
 test('the strength sentence and accepted.json count the attempts on the accepted code that left a gating check unknown', (t) => {
   const project = inLoop(t);
   const { repo, root } = project;
@@ -347,13 +361,47 @@ test('the strength sentence and accepted.json count the attempts on the accepted
   reviewRun(project, passed.run_id);
   const status = loopStatus(repo, CHANGE);
   assert.deepEqual([status.situation.code, status.gates.accept, status.unstable], ['acceptable', [], []]);
-  assert.deepEqual(status.unknown_attempts, { attempts: 4, unknown: 1, runs: [unclear.run_id] });
+  // The four attempts are those of the two full runs of this code.
+  assert.deepEqual(status.unknown_attempts, { attempts: 4, unknown: 1, full_runs: 2, partial_runs: 0, runs: [unclear.run_id] });
   const sentence = 'Light tier: the packages ran with the network sealed, no model was called, and each check ran once. That shows only that code whose result is fixed holds in these scenarios. On the accepted code, 1 of 4 attempts left a gating check unknown.';
   assert.equal(status.strength.sentence, sentence);
   assert.deepEqual(status.must_show.unknown_attempts, [status.unknown_attempts]);
   acceptLoop(repo, CHANGE, { run: passed.run_id, ...DECISION });
   const record = readJSON(path.join(root, 'accepted.json'));
-  assert.deepEqual(record.unknown_attempts, { attempts: 4, unknown: 1, runs: [unclear.run_id] });
-  assert.deepEqual([record.strength.sentence, record.strength.unknown_attempts], [sentence, { attempts: 4, unknown: 1 }]);
+  assert.deepEqual(record.unknown_attempts, { attempts: 4, unknown: 1, full_runs: 2, partial_runs: 0, runs: [unclear.run_id] });
+  assert.deepEqual([record.strength.sentence, record.strength.unknown_attempts], [sentence, { attempts: 4, unknown: 1, full_runs: 2, partial_runs: 0 }]);
   assert.equal(record.final_runs_of_change.total, 0);
+});
+
+test('the attempts counted on the accepted code say how many of the runs they are of were partial, and so does what the loop used', (t) => {
+  const project = inLoop(t);
+  const { repo, root } = project;
+  resultsOutsideCode(repo);
+  changeCode(repo, { ...AFTER, [FAILURE]: { c1: 'unknown' } }, 'Stop the success notice when a submission fails');
+  const unclear = fullRun(repo);
+  setResults(repo, AFTER);
+  const passed = fullRun(repo);
+  assert.equal(passed.verdict, 'pass');
+  // A partial run of the same code: no iteration, and its attempt and its
+  // minutes count.
+  const partial = startRun(repo, CHANGE, { case: [SUCCESS] });
+  assert.deepEqual([partial.scope, partial.verdict], ['partial', 'unverified']);
+  reviewRun(project, passed.run_id);
+  const status = loopStatus(repo, CHANGE);
+  assert.equal(status.situation.code, 'acceptable', JSON.stringify(status.situation));
+  // Two full runs are what the budget counts; usage counts the three runs
+  // whose minutes and attempts it sums, and says which is which.
+  assert.deepEqual([status.loop.used.iterations, status.partial_runs], [2, 1]);
+  assert.deepEqual([status.loop.usage.runs, status.loop.usage.full_runs, status.loop.usage.partial_runs, status.loop.usage.attempts], [3, 2, 1, 5]);
+  const [shown] = status.must_show.usage;
+  assert.deepEqual([shown.runs, shown.full_runs, shown.partial_runs], [3, 2, 1]);
+  // The attempts on this code are those of all three runs.
+  const counted = { attempts: 5, unknown: 1, full_runs: 2, partial_runs: 1 };
+  assert.deepEqual(status.unknown_attempts, { ...counted, runs: [unclear.run_id] });
+  assert.deepEqual(status.strength.unknown_attempts, counted);
+  assert.ok(status.strength.sentence.endsWith(' On the accepted code, 1 of 5 attempts left a gating check unknown. Those attempts are of 3 runs, 1 of them partial.'), status.strength.sentence);
+  acceptLoop(repo, CHANGE, { run: passed.run_id, ...DECISION });
+  const record = readJSON(path.join(root, 'accepted.json'));
+  assert.deepEqual([record.used.iterations, record.usage.runs, record.usage.full_runs, record.usage.partial_runs], [2, 3, 2, 1]);
+  assert.deepEqual([record.strength.sentence, record.strength.unknown_attempts], [status.strength.sentence, counted]);
 });

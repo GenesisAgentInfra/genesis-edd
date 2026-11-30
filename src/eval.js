@@ -984,7 +984,8 @@ package can reuse. One package's exact input and expected results stay in that p
 For each one: live, frozen or simulated, and where its shared stand-in lives.
 
 ## Independent evidence
-Which records prove an effect, and how a verifier reads them.
+Which records prove an effect, where they are and in what form. Not how a check judges them:
+the reviewer reads this file before writing counterexamples.
 
 ## Known traps
 Shortcuts, leaks, and exit codes or errors that look like failures but are not.

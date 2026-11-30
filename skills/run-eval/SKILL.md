@@ -410,7 +410,13 @@ counts of every check under `compare` and of the gating checks alone under
 `compare_gating`, `unverified_by` (what kept it from passing or being a
 baseline), `usage`, `warnings`, and for a base record `baseline_mismatch`,
 `baseline_unstable` and `loop_baseline` (whether a loop could start on it as
-far as the record goes). `edd run list <change>` lists the runs, with
+far as the record goes). A head run or a trial made in a loop the user
+already accepted, while that acceptance covers the loop, warns that it
+counts in that loop's budget: what the budget is, what the loop has used
+with this run, what that leaves, and that a loop whose budget is used up
+ends once the acceptance no longer covers it, as after a change to the
+code, which locks the change until the user revises the budget or agrees
+to a new loop. `edd run list <change>` lists the runs, with
 `--side base|head|trial`; `edd run show <change> --run <id>` gives one run
 with its comparison, attempts and run index entries; `edd run compare
 <change> --run <id> [--against <base id>]` compares a run again with the
@@ -475,9 +481,31 @@ The result of such a run has:
   `<n>` counts every package of the change and `<m>` every one that did not
   run, whatever kept it from running (`skipped` lists them all).
 - `affected`: the packages that ran, each with its `reasons`: the reason
-  codes of an identity that does not decide, or `no_reference`. They run in
+  codes of an identity that does not decide, or, for one that decides,
+  `build_changed` or `no_reference`. `build_changed` says that an earlier run
+  would be the package's reference but for its build digest, as after an
+  edit to a file its image copies; the entry then names the latest such run
+  and the digest the package had there (`earlier_build`: `run_id`,
+  `build_digest`). `no_reference` says that no earlier run ran the package
+  this way with complete results, under any build. They run in
   this order: those with a gating check that failed at the baseline, then
   those with a recorded failure in any run of this export, then the rest.
+  A `build_changed` entry with `same_code: true` is of a package whose
+  earlier run ran the very code this run is of. The code is what Git sees
+  of the application, and the build identity covers more: whatever an
+  image copies and every host file a container is handed. The result then
+  warns once, naming those packages and what is another for each, as the
+  two runs list it under `build_identity`: an image, by its service, or a
+  host file, by its path. An image that is another on the same code comes
+  from something Git does not see in what the image copies (a file Git
+  ignores, a file under `.genesis` or `openspec` that `.dockerignore` does
+  not leave out, an empty folder, permission bits Git does not record),
+  from Docker's images or build cache having been removed, or from a build
+  that does not give the same image twice. A host file that is another
+  with the same images is such a file itself, a local settings or data
+  file that Git ignores for one. The package counts as affected until a
+  run holds complete results under its new identity, which a full run
+  gives every package.
 - `not_run`: the packages left out as not affected, each with `reason`
   `not_affected`, its `reference` (the run that holds its results),
   `same_code` (whether that run ran the code this run is of: `true`,

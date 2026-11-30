@@ -333,6 +333,24 @@ export function buildIdentities(repo, items, { tree = repo, kit = path.join(repo
 // The build digest of each package of a set of identities, by package id.
 export const buildDigests = (identities) => Object.fromEntries(Object.entries(identities ?? {}).map(([id, identity]) => [id, identity.digest]));
 
+// What makes two build identities of one package differ, read from the
+// parts both list: { images, the services whose image is another, and files,
+// the host paths whose content, or whose place among what the containers are
+// handed, is another }. A path that could not be named is told by its kind.
+// null when one of the two does not list its parts, or when the parts are
+// the same.
+export function identityDifference(before, now) {
+  const lists = [before?.images, before?.files, now?.images, now?.files];
+  if (!lists.every(Array.isArray)) return null;
+  const apart = (a, b, keyOf, nameOf) => {
+    const keys = [a, b].map((entries) => new Set(entries.map((entry) => JSON.stringify(keyOf(entry)))));
+    return [...new Set([...a.filter((entry) => !keys[1].has(JSON.stringify(keyOf(entry)))), ...b.filter((entry) => !keys[0].has(JSON.stringify(keyOf(entry))))].map(nameOf))].sort();
+  };
+  const images = apart(before.images, now.images, (entry) => [entry.service ?? null, entry.image ?? null], (entry) => String(entry.service));
+  const files = apart(before.files, now.files, (entry) => [entry.kind ?? null, entry.service ?? null, entry.path ?? null, entry.digest ?? null], (entry) => entry.path ?? String(entry.kind));
+  return images.length || files.length ? { images, files } : null;
+}
+
 // What a result says of each identity in short: whether it decides, and why not.
 export const identityFacts = (identities) => Object.fromEntries(Object.entries(identities ?? {})
   .map(([id, identity]) => [id, { decides: identity.decides, reasons: identity.reasons }]));

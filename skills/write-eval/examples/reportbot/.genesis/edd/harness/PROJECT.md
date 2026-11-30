@@ -20,11 +20,13 @@ the machine.
 
 ## Independent evidence
 
-The service writes `/evidence/ledger.json`. `main` mounts it read-only and the
-file is readable by root only, so the program under test cannot read or change
-it. `verifier/observe.py EXPECTED_COUNT accepted|rejected` reads the ledger,
-checks that this package's report reached the service with the status the
-scenario needs, then counts success notifications.
+The service writes `/evidence/ledger.json`: `boot`, the id of this service
+instance, which `GET /health` also returns; `reports`, every report it
+received, each with its `payload` and the `status` it answered; and
+`notifications`, the payload of every notification. `main` mounts it
+read-only and the file is readable by root only, so the program under test
+cannot read or change it. The shared verifier code, `verifier/observe.py`,
+reads the ledger.
 
 ## Known traps
 
@@ -32,8 +34,8 @@ scenario needs, then counts success notifications.
   The adapter raises only when the program could not be started (126 or
   127). A crash is a result of the code: the ledger shows what the program
   did before it stopped.
-- Zero notifications also happens when nothing was submitted. `observe.py`
-  reports that as missing evidence, never as a pass.
+- Zero notifications also happens when nothing was submitted. The ledger
+  then holds no report either.
 - `.dockerignore` keeps `.genesis` out of the build. The Dockerfile copies
   only `reportbot/` and `example-report.json` into the image.
 

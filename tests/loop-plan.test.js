@@ -696,7 +696,7 @@ test('loop status estimates a screen run and the final run from the baseline\'s 
     per_attempt: { [FAILURE]: { minutes: 0.5, cost_usd: 0.05, basis: 'baseline_attempts' }, [SUCCESS]: { minutes: 0.1, cost_usd: null, basis: 'baseline_attempts' } },
     screen: { minutes: 0.6, cost_usd: 0.05 }, final: { minutes: 1.6, cost_usd: 0.15 }, full: { minutes: 1.6, cost_usd: 0.15 },
     remaining: { runs: 5, minutes: 60 } });
-  assert.deepEqual(status.loop.usage, { runs: 0, minutes: null, attempts: 0, reported: 0, cost_usd: null, n_input_tokens: null, n_cache_tokens: null, n_output_tokens: null });
+  assert.deepEqual(status.loop.usage, { runs: 0, full_runs: 0, partial_runs: 0, minutes: null, attempts: 0, reported: 0, cost_usd: null, n_input_tokens: null, n_cache_tokens: null, n_output_tokens: null });
 
   // A partial run counts toward the loop's usage too.
   const partial = startRun(repo, CHANGE, { case: [SUCCESS] });
@@ -719,11 +719,14 @@ test('loop status estimates a screen run and the final run from the baseline\'s 
   assert.equal(status.situation.code, 'acceptable', JSON.stringify(status.situation));
   const used = status.loop.usage;
   // The screen run made 2 attempts and the final run 4; FAILURE's 4 reported.
-  assert.deepEqual({ ...used, minutes: null }, { runs: 3, minutes: null, attempts: 7, reported: 4, cost_usd: 0.2, n_input_tokens: 400, n_cache_tokens: null, n_output_tokens: 80 });
+  // Of the three runs two are full, which is what the budget counts, and
+  // one is partial: its attempt and its minutes are among the sums.
+  assert.deepEqual({ ...used, minutes: null }, { runs: 3, full_runs: 2, partial_runs: 1, minutes: null, attempts: 7, reported: 4, cost_usd: 0.2, n_input_tokens: 400, n_cache_tokens: null, n_output_tokens: 80 });
   assert.ok(Number.isFinite(used.minutes), JSON.stringify(used));
   // The user is shown what the loop used, with the strength of the pass.
   assert.ok(status.strength.sentence.startsWith(STRENGTH_3), status.strength.sentence);
-  assert.deepEqual(status.must_show.usage, [{ runs: 3, minutes: used.minutes, cost_usd: 0.2, tokens: 480, trials: [], lost: [], interrupted: [] }]);
+  assert.deepEqual([status.loop.used.iterations, status.partial_runs], [2, 1]);
+  assert.deepEqual(status.must_show.usage, [{ runs: 3, full_runs: 2, partial_runs: 1, minutes: used.minutes, cost_usd: 0.2, tokens: 480, trials: [], lost: [], interrupted: [] }]);
   const { accepted } = acceptLoop(repo, CHANGE, { run: final.run_id, by: 'Dana', ref: 'thread 1' });
   assert.deepEqual(accepted.usage, used);
 });

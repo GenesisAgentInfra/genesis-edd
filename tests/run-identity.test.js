@@ -12,12 +12,12 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpat
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { IDENTITY_PREMISE, IDENTITY_REASONS, buildIdentities, wholeIdentity } from '../src/identity.js';
+import { IDENTITY_PREMISE, IDENTITY_REASONS, buildIdentities, identityDifference, wholeIdentity } from '../src/identity.js';
 import { checkEval, packageIdentities, readRuns, sameCodeResults, showRun, startRun } from '../src/run.js';
 import { acceptLoop, loopStatus } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
-  AFTER, APPROVAL, CHANGE, LIVE_DEPENDENCY, OWN_DOCKERFILE, commit, commitConfirmation, confirmChecks, editChecks, git, imageId, projectCompose, projectDockerfile, readRecord,
+  AFTER, APPROVAL, BEFORE, CHANGE, LIVE_DEPENDENCY, OWN_DOCKERFILE, commit, commitConfirmation, confirmChecks, editChecks, git, imageId, projectCompose, projectDockerfile, readRecord,
   readyProject, useFakeTools, writeExpectations,
 } from './helpers/edd.js';
 import { BROKEN, EXPECT, changeCode, fullRun, reviewRun, sameCodeAsRun } from './helpers/loop.js';
@@ -1076,6 +1076,55 @@ test('no failure is shown as on the same build when the image, the code or the r
   assert.deepEqual(loopStatus(repo, CHANGE).same_build_failures, []);
 });
 
+test('a failure on the same build is not listed for a check the latest full run failed itself; one that run passed or left unknown is', (t) => {
+  // Images that copy lib/ and stay the same while app/ changes.
+  const project = readyProject(t, { layout: 'project', copies: ['lib'] });
+  const { repo } = project;
+  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  assert.equal(base.is_baseline, true, JSON.stringify(base));
+  startLoop(repo, CHANGE);
+  const listed = (status) => status.same_build_failures.map((entry) => [entry.case, entry.check, entry.run_id]);
+  const said = (status) => status.warnings.filter((entry) => entry.includes('the same images and mounted files'));
+
+  // Other code that still fails the check the baseline failed, on the same
+  // images. The run shows that failure itself: the baseline's is the same
+  // one, and is not listed as a second finding.
+  changeCode(repo, BEFORE, 'Tidy the handler');
+  const still = fullRun(repo);
+  assert.deepEqual([still.verdict, still.build_digest, still.cases.find((item) => item.id === FAILURE).gating.fail], ['fail', base.build_digest, 1]);
+  let status = loopStatus(repo, CHANGE);
+  assert.deepEqual([listed(status), said(status)], [[], []]);
+  assert.ok(!('same_build_failures' in (status.must_show ?? {})), JSON.stringify(status.must_show));
+
+  // A full run that leaves that check without a result did not fail it:
+  // both earlier failures on these images are listed.
+  changeCode(repo, { [FAILURE]: {}, [SUCCESS]: { c1: 'pass', c2: 'pass' } }, 'Record nothing for the failed submission');
+  const silent = fullRun(repo);
+  assert.deepEqual([silent.verdict, silent.cases.find((item) => item.id === FAILURE).gating], ['unverified', { pass: 0, fail: 0, unknown: 1 }]);
+  const earlier = [[FAILURE, 'c1', base.run_id], [FAILURE, 'c1', still.run_id]];
+  assert.deepEqual(listed(loopStatus(repo, CHANGE)), earlier);
+
+  // So are they once a full run passes it, and the warning and what the
+  // user must be shown follow the list.
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  const passed = fullRun(repo);
+  assert.equal(passed.verdict, 'pass');
+  status = loopStatus(repo, CHANGE);
+  assert.deepEqual([listed(status), listed(status.must_show)], [earlier, earlier]);
+  assert.deepEqual(said(status), [`${FAILURE}/c1 failed on other code than ${passed.run_id} ran, with the build identity its package has in that run (${base.run_id}, ${still.run_id}): the same images and mounted files. A failure counts for the code it ran on, not for the code of ${passed.run_id}; the user hears of it before they accept.`]);
+
+  // A later full run that fails it again shows the failure itself, and
+  // lists the failure of another check it passed.
+  changeCode(repo, { [FAILURE]: { c1: 'fail' }, [SUCCESS]: { c1: 'fail', c2: 'pass' } }, 'Break both submissions');
+  const broken = fullRun(repo);
+  assert.equal(broken.verdict, 'fail');
+  assert.deepEqual(listed(loopStatus(repo, CHANGE)), []);
+  changeCode(repo, BEFORE, 'Mend the successful submission only');
+  const half = fullRun(repo);
+  assert.equal(half.verdict, 'fail');
+  assert.deepEqual(listed(loopStatus(repo, CHANGE)), [[SUCCESS, 'c1', broken.run_id]]);
+});
+
 test('no failure is shown as on the same build for a package whose build identity left a part of its environment unread', (t) => {
   const project = readyProject(t, { check: false });
   const { repo, root } = project;
@@ -1153,4 +1202,24 @@ test('a failure on the same build is said to count for the code it ran on, also 
   status = loopStatus(repo, CHANGE);
   const lost = status.warnings.filter((entry) => entry.includes('build identity') && entry.startsWith(`${FAILURE}/c1`));
   assert.deepEqual(lost, [`${FAILURE}/c1 failed on other code than ${passed.run_id} ran, with the build identity its package has in that run (${base.run_id}, ${first.run_id}): the same images and mounted files. The record of ${first.run_id} is lost, so what it found cannot be read and it counts as a failure. A failure counts for the code it ran on, not for the code of ${passed.run_id}; the user hears of it before they accept.`]);
+});
+
+test('what makes two build identities of a package differ is told from the parts both list: the services whose image is another and the host paths that are others', () => {
+  const image = (service, label) => ({ service, dockerfile: 'package/environment/Dockerfile', context: 'project/.', image: imageId(label) });
+  const file = (pathOf, content, facts = {}) => ({ kind: 'bind', service: 'main', path: pathOf, count: 1, digest: `sha256:${content}`, ...facts });
+  const before = { images: [image('main', 'one'), image('store', 'two')], files: [file('project/data', 'a'), file('kit/shared', 'b')] };
+  // The same parts, in any order, differ in nothing.
+  assert.equal(identityDifference(before, { images: [...before.images].reverse(), files: [...before.files].reverse() }), null);
+  // Another image of one service, with the same host files.
+  assert.deepEqual(identityDifference(before, { ...before, images: [image('main', 'one'), image('store', 'three')] }), { images: ['store'], files: [] });
+  // Another host file with the same images, a path that is new, and one
+  // that could not be named, which is told by its kind.
+  assert.deepEqual(identityDifference(before, { ...before, files: [file('project/data', 'c'), file('kit/shared', 'b')] }), { images: [], files: ['project/data'] });
+  assert.deepEqual(identityDifference(before, { images: [image('main', 'four'), image('store', 'two')], files: [...before.files, file('project/extra', 'd'), file(null, null, { kind: 'secret', not_read: 'mount_outside' })] }),
+    { images: ['main'], files: ['project/extra', 'secret'] });
+  // An identity that does not list its parts tells nothing.
+  for (const other of [null, {}, { images: before.images }, { files: before.files }]) {
+    assert.equal(identityDifference(other, before), null);
+    assert.equal(identityDifference(before, other), null);
+  }
 });

@@ -105,6 +105,33 @@ The loop records the Git revision and local changes for each run. You control
 commits and acceptance. Genesis uses your coding agent for reasoning and does
 not require a separate Genesis service or model key.
 
+## A small change, start to finish
+
+One change to an existing project in the light tier
+([Two tiers](#two-tiers) says which changes take it) has these steps. Each
+row names the commands and where the detail is. The rows are in the order
+in which each step finds what it needs. The path between them is your
+coding agent's, and `workflow status` lists the actions allowed at any
+point.
+
+| Step | Commands | Detail |
+| --- | --- | --- |
+| `.dockerignore` gets its `.genesis` line before `spec new` when the packages will build from the project root. `spec new` warns when the line is missing; added later, it shows at confirmation as a code change before the baseline | an edit to `.dockerignore` | [write-eval](skills/write-eval/SKILL.md#new-project), "New project"; [harbor.md](skills/write-eval/references/harbor.md#the-environment), "The environment" |
+| The Spec: the change is started, written and exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec export` | [agent-spec](skills/agent-spec/SKILL.md); [spec-format.md](skills/agent-spec/references/spec-format.md) |
+| The packages: one per scenario, on the project kit that holds the adapter, the environment and the shared verifier code | `eval new`, `eval sync`, `eval validate` | [write-eval](skills/write-eval/SKILL.md); [task-package.md](skills/write-eval/references/task-package.md), [harbor.md](skills/write-eval/references/harbor.md), [verifier.md](skills/write-eval/references/verifier.md) |
+| The probes: each package runs with an agent that does nothing, and every gating check other than a code test has to come out `unknown` | `eval check` | [write-eval](skills/write-eval/SKILL.md#the-commands), "The commands" |
+| The baseline: the expected result of each check is written to `baseline-expectations.json`, then the packages run on the code before the change. The adapter runs here for the first time | `run start --baseline --expect FILE` | [run-eval](skills/run-eval/SKILL.md#baseline-expectations), "Baseline expectations" and "Run records" |
+| Counterexamples, only for the lines the baseline does not prove: a line whose checks failed there as expected is, as a rule, proved by that failure. A reviewer in a fresh context writes them without reading the verifier, and `eval check` proves them | `eval review` (`reviewer_brief`), `eval check` | [review.md](skills/write-eval/references/review.md#which-lines-need-a-counterexample), "Who reviews" and "Which lines need a counterexample" |
+| The verdicts: the reviewer then reads the verifier and answers for every line in `review.json` | `eval review` (`questions`, `review_template`) | [review.md](skills/write-eval/references/review.md#verdicts), "Verdicts" and "review.json" |
+| The user's confirmation of the checks and the run plan, after seeing the `must_show` of `eval review`. With `--start-loop` the same words are the consent a loop needs | `eval review`, `eval confirm` | [run-eval](skills/run-eval/SKILL.md#confirming-the-checks), "Confirming the checks" |
+| The loop: the code changes, and each full run compares it with the baseline until one passes. `run start --affected` is a quicker look at the packages a change can have reached, and never passes | `loop start`, `run start`, `loop status` | [loop-and-implement](skills/loop-and-implement/SKILL.md#starting-a-loop), "Starting a loop" and "Runs of a loop" |
+| The final review of the passing run's code, which acceptance needs | `loop status` (`review`), `loop review` | [loop-and-implement](skills/loop-and-implement/SKILL.md#final-review), "Final review" |
+| Acceptance: the user sees the `must_show` of `loop status` and accepts the run | `loop accept` | [loop-and-implement](skills/loop-and-implement/SKILL.md#acceptance), "Acceptance" |
+| Two commits, when the user wants them: the accepted code, then the records of the change. The result of `loop accept` lists the files of each (`uncommitted_code`, `uncommitted_records`) | `git add`, `git commit` | [loop-and-implement](skills/loop-and-implement/SKILL.md#acceptance), "Acceptance"; [What it writes in your project](#what-it-writes-in-your-project) |
+
+A new project and the full tier differ in what proves the checks: see
+[Two tiers](#two-tiers) and "New project" in write-eval.
+
 ## Your decisions
 
 Genesis EDD refuses to go on without your decision at these points, and
@@ -392,6 +419,17 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   records `trial_gating_passed`. No package file changes; earlier records
   stay valid, and a run recorded before has no build identity, so it is
   never the earlier run a package is left out for.
+- **Clearer reasons and counts:** version 0.6.1 says why `run start
+  --affected` runs a package: `build_changed`, with the earlier run it was
+  compared with, where 0.6.0 said `no_reference` for both cases. Removing
+  Docker images or the build cache (`docker image prune`, for example) gives
+  the next build of unchanged files a new image ID, so those packages run
+  again until a run holds their results; the result says so when the code is
+  the same. Usage gives full and partial runs apart, a run made in a loop
+  you already accepted warns that it counts in that loop's budget, and
+  `loop status` no longer lists an earlier failure on the same build for a
+  check the latest full run failed itself. No package file changes, and
+  earlier records stay valid.
 
 ## License
 
