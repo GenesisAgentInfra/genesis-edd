@@ -21,14 +21,21 @@ iterating, and run `npm test` before a commit.
   the user's decisions on the main path; `loop-consent.test.js` loop start
   consent and budgets; `loop-start-code.test.js` base records and the start
   code; `loop-decisions.test.js` ending, declining, abandoning, disputes and
-  project tests; `loop-accepted.test.js` acceptance and the failure ledger.
+  project tests; `loop-accepted.test.js` acceptance and the failure ledger;
+  `loop-affected.test.js` what loop status and workflow status say of runs of
+  the affected packages, and the selection check of every full run.
   Helpers more than one of them use are in `helpers/loop.js`.
 - `run.test.js` covers runs and their comparison; `run-code.test.js` the base
   record and the code identity, `run-plan.test.js` the run plan,
   `run-ledger.test.js` trials, the run index and runs a change lock refuses,
   `run-jobs.test.js` packages that run at the same time (`--jobs`), the ones
-  that run alone, and the overlay that stops a trial's containers.
-  Shared helpers are in `helpers/run.js`.
+  that run alone, and the overlay that stops a trial's containers,
+  `run-identity.test.js` the build identity a run records for each package,
+  when it does not decide, and the failures on the same build that loop
+  status shows, `run-affected.test.js` runs of the affected packages only
+  (`--affected`): what they leave out, which earlier run counts as a
+  package's reference, and what they are refused with. Shared helpers are in
+  `helpers/run.js`.
 - `helpers/edd.js` holds the synthetic project, the fake Harbor and the fake
   Docker. `readyProject` builds each distinct set of options once per test
   process and gives every test its own copy of that project.
@@ -42,6 +49,47 @@ Nothing needs Docker, Harbor, a network or a model. The fake Harbor reads
 lists and removes the compose objects a test gives it with
 `tools.dockerObjects()`. Run progress on stderr is off unless a test calls
 `tools.progress(true)`.
+
+The fake Docker also answers `docker build -q -f DOCKERFILE CONTEXT`, the
+build a run makes of every package before it starts, with an image ID and
+builds nothing. The ID is made of what a real build is made of: the
+Dockerfile's text and, for every `COPY` or `ADD` in it, the relative path and
+the content of every file under each source, read from `CONTEXT`. Flags such
+as `--chown=...` are skipped, a `--from` copy reads nothing of the context,
+and a source that is not there adds nothing. The source `.` is the whole
+context without a top-level `.genesis` and `.git`, as with the `.dockerignore`
+a project that builds from its root has. No variable of the caller is read
+and no absolute path is part of the ID, so a project copied from a template
+gets the same one. A Dockerfile that copies nothing gives the same image
+whatever the project holds.
+
+`tools.dockerImages({ "<package>": "sha256:..." })` gives a package's build
+another ID (`imageId(label)` makes one), `"*"` names every build, and `"fail"`
+makes a build exit 1. A package is the folder that holds the Dockerfile's
+`environment/` folder. Use it for a build that fails, and for an image no run
+has seen while nothing else changes; where a test is about the code changing
+and the image following it or not, change a file the image copies or one it
+does not. `tools.dockerBuildWait(ms)` makes every build take that long, and
+`tools.dockerBuilds()` lists the builds that were made.
+
+By default a synthetic package builds its own `environment/Dockerfile`, which
+copies nothing, in its own folder. Its environment takes nothing from the
+project, as would a build from the project whose Dockerfile copies no file
+of it, so its build identity is `null` with the reason `no_project_input`:
+it always runs under `--affected`, the selection check never judges it, and
+it has no failures on the same build. `readyProject(t, { layout: 'project' })`
+gives every package the documented layout instead (`buildFromProject` in
+`helpers/edd.js` does it for one package): `main` is built from
+`${GENESIS_EDD_REPO}` with the package's Dockerfile, which copies `app/`, and
+the project's `.dockerignore` holds `.genesis`. The image then changes when
+`app/` does, and the build identity decides. `copies` names other folders to
+copy in place of `app/`: `copies: ['lib']` for every package, or
+`copies: { '<package>': ['lib'] }` for the ones named. An image that copies
+`lib/` stays what it is while a test changes `app/`, results included, which
+is how a test gets a result that changed although the build identity did
+not; changing a file under `lib/` changes that image alone. Every test of
+the build identity, of `--affected` and of the selection check that needs a
+build digest uses this layout.
 
 The fake Docker reports one CPU, so packages run one after another unless a
 test passes `jobs` or calls `tools.dockerCpus(n)`; `tools.dockerCpus(null)`

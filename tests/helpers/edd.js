@@ -4,6 +4,7 @@
 // the verifier's results (see fake-harbor.mjs). Rewriting it is changing the code.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -99,7 +100,8 @@ export const AFTER = everyCheck('pass');
 // FAKE_DOCKER_DOWN is set: its version, then its CPU count, which is
 // FAKE_DOCKER_NCPU, 1 when that is not set and missing when it is empty. Every
 // other command goes to DOCKER_OBJECTS (below), which lists and removes
-// compose containers, networks and volumes.
+// compose containers, networks and volumes, and answers `docker build -q`
+// with an image ID.
 const dockerScript = (objects) => `#!/bin/sh
 if [ -n "\${FAKE_DOCKER_DOWN:-}" ]; then
   echo "Cannot connect to the Docker daemon (fake)" >&2
@@ -119,11 +121,91 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(objects)} "$@"
 // either --format (prints the project) or -q (prints the ids); `rm -f IDS`,
 // `network rm IDS` and `volume rm IDS` remove objects, and exit 1 for an id
 // that does not exist. Each such call is appended to FAKE_DOCKER_LOG.
-const DOCKER_OBJECTS = `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+//
+// `build -q -f DOCKERFILE CONTEXT`, the one build the CLI makes, prints an
+// image ID and builds nothing; `-f -` reads the Dockerfile from stdin. The ID
+// is sha256 over what a build is made of: the Dockerfile's text and, for
+// every COPY or ADD in it, the relative path and the content of every file
+// under each source, read from CONTEXT. So the image changes when a file the
+// Dockerfile copies changes, and with nothing else: a Dockerfile that copies
+// nothing gives one image whatever the project holds, as a real build does.
+// Flags (--chown=...) are skipped, and a --from copy reads another stage,
+// not the context. A source that does not exist, one outside the context
+// and a URL add nothing. The source `.` is the whole context without a
+// top-level .genesis and .git, which stands for the .dockerignore a project
+// that builds from its root has. A source is a path: no wildcard is read.
+// Permission bits are not part of it, and no absolute path is, so a project
+// copied from a template gets the same ID. No variable of the caller is
+// read. The state file's images key overrides the ID: { '<package>':
+// 'sha256:...' | 'fail' }, by the package folder that holds the Dockerfile's
+// environment/ folder (the context's for `-f -`), '*' for every build;
+// 'fail' exits 1. build_wait_ms there makes every build take that long. A
+// Dockerfile that cannot be read exits 1, and so does any other form of
+// build.
+const DOCKER_OBJECTS = `import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 const argv = process.argv.slice(2);
 if (process.env.FAKE_DOCKER_LOG) appendFileSync(process.env.FAKE_DOCKER_LOG, JSON.stringify({ argv }) + '\\n');
 const file = process.env.FAKE_DOCKER_OBJECTS;
 const state = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+if (argv[0] === 'build') {
+  const stop = (message) => { process.stderr.write('fake docker: ' + message + '\\n'); process.exit(1); };
+  if (argv.length !== 5 || argv[1] !== '-q' || argv[2] !== '-f') stop('unsupported build: ' + argv.join(' '));
+  const [, , , given, context] = argv;
+  let text;
+  try { text = readFileSync(given === '-' ? 0 : given, 'utf8'); } catch (error) { stop('cannot read the Dockerfile ' + given + ': ' + error.code); }
+  let folder = false;
+  try { folder = statSync(context).isDirectory(); } catch { /* no such context */ }
+  if (!folder) stop('the build context ' + context + ' is no folder');
+  // The package folder: the one that holds environment/.
+  const holder = path.resolve(given === '-' ? context : path.dirname(given));
+  const owner = path.basename(path.basename(holder) === 'environment' ? path.dirname(holder) : holder);
+  const images = state.images && typeof state.images === 'object' ? state.images : {};
+  const forced = images[owner] ?? images['*'] ?? null;
+  if (Number.isInteger(state.build_wait_ms) && state.build_wait_ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.build_wait_ms);
+  if (forced === 'fail') stop('the build of ' + owner + ' failed');
+  if (typeof forced === 'string') { process.stdout.write(forced + '\\n'); process.exit(0); }
+  const hash = createHash('sha256').update(text);
+  const root = path.resolve(context);
+  const slashed = (file) => path.relative(root, file).split(path.sep).join('/');
+  const add = (file) => hash.update('\\0' + slashed(file) + '\\0').update(readFileSync(file));
+  const walk = (directory, top) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (top && ['.genesis', '.git'].includes(entry.name)) continue;
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(entryPath, false);
+      else if (entry.isFile()) add(entryPath);
+    }
+  };
+  // The instructions, each on one line: a backslash at the end of a line
+  // carries it on, and a comment line is none.
+  const instructions = text.replace(/\\\\[ \\t]*\\r?\\n/g, ' ').split(/\\r?\\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+  for (const line of instructions) {
+    const found = /^(?:COPY|ADD)\\s+(.*)$/i.exec(line);
+    if (!found) continue;
+    let words;
+    let said = found[1].trim();
+    const flags = [];
+    for (let flag = /^(--\\S+)\\s+/.exec(said); flag; flag = /^(--\\S+)\\s+/.exec(said)) { flags.push(flag[1]); said = said.slice(flag[0].length); }
+    // Another stage or image is copied from, not the context.
+    if (flags.some((flag) => flag.startsWith('--from='))) continue;
+    try { words = said.startsWith('[') ? JSON.parse(said) : said.split(/\\s+/); } catch { words = []; }
+    // The last word is where the files go in the image.
+    for (const source of words.slice(0, -1)) {
+      if (typeof source !== 'string' || /^[a-z][a-z0-9+.-]*:\\/\\//i.test(source)) continue;
+      const file = path.resolve(root, './' + source);
+      const inside = path.relative(root, file);
+      if (inside === '..' || inside.startsWith('..' + path.sep) || path.isAbsolute(inside)) continue;
+      let stat = null;
+      try { stat = statSync(file); } catch { /* no such source */ }
+      if (stat?.isDirectory()) walk(file, file === root);
+      else if (stat?.isFile()) add(file);
+    }
+  }
+  process.stdout.write('sha256:' + hash.digest('hex') + '\\n');
+  process.exit(0);
+}
 const kinds = { ps: 'containers', network: 'networks', volume: 'volumes', rm: 'containers' };
 const kind = kinds[argv[0]];
 if (!kind) { process.stderr.write('fake docker: unsupported command: ' + argv.join(' ') + '\\n'); process.exit(1); }
@@ -145,6 +227,9 @@ const listed = objects.filter((entry) => entry.project && (project === null || e
 const lines = argv.includes('-q') ? listed.map((entry) => entry.id) : listed.map((entry) => entry.project);
 process.stdout.write(lines.join('\\n') + (lines.length ? '\\n' : ''));
 `;
+// An image ID for tools.dockerImages, the same for the same label.
+export const imageId = (label) => `sha256:${createHash('sha256').update(String(label)).digest('hex')}`;
+
 // Git reads the user's own configuration and location variables; the tests
 // run Git with none of them, so they behave the same on every machine.
 // Git's background maintenance is off: started by a commit, it would write
@@ -181,7 +266,18 @@ const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split
 //   tools.dockerObjects(o) the compose objects Docker holds: { containers:
 //                          [{ id, project }], networks, volumes }; with no
 //                          argument, what it holds now
+//   tools.dockerImages(o)  the image ID `docker build -q` prints for the
+//                          Dockerfile of each package: { '<package id>':
+//                          'sha256:...' | 'fail' }, '*' for every build, 'fail'
+//                          for a build that exits 1; a package without an entry
+//                          gets the default ID, which follows the Dockerfile
+//                          and the files it copies from its context. It
+//                          replaces what was set, and
+//                          dockerImages({}) goes back to the defaults; with no
+//                          argument, what is set now
+//   tools.dockerBuildWait(ms) every build takes ms milliseconds more
 //   tools.dockerCalls()    every Docker call but `docker info`: [{ argv }]
+//   tools.dockerBuilds()   only the `build` calls
 //   tools.harbor(false)    the Harbor command cannot be started until harbor(true)
 //   tools.progress(true)   runs report their progress on stderr until progress(false)
 export function useFakeTools(t) {
@@ -217,6 +313,8 @@ export function useFakeTools(t) {
     process.env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
   const calls = () => readLines(log);
+  // What the fake Docker holds: its compose objects, and what its builds answer.
+  const dockerState = () => (existsSync(objects) ? readJSON(objects) : {});
   const tools = {
     directory, log, calls, gitConfig,
     runs: () => calls().filter((call) => call.argv[0] === 'run'),
@@ -232,11 +330,27 @@ export function useFakeTools(t) {
       else delete process.env.FAKE_HARBOR_MEET;
     },
     dockerObjects(given) {
-      if (given === undefined) return existsSync(objects) ? readJSON(objects) : { containers: [], networks: [], volumes: [] };
-      writeFileSync(objects, `${JSON.stringify({ containers: [], networks: [], volumes: [], ...given }, null, 2)}\n`);
+      const { containers = [], networks = [], volumes = [], ...builds } = dockerState();
+      if (given === undefined) return { containers, networks, volumes };
+      writeFileSync(objects, `${JSON.stringify({ containers: [], networks: [], volumes: [], ...given, ...builds }, null, 2)}\n`);
       return given;
     },
+    dockerImages(given) {
+      const state = dockerState();
+      if (given === undefined) return state.images ?? {};
+      for (const [id, image] of Object.entries(given)) {
+        if (image !== 'fail' && !/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error(`dockerImages: ${id} is given ${image}; an image ID is sha256: and 64 hex digits, or 'fail'.`);
+      }
+      const { images, ...rest } = state;
+      writeFileSync(objects, `${JSON.stringify({ ...rest, ...(Object.keys(given).length ? { images: given } : {}) }, null, 2)}\n`);
+      return given;
+    },
+    dockerBuildWait(ms) {
+      const { build_wait_ms: before, ...rest } = dockerState();
+      writeFileSync(objects, `${JSON.stringify({ ...rest, ...(ms ? { build_wait_ms: ms } : {}) }, null, 2)}\n`);
+    },
     dockerCalls: () => readLines(dockerLog),
+    dockerBuilds: () => readLines(dockerLog).filter((call) => call.argv[0] === 'build'),
     harbor(available) {
       process.env.GENESIS_EDD_HARBOR = available ? harbor : JSON.stringify([path.join(directory, 'no-such-harbor')]);
     },
@@ -337,6 +451,48 @@ export function writeSpec(repo, content) {
 
 const packageDirectory = (repo, id) => path.join(repo, '.genesis/edd', CHANGE, 'evals', id);
 
+// The environment/Dockerfile every synthetic package gets: it copies nothing,
+// so its image takes nothing from the project.
+export const OWN_DOCKERFILE = 'FROM alpine:3.20\nWORKDIR /app\n';
+// The Dockerfile of a package built from the project (buildFromProject): the
+// one above, and the folders of the project it copies.
+export const projectDockerfile = (folders = ['app']) => `${OWN_DOCKERFILE}${folders.map((folder) => `COPY ${folder}/ /${folder}/\n`).join('')}`;
+// The sealed docker-compose.yaml of such a package: main is built from the
+// project root, as it is when the trial starts, with the package's own
+// Dockerfile, named from that root.
+export const projectCompose = (id) => `services:
+  main:
+    network_mode: none
+    build:
+      context: \${GENESIS_EDD_REPO}
+      dockerfile: .genesis/edd/${CHANGE}/evals/${id}/environment/Dockerfile
+`;
+
+// Gives a package the layout the write-eval module documents, in place of
+// an image of its own that takes nothing from the project: main is built
+// from the project root (${GENESIS_EDD_REPO}) with a Dockerfile that copies
+// folders of the project into the image, app/ unless folders names others,
+// and the project's .dockerignore keeps .genesis out of that build. The
+// image then follows the files it copies, as the fake Docker reads them: a
+// change under app/ is another image, a change elsewhere is not. A folder
+// that is not there yet gets one synthetic file. It rewrites files of the
+// package and of the project, so `eval check` has to prove the package
+// after it; readyProject does all of this with layout: 'project'.
+export function buildFromProject(repo, id, folders = ['app']) {
+  const environment = path.join(packageDirectory(repo, id), 'environment');
+  mkdirSync(environment, { recursive: true });
+  writeFileSync(path.join(environment, 'Dockerfile'), projectDockerfile(folders));
+  writeFileSync(path.join(environment, 'docker-compose.yaml'), projectCompose(id));
+  for (const folder of folders) {
+    if (existsSync(path.join(repo, folder))) continue;
+    mkdirSync(path.join(repo, folder), { recursive: true });
+    writeFileSync(path.join(repo, folder, 'synthetic.txt'), `Synthetic content of ${folder}/, which an image copies.\n`);
+  }
+  const ignore = path.join(repo, '.dockerignore');
+  const rules = existsSync(ignore) ? readFileSync(ignore, 'utf8') : '';
+  if (!/^\/?\.genesis\/?\s*$/m.test(rules)) writeFileSync(ignore, `${rules}${rules && !rules.endsWith('\n') ? '\n' : ''}.genesis\n`);
+}
+
 // Writes the exact input of a package left unconnected, which makes it
 // runnable once `eval check` (checkEval) proves it again.
 export function connect(repo, id) {
@@ -425,7 +581,10 @@ export function expectationsOf(packages, results) {
 // false. A live package declares LIVE_DEPENDENCY. The author's fixtures pass,
 // fail and unknown are written unless authorFixtures is false, and every gating
 // line gets a reviewer's counterexample (reviewFixtures) but those in except.
-function fillPackage(repo, id, { connected, live, authorFixtures = true, except = [] }) {
+// The package builds its own environment/Dockerfile, which copies nothing,
+// unless folders names the folders of the project its image copies
+// (buildFromProject).
+function fillPackage(repo, id, { connected, live, authorFixtures = true, except = [], folders = null }) {
   const directory = packageDirectory(repo, id);
   const file = path.join(directory, 'tests/checks.json');
   const declared = readJSON(file);
@@ -436,7 +595,8 @@ function fillPackage(repo, id, { connected, live, authorFixtures = true, except 
   writeFileSync(file, `${JSON.stringify(declared, null, 2)}\n`);
   writeFixtureScripts(repo, id, declared.fixtures.map((fixture) => fixture.name));
   mkdirSync(path.join(directory, 'environment'), { recursive: true });
-  writeFileSync(path.join(directory, 'environment/Dockerfile'), 'FROM alpine:3.20\nWORKDIR /app\n');
+  writeFileSync(path.join(directory, 'environment/Dockerfile'), OWN_DOCKERFILE);
+  if (folders) buildFromProject(repo, id, folders);
   writeFileSync(path.join(directory, 'tests/test.sh'), `#!/bin/sh
 . "$(dirname "$0")/genesis.sh"
 # Synthetic verifier. In these tests the fake Harbor stands in for it.
@@ -488,6 +648,20 @@ finish
 //                                   minutes, maxCost }, as confirmEval takes them
 //   startLoop: false                the confirmation also records the user's consent
 //                                   to start a loop (eval confirm --start-loop)
+//   layout: 'own' | 'project'       what the image of each package is built from.
+//                                   'own': its own environment/Dockerfile, which
+//                                   copies nothing, so its environment takes nothing
+//                                   from the project and its build identity is
+//                                   null (no_project_input). 'project': the
+//                                   documented layout (buildFromProject): main built
+//                                   from the project root with a Dockerfile that
+//                                   copies app/, so the image follows the
+//                                   application and the build identity decides
+//   copies: {}                      with layout 'project', the folders of the project
+//                                   the image copies in place of app/: an array for
+//                                   every package, or { '<package id>': [...] } for
+//                                   the packages named. An image that copies lib/
+//                                   stays what it is when app/ changes
 // Every confirmation is the user's, recorded with by USER and ref REF.
 // Returns { repo, name, tools, packages: { id: [check ids] }, check (checkEval result
 // or null), confirmation (confirmEval result or null), base (the baseline of
@@ -502,14 +676,17 @@ finish
 // as before.
 export function readyProject(t, options = {}) {
   const { mode = 'existing', spec = 'two', results = BEFORE, unconnected = [], commit: committed = true, check = true, map = null,
-    parent = os.tmpdir(), live = [], model = null, authorFixtures = true, proof = 'counterexample', budget = {}, startLoop = false } = options;
+    parent = os.tmpdir(), live = [], model = null, authorFixtures = true, proof = 'counterexample', budget = {}, startLoop = false,
+    layout = 'own', copies = {} } = options;
   const { confirm = check, attempts = live.length || model ? 3 : undefined, tier = unconnected.length ? 'full' : undefined } = options;
   if (!SPECS[spec]) throw new Error(`spec must be one of ${Object.keys(SPECS).join(', ')}.`);
   if (!['counterexample', 'baseline'].includes(proof)) throw new Error('proof must be counterexample or baseline.');
   if (proof === 'baseline' && !check) throw new Error('proof baseline records a baseline, which needs check: true.');
   if (tier !== undefined && !['light', 'full'].includes(tier)) throw new Error('tier must be light or full.');
+  if (!['own', 'project'].includes(layout)) throw new Error('layout must be own or project.');
+  if (layout === 'own' && (Array.isArray(copies) ? copies.length : Object.keys(copies).length)) throw new Error('copies belongs to layout: \'project\'.');
   const tools = useFakeTools(t);
-  const settings = { mode, spec, results, unconnected, committed, check, map, live, model, confirm, attempts, authorFixtures, proof, tier, budget, startLoop };
+  const settings = { mode, spec, results, unconnected, committed, check, map, live, model, confirm, attempts, authorFixtures, proof, tier, budget, startLoop, layout, copies };
   const key = options.parent === undefined ? templateKey(settings, tools) : null;
   const template = key === null ? null : templates.get(key) ?? makeTemplate(key, settings, tools);
   if (template?.copyable) return copyTemplate(t, template, tools);
@@ -519,7 +696,7 @@ export function readyProject(t, options = {}) {
 }
 
 function buildProject(repo, tools, settings) {
-  const { mode, spec, results, unconnected, committed, check, map, live, model, confirm, attempts, authorFixtures, proof, tier, budget, startLoop } = settings;
+  const { mode, spec, results, unconnected, committed, check, map, live, model, confirm, attempts, authorFixtures, proof, tier, budget, startLoop, layout, copies } = settings;
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'user.name', 'Genesis Test']);
   git(repo, ['config', 'user.email', 'test@example.invalid']);
@@ -540,15 +717,20 @@ function buildProject(repo, tools, settings) {
   writeFileSync(path.join(kit, 'harness.json'), `${JSON.stringify({ agent: AGENT, ...(model ? { model } : {}) }, null, 2)}\n`);
   writeFileSync(path.join(kit, 'PROJECT.md'), '# Eval notes for this project\n\nSynthetic project. app/results.json stands in for the application.\n');
   const ids = readdirSync(path.join(root, 'evals')).sort();
-  for (const id of [...unconnected, ...live]) if (!ids.includes(id)) throw new Error(`No package named ${id}; packages are ${ids.join(', ')}.`);
+  for (const id of [...unconnected, ...live, ...(Array.isArray(copies) ? [] : Object.keys(copies))]) if (!ids.includes(id)) throw new Error(`No package named ${id}; packages are ${ids.join(', ')}.`);
+  // The folders of the project the image of a package copies, or null for a
+  // package that builds its own Dockerfile.
+  const foldersOf = (id) => (layout !== 'project' ? null : Array.isArray(copies) ? copies : copies[id] ?? ['app']);
   const packages = {};
+  // The application is there before the packages: one whose image copies
+  // app/ finds the folder.
+  setResults(repo, results);
   for (const id of ids) {
     const file = path.join(root, 'evals', id, 'tests/checks.json');
     const except = proof === 'baseline' ? failingLines(readJSON(file), results?.[id]) : [];
-    fillPackage(repo, id, { connected: !unconnected.includes(id), live: live.includes(id), authorFixtures, except });
+    fillPackage(repo, id, { connected: !unconnected.includes(id), live: live.includes(id), authorFixtures, except, folders: foldersOf(id) });
     packages[id] = readJSON(file).checks.map((entry) => entry.id);
   }
-  setResults(repo, results);
   if (committed) commit(repo, 'Add the application and its evals');
   let checked = null;
   if (check) {
@@ -604,7 +786,10 @@ function templateKey(settings, tools) {
   // Everything else the build or Git could read from the environment is part of the key.
   const env = Object.fromEntries(Object.keys(process.env).sort()
     .filter((name) => !PER_TEST.has(name) && /^(GIT_|GENESIS_EDD_|FAKE_|PYTHON)/.test(name)).map((name) => [name, process.env[name]]));
-  return JSON.stringify({ settings, env, path: process.env.PATH.split(path.delimiter).slice(1) });
+  // So is what the test told the fake Docker to answer for a build: a
+  // baseline recorded while a project is built keeps the image IDs.
+  const { images = null, build_wait_ms: wait = null } = existsSync(process.env.FAKE_DOCKER_OBJECTS ?? '') ? readJSON(process.env.FAKE_DOCKER_OBJECTS) : {};
+  return JSON.stringify({ settings, env, images, wait, path: process.env.PATH.split(path.delimiter).slice(1) });
 }
 
 // Builds the project of these settings in the template folder, with its Harbor

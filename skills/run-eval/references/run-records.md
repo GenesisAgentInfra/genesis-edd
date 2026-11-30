@@ -52,16 +52,22 @@ Lines you add to that file are kept. A rerun never replaces an earlier run.
 `run start` appends a `start` line to `runs/index.jsonl` before Harbor starts
 and a `finish` line after `run.json` is written.
 
-- `start`: `run_id`, `started_at`, `side`, `scope`, `role`, `loop`, `spec`,
-  `code` (its identity and snapshot), `cases`, `task_digest`, `run_digest`,
+- `start`: `run_id`, `started_at`, `side`, `scope`, `selection` on a partial
+  run, `role`, `loop`, `spec`, `code` (its identity and snapshot), `cases`,
+  `task_digest`, `run_digest`, `build_digest` (the build digest of every
+  package the run could run, so a lost run still says what it built),
   `agent`, `model`, `attempts` per case, `run_plan`, `gating` (the gating
   check ids of each case), `check_steps` for packages with steps (their
   steps and the step each check is read at, so the attempts of a run that
   never finished are read the same way), `expectations` for a baseline,
   `cost_approval` when one was given, `harbor_jobs`, `host_env`, and
-  `agents_by_case` for packages with their own adapter.
+  `agents_by_case` for packages with their own adapter. `cases`, `attempts`
+  and `gating` name only the packages that run, so a lost partial run fails
+  the gating checks of those packages and of no other.
 - `finish`: `execution_status`, `verdict`, `minutes` and `run_json`, the
-  digest of `run.json` as written.
+  digest of `run.json` as written; and `selection_check` when the run's
+  selection check found a miss (see Build identity), so the miss outlives
+  the run's record.
 
 Every reader of the runs reads the index too. A run the index lists whose
 folder or `run.json` is gone is **lost**: it counts as one failed attempt of
@@ -89,13 +95,15 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Group | Field | Meaning |
 | --- | --- | --- |
 | Verdict | `execution_status` | `completed`, `blocked` (a baseline with no package that could run; a head run with none is refused and writes nothing), `error` (Harbor or the environment failed) or `not_run` (a declared unavailable baseline). Separate from any business result. A record read from the index alone is `lost` or `interrupted`. |
-| Verdict | `verdict` | Head runs and trials: `pass`, `fail` or `unverified`; a trial is never `pass`, and records `trial_gating_passed: true` when every gating check passed. `null` for a base record, which records results and decides nothing. A lost run reads as `fail`. |
+| Verdict | `verdict` | Head runs and trials: `pass`, `fail` or `unverified`; a trial is never `pass`, and records `trial_gating_passed: true` when it ran every package and every gating check passed; a trial that left a package out records none. `null` for a base record, which records results and decides nothing. A lost run reads as `fail`. |
 | Verdict | `not_acceptance` | `true` on a head run made outside a loop. A pass there is a comparison, never an acceptance: no budget, final run or final review applies to it. |
 | Verdict | `code_changed_during_run` | True when the code differed from the code at the run's start after one of its packages ran, read by content and by when each file was last written, so a file edited and put back counts too; `code_changed_during` names the packages after which it differed. A head run is then `unverified`, a base record is not a baseline, and `loop accept` refuses it. |
 | Verdict | `packages_changed_during_run` | The same for a package that ran, or the project kit; `eval_snapshot.changed_during_run` names those packages. |
+| Verdict | `selection_check` | Full runs that completed on code and packages that did not change during them: `judged`, the packages a run of the affected packages only would have left out of this run, and `misses`, those among them whose gating results are not the ones their reference had; see Build identity. It changes no verdict. |
 | Identity | `schema_version` | `1.0`. |
 | Identity | `run_id`, `side` | Start time with a suffix; `base`, `head` or `trial`. |
-| Identity | `scope` | `full`, or `partial` for a run limited with `--case`. A partial run never passes and is never a loop's baseline. |
+| Identity | `scope` | `full`, or `partial` for a run of some packages only: those `--case` names, or those `--affected` picks. A partial run never passes, is never accepted, is no iteration of a loop and is never a loop's baseline. |
+| Identity | `selection` | Partial runs: how the run chose its packages, `case` (`--case`) or `affected` (`--affected`). A full run has none; a partial record without one was limited with `--case`. |
 | Identity | `role` | In a loop whose plan runs a package with a live dependency more than once: `screen` for the full run of an iteration, with one attempt of each package, or `final` for the run on the code and packages of a passing screen run, which follows the plan; only a passing final run can be accepted. `trial` for a trial made inside a loop. `null` otherwise. |
 | Identity | `final_of`, `run_order`, `all_packages` | Final runs: the screen run whose code they ran again, the packages in the order they ran (those whose gating checks failed in any earlier run of the export first), and whether `--all-packages` kept it going after a failure. |
 | Identity | `started_at`, `finished_at` | UTC timestamps. |
@@ -113,6 +121,8 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Snapshot | `code_snapshot` | The commit, the application files that differ from it with their digests, a content `digest` of the code (`digest_of` `content`), and `patch`: `code.patch` holds those differences, and the commit plus the patch restore the code. The digest covers tracked files and untracked files Git does not ignore, and leaves the commit out, so committing the same code is no code change. Files Git ignores are in neither, yet the Docker build context may hold them: keep them out of the image with `.dockerignore`. `.genesis/`, `openspec/` and the installed skills are not application code. A `.dockerignore` added or changed after `spec new` is part of the recorded code, so `eval review` lists a baseline on it as `code_changed_before_baseline` and, when the records show them, names the files that differ. |
 | Snapshot | `task_digest` | Digest of each package together with the project kit, fixtures included. |
 | Snapshot | `run_digest` | The same without `tests/fixtures/**` and the `fixtures` array of `checks.json`: what a run executes. Runs compare packages by it when both records have one, otherwise by `task_digest`; a new fixture changes no package a run executes. |
+| Snapshot | `build_digest` | Runs that executed: the build digest of every package the run could run, those it left out included, by package; `null` when a build gave no image, the package builds nothing, or its environment takes nothing from the project. See Build identity. It takes no part in what counts as the same code or the same package. |
+| Snapshot | `build_identity` | What stands behind each build digest: the images, the mounted host files, whether the identity decides, and why not. |
 | Snapshot | `eval_snapshot` | As the run started: the digest of each file of every package and of the project kit. A report's Changes lists the files that differ from the run before. |
 | Snapshot | `environment_ref` | Harbor version, `agent`, `model`, `attempts`, `attempts_by_case` (what each package that ran made), `agents_by_case` (packages that ran with their own adapter), `run_plan` and each case's dependencies with their mode. `run_plan` has `attempts` (the user's number, or `null`), `pass_rule` (`all`), `agent`, `model` and `source`: `confirmation` with its id, `baseline` for a base record made while no confirmation covered the packages, or `trial`. Head runs copy their base record's. A run that executed also has `jobs`, how many packages could run at the same time, with `jobs_from` (`flag` for `--jobs`, `docker` for the CPUs Docker reported, at most 4, `fallback` for 1 when Docker did not say); `ran_alone`, the packages that ran alone whatever that number was, each with its `reasons` (`live_dependency`, `host_ports`, `container_name`, `image_name`, `host_network`, `host_mount`, `volume_name`, `network_name`), empty when `jobs` is 1; and `stop_grace`, the `period` (`0s`) Harbor was told to stop every container with, and under `kept` the services of each package that set a `stop_grace_period` of their own, or take one from a service they extend, and kept it. |
 | Snapshot | `checks_confirmation` | `{ id, at }` of the newest confirmation of this export whose packages are the ones this run ran, or `null`. |
@@ -121,9 +131,9 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Snapshot | `host_env` | `mode` (`all` for `--yes`, `listed` for `--allow-env`, `none`), the variables passed, those declared and those withheld. |
 | Snapshot | `map_ref` | The Map recorded with the Spec, or `null`: its committed copy, `openspec/changes/<change>/business-map.json`, its mode, freshness and coverage. |
 | Detail | `harbor_projects` | The compose projects Harbor ran each package's trials in, which `run cleanup` removes. |
-| Detail | `usage` | `minutes` from the run's start to its end, `attempt_minutes`, `attempts`, `reported`, and the sums `cost_usd`, `n_input_tokens`, `n_cache_tokens` and `n_output_tokens`; see Usage. |
+| Detail | `usage` | `minutes` from the run's start to its end, with the image builds made before it; `identity_seconds`, the time those builds took; `attempt_minutes`, `attempts`, `reported`, and the sums `cost_usd`, `n_input_tokens`, `n_cache_tokens` and `n_output_tokens`; see Usage. |
 | Detail | `indexed` | True: the run index lists this run. |
-| Detail | `cases`, `skipped`, `warnings` | Per-case execution, gating counts and `usage`; packages that did not run, with why: `awaiting_integration`, `draft_bound`, `invalid` (trials), `not_selected`, or `final_stopped` with `after` naming the package that failed; anything the reader should know. |
+| Detail | `cases`, `skipped`, `warnings` | Per-case execution, gating counts and `usage`; packages that did not run, with why: `awaiting_integration`, `draft_bound`, `invalid` (trials), `not_selected` (left out by `--case`), `not_affected` (left out by `--affected`, with `reference`, `build_digest`, `premise` and `earlier`; see Build identity), or `final_stopped` with `after` naming the package that failed; anything the reader should know. |
 
 ## compare.json
 
@@ -137,7 +147,8 @@ verifies. `before_unavailable_reason` is the baseline's own reason when no
 baseline ran, `not_run_at_baseline` for a package the baseline did not run,
 and `incompatible_tasks` for a package that changed since. Top-level `manual`
 lists the lines of the packages that ran that no check verifies, each with
-`case`, `then` and `reason`: the user judges them at acceptance.
+`case`, `then` and `reason`: the user judges them at acceptance. A package a
+partial run left out has no entry: it has no result in that run.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -201,7 +212,8 @@ combined on its own.
 
 A run adds up its attempts in `usage`, for each case and in total; so does
 `eval check` in `check.json`. `minutes` sums each attempt's time, to a tenth
-of a minute; the run's own `minutes` is its wall time. `reported` counts the
+of a minute; the run's own `minutes` is its wall time, with the seconds the
+image builds took before it started (`identity_seconds`). `reported` counts the
 attempts whose adapter reported any usage. `cost_usd` and each token count sum
 only the attempts that reported them, and are `null` when none did: unknown is
 never 0. Fixtures make no model call, so `eval check` reports none.
@@ -262,6 +274,115 @@ failed final run, or with a failure on the code of a final run that passed. A
 changed package, agent or model starts a new count; a changed fixture does
 not. The records are in `runs/`, which Git ignores, so the count covers this
 machine's runs.
+
+The build identity of a package is no part of that key. Results never add up
+by build digest: a failure counts for the code it ran on, and for no other
+code that shares its build. It is shown: `loop status` lists the failures of
+gating checks on other code than its latest full run ran, with that run's
+build identity, under `same_build_failures` (`lost: true` marks the failure
+a run whose record is lost counts as), and the user sees them before
+accepting. A package whose identity in that run left a part of its
+environment unread is not listed there (see Build identity).
+
+## Build identity
+
+Before a run that executes anything gets its folder, the CLI builds every
+image the packages it could run declare, with `docker build -q -f DOCKERFILE
+CONTEXT` (an inline Dockerfile on stdin), each distinct build once, from the
+code the run executes: the project, or the start code rebuilt for
+`--at-start`. Each build may take the run's `--timeout`. Nothing is tagged,
+listed or removed. A build that gives no image ID is no error of the run. A
+run that executes no package, such as an unavailable baseline, builds
+nothing.
+
+`build_identity` in `run.json` has one entry per package:
+
+| Field | Meaning |
+| --- | --- |
+| `digest` | The build digest: over the image IDs, the images named by digest and the mounted files. `null` exactly when `reasons` holds `build_failed`, `no_build` or `no_project_input`: a build gave no image, the package builds nothing, or its environment takes nothing from the project. `build_digest` repeats it by package. |
+| `images` | One entry per build: `service`, `dockerfile` and `context` as paths, `inline` (the digest of an inline Dockerfile), `image` (the image ID, or `null` with `failed` saying why). An image a service names by digest and does not build is listed with `pinned: true`; so is one mounted as a volume, and the image `task.toml` names for `main` (`docker_image`). `main` has a build of `environment/Dockerfile` unless `task.toml` names an image for it or the package's Compose file takes its build away (`build: !reset`): Harbor then runs the image named and does not build the Dockerfile. |
+| `files` | One entry per host path the environment hands a container: `kind` (`volume`, `config`, `secret` or `env_file`), `service`, `path`, `count` (its files) and `digest` (the content and the permission bits of every file, and every folder, an empty one too: what a mount shows a container). A path that was not read has `not_read` with the reason code. |
+| `decides` | Whether the identity may be used to conclude that a change cannot reach the package: true only when `reasons` is empty. |
+| `reasons` | The reason codes below that apply. |
+| `premise` | `adapter_only_starts_program`: what any such conclusion rests on. The adapter runs on the host, and what it reads there is in no image. |
+
+Paths are relative, with `package/`, `kit/` or `project/` in front; a record
+never holds an absolute path, and a path outside all three is not named. A
+path reached through a symbolic link is named by the folder the link leads
+to.
+
+| Reason | When |
+| --- | --- |
+| `build_failed` | A build of the package gave no image ID: Docker or the build failed, it passed the timeout, its context is remote, or a path of it could not be resolved. |
+| `no_build` | The package builds no image. |
+| `no_project_input` | The environment takes nothing from the project: no build copies a file of the project into its image, and no bind mount, config or secret is a path of it. The project is the folder `GENESIS_EDD_REPO` names, its root included, without its `.genesis/` folder: the package's own folder, the kit and anything else under `.genesis/` do not count, and neither does a remote build context or a path that cannot be resolved. A build counts when its context lies in the project and its Dockerfile copies from it (`COPY`, `ADD`, or a bind mount of `RUN`) a path that exists and lies in the project: a build from the project root whose Dockerfile copies nothing, or only files under `.genesis/`, takes nothing, and a source named by a variable is not counted. An env file does not count either: it gives a container values and no file. Where a path lies is told from where its files are, symbolic links followed: a folder of the project that is a link to the kit or to a folder outside the project holds nothing of it. Such an environment is made of the same things whatever the code is, so its build identity cannot follow the code. The builds are still made and listed under `images`. |
+| `compose_unreadable` | A Compose file of the package or the kit cannot be parsed. |
+| `compose_include`, `compose_extends` | A Compose file uses `include`, or a service uses `extends`: what they bring in is not read. |
+| `compose_variable` | A Compose file names a host variable other than `GENESIS_EDD_REPO`, `GENESIS_EDD_HARNESS` and `HOME`: as `$NAME` or `${NAME}` anywhere, also inside the braces of another variable, or by name alone in a service's `environment` (`- NAME`, or `NAME:` with no value). The same for an env file a service reads, whose values Compose fills from the host, and for a build context, a Dockerfile path or a mounted path with a variable that cannot be resolved. |
+| `build_options` | A build sets anything besides `context`, `dockerfile` and `dockerfile_inline`, such as `args`, `target`, `additional_contexts`, `secrets` or `ssh`. |
+| `image_unpinned` | A service runs an image it does not build, and the image is not named by digest (`@sha256:`): an `image` without a `build`, the image `task.toml` names for `main` (`docker_image`), the image `main` names once its build is taken away (`build: !reset`), or an image mounted as a volume (`type: image`). |
+| `mount_outside` | A bind mount, config, secret or env file is outside the project, the kit and the package, by where its files are, symbolic links followed; a named volume is bound to a host path or is `external`; or a service takes the volumes of a container the file does not declare (`volumes_from: container:...`). |
+| `docker_socket` | The Docker socket is mounted. |
+| `mount_unreadable` | A mounted path is missing or cannot be read, holds a symbolic link or anything else that is no regular file, or holds more than 5,000 files. |
+| `host_env` | `task.toml` names a host variable as `${NAME}` in an env table, written under its own header (`[verifier.env]`), inline (`env = { ... }`) or with dotted keys (`env.NAME = ...`). |
+| `not_sealed` | The package is not sealed from the network. |
+| `live_dependency` | The package declares a live dependency. |
+| `code_test` | The package has a check of kind `code_test`. |
+
+The reasons describe the package as it is in that run.
+
+A package without a build digest has no reference, so `--affected` always
+runs it, with the reasons of its identity. The selection check never judges
+it, and no failure of it is listed under `same_build_failures`.
+
+A build digest covers what was read and nothing else. When the reasons of a
+package hold `compose_unreadable`, `compose_include`, `compose_extends`,
+`compose_variable`, `build_options`, `image_unpinned`, `mount_outside`,
+`docker_socket` or `mount_unreadable`, a part of what its containers are
+made of was not read, and two runs with the same digest need not have run
+the same images and mounted files. No failure of such a package is listed
+under `same_build_failures` either. With any other reason, such as
+`live_dependency` or `not_sealed`, the digest still names all the images
+and mounted files, and its failures on the same build are listed.
+
+**Reference.** A package's reference is the latest earlier run of the same
+Spec export that completed without the code or a package changing during it,
+ran this package (the same `run_digest`, else `task_digest`) with the same
+agent, model and Harbor version, recorded the same non-null build digest for
+it, and holds a `pass` or a `fail` for every gating check of it in every
+attempt. Full and partial runs, base records, head runs and trials qualify; a
+lost or an interrupted run never does.
+
+**`--affected`.** A package is not affected when its identity decides and it
+has a reference. The run leaves it out with a `skipped` entry: `case`,
+`reason` `not_affected`, `reference` (the run id), `same_code` (whether the
+reference ran the code this run is of, by the whole repository's identity:
+`true`, `false`, or `null` when that cannot be told), `build_digest`,
+`premise`, and `earlier`, every result the records hold for the package
+under that build digest with the same agent and model (`run_id`, `attempt`,
+`check`, `result`, and `lost: true` for one counted from a lost run),
+failures first. Every other package runs, in this order: those with a gating
+check that failed at the baseline, those with a recorded failure in a run of
+this export, then the rest. When no package is affected, or every one the
+run would run is, no run is made and nothing is written to `runs/` or its
+index.
+
+**Selection check.** `selection_check` is `{ judged, misses }`. `judged`
+lists the packages that ran, whose identity decides and that have a reference
+among the runs before this one. A check whose attempts do not show the same
+results in both runs is a miss: `misses` has one entry per such package, with
+`case`, `reference` and `checks`, each `{ check, before, after,
+before_counts, after_counts }`, `before` and `after` being the combined
+results. The run warns about every miss, and the `finish` line of the run
+index repeats a `selection_check` that holds one, so a miss still counts
+when the record of its run is lost. `loop status` lists the misses of the
+loop's full runs, head runs and trials made in it alike, under
+`selection.misses` (each with its `run_id`, `trial: true` for a trial's and
+`lost: true` for one read from the index) and, before an acceptance, under
+`must_show.selection_misses`; after one, `selection.blocked_by` names
+`affected_miss` and `run start --affected` is refused in that loop, after
+its acceptance too, until a new loop starts or the user abandons the change.
+A miss changes no verdict, tier or acceptance.
 
 ## Verdict of a run
 

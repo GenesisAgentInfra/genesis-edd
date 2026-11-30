@@ -325,6 +325,35 @@ Each trial builds the `main` image from the project as it is at that moment,
 so a code change reaches the next run without a rebuild flag. Docker reuses
 layers whose inputs did not change.
 
+Before a run starts, the CLI builds each package's images itself (`docker
+build -q`, each distinct build once) to read their image IDs, which it
+records with the host files the environment mounts as the package's build
+identity. Harbor's own build then reuses those layers. The CLI tags and
+removes nothing. The identity can tell that a change does not reach a
+package only when the CLI can read everything the environment is made of,
+and only when the environment takes something from the project. An
+environment whose builds copy no file of the project and that mounts none
+of it outside `.genesis/`, such as a `main` built from the package's own
+`environment/Dockerfile` alone, or from the project root with a Dockerfile
+that copies nothing, has no build identity that follows the code
+(`no_project_input`), so its package always runs. An env file of the
+project is no such input, and a folder of the project that is a symbolic
+link to a folder outside it holds none. Build `main` from
+`${GENESIS_EDD_REPO}` with a Dockerfile that copies the code, as shown under
+The environment.
+Build options beyond `context`, `dockerfile` and `dockerfile_inline`, an
+image a service does not build and that is not named by digest, `include`,
+`extends` or a host variable in a Compose file or in an env file it reads
+(other than `GENESIS_EDD_REPO`, `GENESIS_EDD_HARNESS` and `HOME`; a name
+with no value in a service's `environment` is one too), and a mount outside
+the project, the kit and the package, an `external` volume among them, each
+keep it from deciding. So does an image for `main` that is not named by
+digest, where Harbor runs one instead of building `environment/Dockerfile`:
+`docker_image` in `task.toml`, or an `image` beside `build: !reset` in the
+package's Compose file. A mounted path counts by the content and permission
+bits of its files and by its folders. The run-eval module's
+`references/run-records.md` lists every such reason.
+
 ## Where Harbor comes from
 
 The CLI runs `harbor` from the `PATH`. When it is not installed there, set

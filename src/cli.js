@@ -120,9 +120,10 @@ Confirmation
 
 Runs
   run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
-                 [--at-start] [--case ID]... [--attempts N] [--agent NAME|module:Class]
-                 [--model MODEL] [--timeout MINUTES] [--yes | --allow-env NAME[,NAME]]
-                 [--approved-by NAME --ref REF] [--all-packages] [--jobs N]
+                 [--at-start] [--case ID]... [--affected] [--attempts N]
+                 [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
+                 [--yes | --allow-env NAME[,NAME]] [--approved-by NAME --ref REF]
+                 [--all-packages] [--jobs N]
       Runs ready packages with Harbor in local Docker and writes one record
       under runs/, listed in runs/index.jsonl before Harbor starts and after
       it ends. A run whose folder or run.json is gone counts as a failure of
@@ -137,8 +138,20 @@ Runs
       values that differ from it are refused. After a loop ended without
       acceptance, head runs and trials of the application code are refused
       until a new loop starts or the change is abandoned (change_locked). A
-      pass outside a loop is not acceptance. --all-packages lets a final run
-      go on after a failing package. Up to --jobs packages run at the same
+      pass outside a loop is not acceptance. Before a run starts, the CLI
+      builds the image of every package it could run (docker build) and
+      records each package's build identity: those images and the host files
+      its environment mounts. The builds count in the run's minutes.
+      --affected makes a head run or a trial of the affected packages only:
+      those whose build identity does not decide, or that have no earlier
+      run with complete results under it. Like --case it is a partial run
+      that never passes, and a package it leaves out (not_run) gets no
+      result from it: the run named as its reference holds results of the
+      code that run ran (same_code says whether that is this code). With no
+      package affected, or every ready one, it runs nothing and writes no
+      record. Every full run checks that choice
+      against its own results (selection_check). --all-packages lets a final
+      run go on after a failing package. Up to --jobs packages run at the same
       time: by default the CPUs Docker reports, at most 4, and 1 when Docker
       does not say; --jobs 1 runs one after another. A package with a live
       dependency runs alone unless --jobs is given, and so does one whose
@@ -244,7 +257,7 @@ const OPTIONS = {
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
-      'all-packages': { type: 'boolean' }, jobs: { type: 'string' },
+      'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' },
     },
     list: { side: { type: 'string' } },
     show: { run: { type: 'string' } },

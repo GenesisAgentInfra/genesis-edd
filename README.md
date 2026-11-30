@@ -170,10 +170,16 @@ and at most 4; `--jobs N` on `run start` and `eval check` sets the number, and
 `--jobs 1` runs them one after another. A failing check counts whatever else
 was running, so use `--jobs 1` when a result could depend on how busy the
 machine is. A package with a live dependency runs alone unless you pass
-`--jobs`. Each run records its time, and the cost and tokens your agent adapter
-reports, so the loop can tell whether the agreed budget fits. A budget counts
-full runs and the minutes runs spend in Docker, plus an optional cost cap when
-a package calls a model; time spent waiting for you does not count.
+`--jobs`. Before a run starts, the CLI builds each package's image and records
+its build identity: the images and the host files the package mounts. During a
+change, `run start --affected` runs only the packages the change can have
+reached, judged by that identity, and lists the packages not run. Such a run
+never passes, and acceptance still needs a full run. Every full run checks
+that choice against its own results (the selection check). Each run records
+its time, and the cost and tokens your agent adapter reports, so the loop can
+tell whether the agreed budget fits. A budget counts full runs and the minutes
+runs spend in Docker, plus an optional cost cap when a package calls a model;
+time spent waiting for you does not count.
 
 ### Genesis Map
 
@@ -265,7 +271,7 @@ edd --version
 | Spec | `spec new`, `spec import`, `spec remap`, `spec instructions`, `spec status`, `spec validate`, `spec export` | Start a change, or adopt an existing OpenSpec change (`--adopt`); take a handoff written elsewhere; replace the Map before the first export; check the draft; export a content-addressed handoff of the accepted requirements, listing the ones left out. |
 | Eval packages | `eval new`, `eval validate`, `eval rebind`, `eval sync`, `eval check` | Write one Harbor task per scenario, also against a Spec draft (`--draft`); check structure and coverage; bind packages whose scenario did not change to a new export; write the shared verifier code into packages; prove each package. |
 | Confirmation | `eval review`, `eval confirm` | List what you decide on, and record your confirmation of the checks and the run plan. |
-| Runs | `run start`, `run list`, `run show`, `run compare`, `run cleanup` | Record a baseline, a head run or a trial in local Docker; read and compare runs; remove the containers of one run. |
+| Runs | `run start`, `run list`, `run show`, `run compare`, `run cleanup` | Record a baseline, a head run or a trial in local Docker; as a quick look that never passes, a head run or a trial can run named packages only (`--case`) or those a change can have reached (`--affected`); read and compare runs; remove the containers of one run. |
 | Loop | `loop start`, `loop status`, `loop report`, `loop review`, `loop accept`, `loop decline`, `loop end`, `loop budget`, `loop dispute`, `loop tests`, `change abandon` | Start a loop and see where it stands; write a run's report; record the final review, your acceptance or refusal, an end, a budget, a disputed check and its ruling, and the project's own test results; abandon the change. |
 | Status | `workflow status` | The facts of every layer of the change, every gap and every action allowed now (`workflow check` is the same). |
 
@@ -370,6 +376,22 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   to write the copies back. `loop accept` and `loop status` now list the
   files still to commit in two groups, code and records, so you can commit
   them apart. Earlier records stay valid.
+- **Build identity and runs of the affected packages:** version 0.6.0 builds
+  every package's images before a run (`docker build -q`, each distinct build
+  once) and records their image IDs, with a digest of the project files the
+  environment mounts, as the package's build identity. The builds count in
+  the run's minutes, and Harbor's own build then reuses the layers.
+  `run start --affected` runs only the packages whose build identity does
+  not decide or that no earlier run holds complete results for under it, and
+  names that earlier run for each package it leaves out. It is a partial run, so it never passes and is
+  no iteration; acceptance still needs a full run. Every full run compares
+  its results with what such a run would have left out, and a difference
+  switches `--affected` off for that loop. A host variable that `task.toml`
+  asks for in an inline or dotted `env` table now needs the same permission
+  as one under an `env` header, and a trial of some packages no longer
+  records `trial_gating_passed`. No package file changes; earlier records
+  stay valid, and a run recorded before has no build identity, so it is
+  never the earlier run a package is left out for.
 
 ## License
 

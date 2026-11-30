@@ -223,9 +223,10 @@ export const runsOf = ({ case: id, check, pass, fail }) => ({ case: id, check, p
 
 // A loop whose baseline ran the packages in live N times each, every other
 // once: the full tier, with the N the user confirmed with the checks, which
-// the baseline reads, and a loop the user agreed to.
-export function liveLoop(t, attempts, live = [FAILURE]) {
-  const project = readyProject(t, { live, attempts });
+// the baseline reads, and a loop the user agreed to. options are more
+// options of readyProject, such as { layout: 'project' }.
+export function liveLoop(t, attempts, live = [FAILURE], options = {}) {
+  const project = readyProject(t, { ...options, live, attempts });
   const base = startRun(project.repo, CHANGE, { baseline: true, expect: writeExpectations(project.repo, EXPECT) });
   assert.equal(base.is_baseline, true, JSON.stringify(base));
   const started = startLoop(project.repo, CHANGE);
@@ -246,9 +247,10 @@ export const FINAL_RUN = gone('FINAL_RUN');
 
 // A loop whose live FAILURE runs 3 attempts in the plan, with app/results.json
 // outside the code, so a test sets what each attempt records without
-// changing the code; app/handler.txt stands for the code.
-export function finalsLoop(t) {
-  const project = liveLoop(t, 3);
+// changing the code; app/handler.txt stands for the code. options are more
+// options of readyProject.
+export function finalsLoop(t, options = {}) {
+  const project = liveLoop(t, 3, [FAILURE], options);
   resultsOutsideCode(project.repo);
   return project;
 }

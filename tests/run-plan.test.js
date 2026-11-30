@@ -247,10 +247,13 @@ test('each case and the run total their attempts\' minutes and the usage the ada
   assert.deepEqual(byCase[FAILURE], { minutes: 1.5, attempts: 3, reported: 3, cost_usd: 0.15, n_input_tokens: 300, n_cache_tokens: null, n_output_tokens: null });
   // An adapter that reported nothing leaves cost and tokens unknown, not 0.
   assert.deepEqual(byCase[SUCCESS], { minutes: 0.1, attempts: 1, reported: 0, cost_usd: null, n_input_tokens: null, n_cache_tokens: null, n_output_tokens: null });
-  const { minutes, ...totals } = run.usage;
+  // The run's minutes also hold the seconds its image builds took before it
+  // started (identity_seconds).
+  const { minutes, identity_seconds: building, ...totals } = run.usage;
   assert.ok(Number.isFinite(minutes) && minutes >= 0, JSON.stringify(run.usage));
+  assert.ok(Number.isFinite(building) && building >= 0, JSON.stringify(run.usage));
   assert.deepEqual(totals, { attempt_minutes: 1.6, attempts: 4, reported: 3, cost_usd: 0.15, n_input_tokens: 300, n_cache_tokens: null, n_output_tokens: null });
-  assert.deepEqual(Object.keys(run.usage), ['minutes', 'attempt_minutes', 'attempts', 'reported', 'cost_usd', 'n_input_tokens', 'n_cache_tokens', 'n_output_tokens']);
+  assert.deepEqual(Object.keys(run.usage), ['minutes', 'identity_seconds', 'attempt_minutes', 'attempts', 'reported', 'cost_usd', 'n_input_tokens', 'n_cache_tokens', 'n_output_tokens']);
   assert.deepEqual(base.usage, run.usage);
   assert.ok(base.warnings.includes(`The adapter reported no cost or tokens for ${SUCCESS}; the estimates count their time only.`), JSON.stringify(base.warnings));
 });

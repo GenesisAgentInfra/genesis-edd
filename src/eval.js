@@ -1,7 +1,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
 import { ROOT, changeDirectory, digest, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
 import { readRunIndex } from './records.js';
 import { frozenSpec, specHandoff, validateSpec } from './spec.js';
@@ -302,6 +302,22 @@ function packageAdapter(repo, directory, kit, fail = () => {}) {
 }
 
 // The network_mode task.toml sets in its [environment] table, or null.
+// The image task.toml names for main ([environment] docker_image), or null.
+// Harbor runs it in place of a build of environment/Dockerfile.
+export function taskImage(directory) {
+  let text;
+  try { text = readFileSync(path.join(directory, 'task.toml'), 'utf8'); } catch { return null; }
+  let section = '';
+  for (const line of text.split('\n')) {
+    const header = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
+    if (header) { section = header[1].trim(); continue; }
+    const match = (section === 'environment' ? line.match(/^\s*docker_image\s*=\s*["']([^"']*)["']/) : null)
+      ?? (section === '' ? line.match(/^\s*environment\.docker_image\s*=\s*["']([^"']*)["']/) : null);
+    if (match) return match[1].trim() || null;
+  }
+  return null;
+}
+
 function taskNetwork(text) {
   let section = '';
   for (const line of text.split('\n')) {
@@ -541,6 +557,7 @@ function ledgerRuns(runsRoot) {
       spec_snapshot: { sha256: typeof start.spec === 'string' ? start.spec : start.spec?.sha256 ?? null },
       cases: (Array.isArray(start.cases) ? start.cases : []).map((item) => (typeof item === 'string' ? { id: item } : record(item) ? { id: item.id } : null)).filter((item) => nonempty(item?.id)),
       task_digest: record(start.task_digest) ? start.task_digest : {}, run_digest: record(start.run_digest) ? start.run_digest : {},
+      ...(record(start.build_digest) ? { build_digest: start.build_digest } : {}),
       code_snapshot: code, environment_ref: { agent: start.agent ?? null, model: start.model ?? null },
       execution_status: present ? 'interrupted' : 'lost', ...(present ? { interrupted: true } : { lost: true }),
     });
@@ -1577,7 +1594,7 @@ function probeStale(last, item) {
 }
 
 // Whether a path is the folder or inside it.
-const within = (folder, file) => {
+export const within = (folder, file) => {
   const relative = path.relative(folder, file);
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 };
@@ -1612,11 +1629,31 @@ const isDockerfile = (file) => /^(?:Dockerfile|Containerfile)(?:\.[\w.-]+)?$|\.(
 // are [{ service, context, dockerfile, inline }], context null when it is
 // remote or cannot be resolved. Compose's own tags, such as !reset, are not
 // YAML's, so the parser's warnings about them are not shown.
+//
+// For the build identity of a package it says more, which nothing else
+// reads: each build also has options (the keys its service gives the build
+// besides context, dockerfile and dockerfile_inline), remote (its context is
+// no host path) and unresolved (its context or its Dockerfile path has a
+// variable that cannot be resolved); images are the services that name an
+// image and build nothing, [{ service, image }]; env_files the files a
+// service reads its environment from, [{ service, value, target }]; devices
+// the named volumes bound to a host path, by name; extends whether any
+// service extends another; variables the host variables the file names
+// anywhere (hostVariablesIn), with those a service hands on by name alone
+// (`environment: [NAME]`); and mapping is false for a file that parses to
+// something other than a mapping. A service whose build the file takes away
+// (`build: !reset`) builds nothing here: resets names those services,
+// mainReset says main is one, and such a service runs the image it names.
+// An image mounted as a volume (`type: image`) is among images, with
+// volume: true. outside names what a container is handed that no file here
+// holds: `volume <name>` for an external volume, `volumes_from <container>`
+// for the volumes of a container the file does not declare.
 function composeOf(file, text, repo, kit) {
-  const empty = { error: null, entries: [], builds: [], include: false, extended: [], mainBuild: false };
+  const empty = { error: null, entries: [], builds: [], include: false, extended: [], mainBuild: false,
+    images: [], env_files: [], devices: [], extends: false, variables: [], mapping: true, resets: [], mainReset: false, outside: [] };
   let compose;
   try { compose = parse(text, { merge: true, logLevel: 'error' }); } catch (error) { return { ...empty, error: error.message.split('\n')[0] }; }
-  if (!record(compose)) return empty;
+  if (!record(compose)) return { ...empty, mapping: compose === null || compose === undefined };
   const folder = path.dirname(file);
   const resolve = (value) => {
     const resolved = resolveVariables(value, repo, kit);
@@ -1625,6 +1662,12 @@ function composeOf(file, text, repo, kit) {
   const entries = [];
   const builds = [];
   const extended = [];
+  const images = [];
+  const envFiles = [];
+  const passed = [];
+  const outside = [];
+  let extendsAny = false;
+  const resets = resetBuilds(text, compose);
   const add = (kind, service, value) => {
     if (typeof value !== 'string' || remoteSource(value)) return;
     entries.push({ kind, service, value, target: resolve(value) });
@@ -1633,7 +1676,19 @@ function composeOf(file, text, repo, kit) {
   for (const [id, service] of Object.entries(services)) {
     if (!record(service)) continue;
     if (record(service.extends) && typeof service.extends.file === 'string') extended.push({ service: id, file: service.extends.file });
-    const { build } = service;
+    if (service.extends !== undefined && service.extends !== null) extendsAny = true;
+    const build = resets.includes(id) ? null : service.build;
+    if (typeof service.image === 'string' && (build === undefined || build === null)) images.push({ service: id, image: service.image });
+    // A name with no value takes the value the variable has on the host.
+    if (Array.isArray(service.environment)) passed.push(...service.environment.filter((entry) => typeof entry === 'string' && !entry.includes('=')).map((entry) => entry.trim()));
+    else if (record(service.environment)) passed.push(...Object.entries(service.environment).filter(([, value]) => value === null).map(([key]) => key));
+    for (const given of Array.isArray(service.volumes_from) ? service.volumes_from : []) {
+      if (typeof given === 'string' && given.startsWith('container:')) outside.push(`volumes_from ${given.slice('container:'.length).split(':')[0]}`);
+    }
+    for (const given of [service.env_file].flat()) {
+      const value = record(given) ? given.path : given;
+      if (typeof value === 'string') envFiles.push({ service: id, value, target: resolve(value) });
+    }
     if (typeof build === 'string' || record(build)) {
       const value = typeof build === 'string' ? build : (build.context ?? '.');
       add('context', id, value);
@@ -1647,7 +1702,10 @@ function composeOf(file, text, repo, kit) {
       const inline = record(build) && typeof build.dockerfile_inline === 'string' ? build.dockerfile_inline : null;
       const given = record(build) && typeof build.dockerfile === 'string' ? build.dockerfile : 'Dockerfile';
       const resolved = resolveVariables(given, repo, kit);
-      builds.push({ service: id, context, dockerfile: inline === null && context !== null && resolved !== null ? path.resolve(context, resolved) : null, inline });
+      const remote = typeof value !== 'string' || remoteSource(value);
+      builds.push({ service: id, context, dockerfile: inline === null && context !== null && resolved !== null ? path.resolve(context, resolved) : null, inline,
+        options: record(build) ? Object.keys(build).filter((key) => !['context', 'dockerfile', 'dockerfile_inline'].includes(key)).sort() : [],
+        remote, unresolved: (!remote && context === null) || (inline === null && resolved === null) });
     }
     for (const volume of Array.isArray(service.volumes) ? service.volumes : []) {
       if (typeof volume === 'string') {
@@ -1656,6 +1714,8 @@ function composeOf(file, text, repo, kit) {
         if (parts.length > 1 && /^[./~$]/.test(parts[0])) add('volume', id, parts[0]);
       } else if (record(volume) && typeof volume.source === 'string' && (volume.type === 'bind' || (volume.type === undefined && /^[./~$]/.test(volume.source)))) {
         add('volume', id, volume.source);
+      } else if (record(volume) && volume.type === 'image' && typeof volume.source === 'string') {
+        images.push({ service: id, image: volume.source, volume: true });
       }
     }
   }
@@ -1664,14 +1724,89 @@ function composeOf(file, text, repo, kit) {
       if (record(entry) && typeof entry.file === 'string') add(kind, id, entry.file);
     }
   }
+  const devices = Object.entries(record(compose.volumes) ? compose.volumes : {})
+    .filter(([, entry]) => record(entry) && record(entry.driver_opts) && entry.driver_opts.device !== undefined && entry.driver_opts.device !== null).map(([id]) => id);
+  // A config or a secret may also take its content from a host variable.
+  const named = [compose.configs, compose.secrets].flatMap((group) => Object.values(record(group) ? group : {}))
+    .flatMap((entry) => (record(entry) && typeof entry.environment === 'string' ? [entry.environment] : []));
+  // A volume made outside the file is filled by whatever made it.
+  for (const [id, entry] of Object.entries(record(compose.volumes) ? compose.volumes : {})) {
+    if (record(entry) && entry.external !== undefined && entry.external !== null && entry.external !== false) outside.push(`volume ${id}`);
+  }
+  const main = record(services.main) && !resets.includes('main') ? services.main : null;
   return { error: null, entries, builds, include: compose.include !== undefined, extended,
-    mainBuild: record(services.main) && services.main.build !== undefined && services.main.build !== null };
+    mainBuild: Boolean(main) && main.build !== undefined && main.build !== null,
+    images, env_files: envFiles, devices, extends: extendsAny,
+    variables: [...new Set([...hostVariablesIn(compose), ...named, ...passed].filter((variable) => !SET_VARIABLES.includes(variable)))].sort(), mapping: true,
+    resets, mainReset: resets.includes('main'), outside: [...new Set(outside)].sort() };
+}
+
+// The services whose build a Compose file takes away with Compose's own
+// !reset tag, which the YAML parser reads as an ordinary empty value: main
+// then runs the image the file names for it, not one built from
+// environment/Dockerfile. A reset written where the services merge it from
+// (an anchor, an extension field) counts for every service of the file that
+// is left with no build of its own. compose is the parsed file.
+function resetBuilds(text, compose) {
+  if (!text.includes('!reset')) return [];
+  const services = record(compose.services) ? compose.services : {};
+  const found = new Set();
+  let elsewhere = false;
+  try {
+    const document = parseDocument(text, { merge: true, logLevel: 'silent' });
+    const tagged = (node) => (isAlias(node) ? node.resolve(document) : node)?.tag === '!reset';
+    visit(document, { Pair(_, pair, ancestors) {
+      if (!isScalar(pair.key) || pair.key.value !== 'build' || !tagged(pair.value)) return;
+      // services > <id> > build: the pair of the service, its mapping, and
+      // the pair and mapping of services above them.
+      const [top, of, , owner] = [ancestors.at(-5), ancestors.at(-4), ancestors.at(-3), ancestors.at(-2)];
+      const direct = ancestors.length === 6 && isMap(top) && isPair(of) && isScalar(of.key) && of.key.value === 'services' && isPair(owner) && isScalar(owner.key);
+      if (direct) found.add(String(owner.key.value));
+      else elsewhere = true;
+    } });
+  } catch { return []; }
+  if (elsewhere) {
+    for (const [id, service] of Object.entries(services)) {
+      if (record(service) && (service.build === null || service.build === '' || (record(service.build) && !Object.keys(service.build).length))) found.add(id);
+    }
+  }
+  return [...found].filter((id) => Object.hasOwn(services, id));
+}
+
+// The variables Genesis sets for every run, and HOME: a path or a value that
+// names only these is known here.
+const SET_VARIABLES = ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS', 'HOME'];
+
+// The host variables a text names as Compose would fill them in: ${NAME},
+// ${NAME:-default} and $NAME, also inside the braces of another variable
+// (${HOME:+${NAME}}), $$ being a literal dollar sign unless literal is
+// false. Those Genesis sets and HOME are not among them.
+export function hostVariablesOf(text, { literal = true } = {}) {
+  const found = new Set();
+  for (const match of (literal ? text.replaceAll('$$', '') : text).matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    if (!SET_VARIABLES.includes(match[1])) found.add(match[1]);
+  }
+  return [...found];
+}
+
+// The host variables a parsed Compose file names anywhere in a key or a
+// value (hostVariablesOf).
+function hostVariablesIn(compose) {
+  const found = new Set();
+  const read = (text) => hostVariablesOf(text).forEach((variable) => found.add(variable));
+  const walk = (value) => {
+    if (typeof value === 'string') read(value);
+    else if (Array.isArray(value)) value.forEach(walk);
+    else if (record(value)) for (const [key, entry] of Object.entries(value)) { read(key); walk(entry); }
+  };
+  walk(compose);
+  return [...found];
 }
 
 // The sources a Dockerfile copies from its build context: what COPY and ADD
 // name, but those of another stage or image (--from) and URLs, and the
 // sources RUN --mount binds from the context. Each as written.
-function copySources(text) {
+export function copySources(text) {
   const sources = [];
   for (const raw of text.replace(/\\[ \t]*\r?\n/g, ' ').split(/\r?\n/)) {
     const line = raw.trim();
@@ -1797,6 +1932,15 @@ function environmentFiles(repo, kit, directory) {
     });
 }
 
+// The environment files of a package and of the kit as a run reads them
+// (environmentFiles), for the build identity of the package. tree is what
+// ${GENESIS_EDD_REPO} names in that run: the project, unless the run rebuilt
+// its start code elsewhere. Read-only.
+export function packageEnvironment(repo, directory, tree = repo) {
+  const kit = kitDirectory(repo);
+  return environmentFiles(tree, { directory: kit, environment: listFiles(path.join(kit, 'environment')) }, directory);
+}
+
 // Whether the project's .dockerignore keeps .genesis out of a build from the
 // project root.
 const ignoresGenesis = (dockerignore) => /^\/?\.genesis\/?\s*$/m.test(dockerignore);
@@ -1911,11 +2055,12 @@ function environmentExposures(context, directory) {
 // The places the environments of these packages and of the kit read the
 // project directory from by a path of their own, not through
 // ${GENESIS_EDD_REPO}: a build context, an additional build context, a bind
-// mount, a config or a secret that resolves into the project outside
-// .genesis/. A baseline on the rebuilt start code points ${GENESIS_EDD_REPO}
-// at that code, so such a place would read the working directory instead. A
-// path given by another variable cannot be resolved here and is named too.
-// [{ file, path }], file relative to the project. Read-only.
+// mount, a config, a secret or an env file that resolves into the project
+// outside .genesis/. A baseline on the rebuilt start code points
+// ${GENESIS_EDD_REPO} at that code, so such a place would read the working
+// directory instead. A path given by another variable cannot be resolved
+// here and is named too. [{ file, path }], file relative to the project.
+// Read-only.
 export function projectReads(repo, name, ids) {
   const kit = kitDirectory(repo);
   const genesis = path.join(repo, '.genesis');
@@ -1925,9 +2070,9 @@ export function projectReads(repo, name, ids) {
   for (const file of files) {
     let text;
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
-    const { entries } = composeOf(file, text, repo, kit);
+    const { entries, env_files: envFiles } = composeOf(file, text, repo, kit);
     const shown = relativeOf(repo, file);
-    for (const entry of entries) {
+    for (const entry of [...entries, ...envFiles]) {
       if (/\$\{?GENESIS_EDD_REPO\b/.test(entry.value)) continue;
       if (entry.target === null || (within(repo, entry.target) && !within(genesis, entry.target))) found.push({ file: shown, path: entry.value });
     }

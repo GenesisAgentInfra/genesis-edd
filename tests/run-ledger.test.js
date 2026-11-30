@@ -86,6 +86,9 @@ test('a trial runs packages that are valid but not ready, and skips those that c
   const one = startRun(repo, CHANGE, { trial: true, case: [SUCCESS] });
   assert.deepEqual([one.scope, one.cases.map((item) => item.id)], ['partial', [SUCCESS]]);
   assert.deepEqual(one.skipped, [{ case: FAILURE, reason: 'not_selected' }]);
+  // Its checks passed, and it does not say that every gating check passed:
+  // those of the package it left out have no result in it.
+  assert.deepEqual([one.cases[0].gating, 'trial_gating_passed' in one, 'trial_gating_passed' in readRecord(one).run], [{ pass: 2, fail: 0, unknown: 0 }, false, false]);
 });
 
 test('a trial that calls a model before any checks confirmation needs the user\'s cost approval, recorded with who and where', (t) => {

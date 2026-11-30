@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { readJSON } from '../../src/project.js';
@@ -8,8 +9,8 @@ import { validateEval } from '../../src/eval.js';
 import { acceptLoop, loopStatus, startLoop as startLoopBare } from '../../src/loop.js';
 import { readDecisions } from '../../src/records.js';
 import {
-  AFTER, AGENT, BEFORE, CHANGE, CONSENT, FAKE_HARBOR_VERSION, PACKAGES, REF, USER, assertGapShape, cli, commit, readRecord, readyProject, setResults,
-  startLoop, writeExpectations,
+  AFTER, AGENT, BEFORE, CHANGE, CONSENT, FAKE_HARBOR_VERSION, OWN_DOCKERFILE, PACKAGES, REF, USER, assertGapShape, cli, commit, imageId, projectCompose, projectDockerfile, readRecord,
+  readyProject, setResults, startLoop, writeExpectations,
 } from './edd.js';
 import {
   BROKEN, FAILURE, SUCCESS, assertEnded, assertFinalDue, assertStopBudget, blockedWith, changeCode, finalsLoop, fullRun, inLoop, newProjectLoop, passingScreen,
@@ -124,6 +125,171 @@ test('the fake Docker reports the CPUs a test gives it, and the fake Harbor wait
   assert.equal(call.argv[call.argv.indexOf('--extra-docker-compose') + 1], path.join(trial.directory, FAILURE, 'stop-grace.compose.yaml'));
   // Calls made one after another ran beside none.
   assert.deepEqual(call.beside, []);
+});
+
+test('the fake Docker answers a build with an image ID that follows the Dockerfile and the files it copies from its context, or with what a test gives it', (t) => {
+  const { repo, tools, root } = readyProject(t);
+  const environment = (id) => path.join(root, 'evals', id, 'environment');
+  // A build of a package's Dockerfile, or of the text given on stdin, with
+  // the package's own environment/ as its context unless context says so.
+  const build = (id, { input, context = environment(id), from } = {}) => spawnSync('docker', ['build', '-q', '-f', input === undefined ? path.join(environment(id), 'Dockerfile') : '-', context],
+    { encoding: 'utf8', input, env: { ...process.env, ...(from ? { GENESIS_EDD_REPO: from } : {}) } });
+  const idOf = (result) => { assert.equal(result.status, 0, result.stderr); return result.stdout.trim(); };
+  const first = idOf(build(FAILURE));
+  assert.match(first, /^sha256:[0-9a-f]{64}$/);
+  // The same Dockerfile text gives the same image, whatever folder it is in:
+  // another package, or a copy of the project.
+  assert.equal(idOf(build(SUCCESS)), first);
+  const other = readyProject(t);
+  assert.notEqual(other.repo, repo);
+  const elsewhere = path.join(other.root, 'evals', FAILURE, 'environment');
+  assert.equal(idOf(spawnSync('docker', ['build', '-q', '-f', path.join(elsewhere, 'Dockerfile'), elsewhere], { encoding: 'utf8' })), first);
+  // The Dockerfile on stdin is read the same way.
+  assert.equal(idOf(build(FAILURE, { input: OWN_DOCKERFILE })), first);
+  assert.notEqual(idOf(build(FAILURE, { input: 'FROM alpine:3.20\nWORKDIR /srv\n' })), first);
+
+  // A build is made of its Dockerfile and of what that copies from its
+  // context, and of nothing else. The synthetic packages copy nothing, so
+  // their image stays what it is whatever the application holds, wherever
+  // the context is and whatever the caller's variables say.
+  const copying = (text, context = repo) => idOf(build(FAILURE, { input: text, context }));
+  const plain = copying(OWN_DOCKERFILE);
+  assert.equal(plain, first);
+  const app = projectDockerfile();
+  assert.equal(app, `${OWN_DOCKERFILE}COPY app/ /app/\n`);
+  const copied = copying(app);
+  assert.notEqual(copied, plain);
+  // No absolute path is in it: a copy of the project gives the same image.
+  assert.equal(copying(app, other.repo), copied);
+  // A file the Dockerfile does not copy is no part of the image; one it
+  // copies is. GENESIS_EDD_REPO is not read.
+  writeFileSync(path.join(repo, 'notes.txt'), 'Synthetic notes.\n');
+  assert.equal(copying(app), copied);
+  writeFileSync(path.join(repo, 'app/handler.txt'), 'Synthetic handler.\n');
+  const changed = copying(app);
+  assert.notEqual(changed, copied);
+  assert.deepEqual([copying(OWN_DOCKERFILE), idOf(build(FAILURE)), idOf(build(FAILURE, { from: repo })), idOf(build(FAILURE, { from: other.repo }))], [plain, first, first, first]);
+  assert.equal(idOf(build(FAILURE, { input: app, context: repo, from: other.repo })), changed);
+  // A file's name and place count, not only what it holds; its permission
+  // bits do not.
+  renameSync(path.join(repo, 'app/handler.txt'), path.join(repo, 'app/handler-moved.txt'));
+  assert.notEqual(copying(app), changed);
+  renameSync(path.join(repo, 'app/handler-moved.txt'), path.join(repo, 'app/handler.txt'));
+  chmodSync(path.join(repo, 'app/handler.txt'), 0o755);
+  assert.equal(copying(app), changed);
+  // One file as a source, ADD, the JSON form, a line carried on with a
+  // backslash and flags: each reads the sources it names, and a flag is no
+  // source. The text differs each time, so each is compared with itself
+  // before and after a change to the file it copies or does not copy.
+  const follows = (text, file) => {
+    const before = copying(text);
+    const kept = readFileSync(path.join(repo, file));
+    writeFileSync(path.join(repo, file), `${kept}changed\n`);
+    const after = copying(text);
+    writeFileSync(path.join(repo, file), kept);
+    assert.equal(copying(text), before, text);
+    return after !== before;
+  };
+  for (const text of ['FROM alpine:3.20\nCOPY app/handler.txt /app/\n', 'FROM alpine:3.20\nADD app /app\n', 'FROM alpine:3.20\nCOPY ["app/", "/app/"]\n',
+    'FROM alpine:3.20\nCOPY --chown=1000:1000 --chmod=644 app/ \\\n  /app/\n', 'FROM alpine:3.20\ncopy notes.txt app/ /srv/\n', 'FROM alpine:3.20\nCOPY . /srv/\n', 'FROM alpine:3.20\nCOPY ./ /srv/\n']) {
+    assert.equal(follows(text, 'app/handler.txt'), true, text);
+  }
+  assert.equal(follows('FROM alpine:3.20\nCOPY app/results.json /app/\n', 'app/handler.txt'), false);
+  assert.equal(follows('FROM alpine:3.20\nCOPY app/ /app/\n', 'notes.txt'), false);
+  assert.equal(follows('FROM alpine:3.20\nCOPY . /srv/\n', 'notes.txt'), true);
+  // A copy from another stage reads nothing of the context, and neither do
+  // a comment, a source that is not there, one outside the context and a URL.
+  for (const text of ['FROM alpine:3.20 AS one\nFROM alpine:3.20\nCOPY --from=one app/ /app/\n', 'FROM alpine:3.20\n# COPY app/ /app/\n', 'FROM alpine:3.20\nCOPY no-such-folder/ /app/\n',
+    'FROM alpine:3.20\nCOPY ../app/ /app/\n', 'FROM alpine:3.20\nADD https://example.invalid/app/handler.txt /app/\n', 'FROM alpine:3.20\nRUN echo COPY app/ /app/\n']) {
+    assert.equal(follows(text, 'app/handler.txt'), false, text);
+  }
+  // The whole context is read without its .genesis and .git folders, as
+  // with the .dockerignore a project that builds from its root has: a
+  // package's files and Git's are no part of the image.
+  const whole = 'FROM alpine:3.20\nCOPY . /srv/\n';
+  assert.equal(follows(whole, path.join('.genesis/edd', CHANGE, 'evals', SUCCESS, 'Task.md')), false);
+  writeFileSync(path.join(repo, '.git/synthetic.txt'), 'Synthetic file in the Git folder.\n');
+  assert.equal(follows(whole, '.git/synthetic.txt'), false);
+  assert.equal(follows('FROM alpine:3.20\nCOPY .genesis/edd/harness/ /kit/\n', '.genesis/edd/harness/PROJECT.md'), true);
+  // A test holds an image still, changes it, or fails its build, by package
+  // or for every build; a package without an entry keeps the default.
+  tools.dockerImages({ [FAILURE]: imageId('held') });
+  assert.deepEqual([idOf(build(FAILURE)), idOf(build(SUCCESS))], [imageId('held'), first]);
+  assert.deepEqual(tools.dockerImages(), { [FAILURE]: imageId('held') });
+  tools.dockerImages({ '*': imageId('all'), [SUCCESS]: 'fail' });
+  assert.equal(idOf(build(FAILURE)), imageId('all'));
+  const failed = build(SUCCESS);
+  assert.deepEqual([failed.status, failed.stdout], [1, '']);
+  // What a test gave the builds stays when it sets the compose objects, and
+  // the other way round.
+  tools.dockerObjects({ containers: [{ id: 'c-1', project: 'p' }] });
+  assert.deepEqual(tools.dockerImages(), { '*': imageId('all'), [SUCCESS]: 'fail' });
+  tools.dockerImages({});
+  assert.deepEqual(tools.dockerObjects(), { containers: [{ id: 'c-1', project: 'p' }], networks: [], volumes: [] });
+  assert.equal(idOf(build(SUCCESS)), first);
+  assert.throws(() => tools.dockerImages({ [FAILURE]: 'latest' }), /an image ID is sha256/);
+  // A build takes as long as a test says.
+  tools.dockerBuildWait(150);
+  const before = Date.now();
+  idOf(build(FAILURE));
+  assert.ok(Date.now() - before >= 150);
+  tools.dockerBuildWait(0);
+  // A missing Dockerfile or context, another form of build and any image
+  // command exit 1; every call but `docker info` is logged.
+  rmSync(path.join(environment(SUCCESS), 'Dockerfile'));
+  assert.equal(build(SUCCESS).status, 1);
+  assert.equal(spawnSync('docker', ['build', '-q', '-f', path.join(environment(FAILURE), 'Dockerfile'), path.join(repo, 'no-such-folder')], { encoding: 'utf8' }).status, 1);
+  assert.equal(spawnSync('docker', ['build', '-t', 'name', environment(FAILURE)], { encoding: 'utf8' }).status, 1);
+  assert.equal(spawnSync('docker', ['image', 'inspect', first], { encoding: 'utf8' }).status, 1);
+  assert.ok(tools.dockerBuilds().length >= 14);
+  assert.deepEqual(tools.dockerBuilds().at(-1).argv, ['build', '-t', 'name', environment(FAILURE)]);
+  assert.deepEqual(tools.dockerCalls().at(-1).argv, ['image', 'inspect', first]);
+  tools.docker(false);
+  assert.equal(build(FAILURE).status, 1);
+});
+
+test('readyProject gives packages the documented layout when asked: images built from the project, which follow the folders they copy', (t) => {
+  // By default a package builds its own Dockerfile, which copies nothing.
+  const plain = readyProject(t);
+  const environment = (project, id) => path.join(project.root, 'evals', id, 'environment');
+  assert.equal(readFileSync(path.join(environment(plain, FAILURE), 'Dockerfile'), 'utf8'), OWN_DOCKERFILE);
+  assert.ok(!existsSync(path.join(plain.repo, '.dockerignore')) && !readFileSync(path.join(environment(plain, FAILURE), 'docker-compose.yaml'), 'utf8').includes('build:'));
+  const own = startRun(plain.repo, CHANGE, { trial: true });
+  assert.deepEqual(own.identity, { [FAILURE]: { decides: false, reasons: ['no_project_input'] }, [SUCCESS]: { decides: false, reasons: ['no_project_input'] } });
+  assert.deepEqual(own.build_digest, { [FAILURE]: null, [SUCCESS]: null });
+
+  // layout: 'project' builds main from the project root with the package's
+  // Dockerfile, which copies app/, or the folders copies names for it; the
+  // project keeps .genesis out of that build. The packages are proven and
+  // confirmed like any other.
+  const project = readyProject(t, { layout: 'project', copies: { [SUCCESS]: ['lib'] } });
+  const { repo } = project;
+  assert.deepEqual([project.check.passed, project.confirmation.confirmation.run_plan.tier, project.confirmation.confirmation.confirmed.by], [true, 'light', USER]);
+  assert.equal(readFileSync(path.join(environment(project, FAILURE), 'Dockerfile'), 'utf8'), projectDockerfile());
+  assert.equal(readFileSync(path.join(environment(project, SUCCESS), 'Dockerfile'), 'utf8'), projectDockerfile(['lib']));
+  for (const id of [FAILURE, SUCCESS]) assert.equal(readFileSync(path.join(environment(project, id), 'docker-compose.yaml'), 'utf8'), projectCompose(id));
+  assert.match(projectCompose(FAILURE), /context: \$\{GENESIS_EDD_REPO\}\n      dockerfile: \.genesis\/edd\/report-notifications\/evals\/submit-failure-s1\/environment\/Dockerfile\n$/);
+  assert.deepEqual([readFileSync(path.join(repo, '.dockerignore'), 'utf8'), existsSync(path.join(repo, 'lib/synthetic.txt')), existsSync(path.join(repo, 'app/synthetic.txt'))], ['.genesis\n', true, false]);
+  // Everything it wrote is committed with the application.
+  assert.equal(spawnSync('git', ['-C', repo, 'status', '--porcelain', '--', '.dockerignore', 'lib', 'app'], { encoding: 'utf8' }).stdout, '');
+  const first = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual(first.identity, { [FAILURE]: { decides: true, reasons: [] }, [SUCCESS]: { decides: true, reasons: [] } });
+  // A change to app/ is another image for the package that copies it, and
+  // the same image for the one that copies lib/; a change to lib/ the other
+  // way round.
+  changeCode(repo, BEFORE, 'Tidy the handler');
+  const second = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual([second.build_digest[FAILURE] === first.build_digest[FAILURE], second.build_digest[SUCCESS] === first.build_digest[SUCCESS]], [false, true]);
+  writeFileSync(path.join(repo, 'lib/synthetic.txt'), 'Synthetic content of lib/, changed.\n');
+  const third = startRun(repo, CHANGE, { trial: true });
+  assert.deepEqual([third.build_digest[FAILURE] === second.build_digest[FAILURE], third.build_digest[SUCCESS] === second.build_digest[SUCCESS]], [true, false]);
+  // An array names the folders for every package; copies without the
+  // layout, and a package that does not exist, are refused.
+  const every = readyProject(t, { layout: 'project', copies: ['lib'], check: false });
+  for (const id of [FAILURE, SUCCESS]) assert.equal(readFileSync(path.join(environment(every, id), 'Dockerfile'), 'utf8'), projectDockerfile(['lib']));
+  assert.throws(() => readyProject(t, { copies: ['lib'] }), /copies belongs to layout: 'project'/);
+  assert.throws(() => readyProject(t, { layout: 'project', copies: { 'no-such-package': ['lib'] } }), /No package named no-such-package/);
+  assert.throws(() => readyProject(t, { layout: 'shared' }), /layout must be own or project/);
 });
 
 test('two calls of the fake Harbor that are asked to meet end only once both run, and each names the other', (t) => {

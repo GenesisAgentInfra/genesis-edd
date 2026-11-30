@@ -10,6 +10,7 @@ import {
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   validateEval,
 } from './eval.js';
+import { buildDigests, buildIdentities, identityFacts } from './identity.js';
 import { appendDecision, appendRunIndex, latestDecision, readRunIndex } from './records.js';
 // run.js and loop.js import each other: a head run inside a loop asks
 // loopStatus whether the loop goes on and whether a full run is a screen run
@@ -106,7 +107,9 @@ export const loopLostRuns = (runs, loop) => (runs ?? []).filter((run) => run.sid
   && Boolean(loop?.started_at) && run.loop?.started_at === loop.started_at);
 
 // Host variables a package's task.toml asks Harbor for: each ${NAME} or
-// ${NAME:-default} in an env table. [{ name, default }], by name.
+// ${NAME:-default} in an env table, however TOML lets the table be written:
+// under its own header ([verifier.env]), inline (env = { ... }) or with
+// dotted keys (env.NAME = "..."). [{ name, default }], by name.
 function declaredHostVariables(directory) {
   const files = [path.join(directory, 'task.toml')];
   try {
@@ -119,16 +122,35 @@ function declaredHostVariables(directory) {
     let text = '';
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     let table = '';
+    // Whether the key a line belongs to is in an env table: a line without
+    // a key of its own goes on with the value of the key before it.
+    let env = false;
+    const parts = (dotted) => dotted.split('.').map((part) => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
     for (const line of text.split('\n')) {
       const header = /^\s*\[+([^\]]+)\]+\s*(?:#.*)?$/.exec(line);
-      if (header) { table = header[1].trim(); continue; }
-      if (!/(?:^|\.)env$/.test(table) && !table.includes('mcp_servers')) continue;
+      if (header) { table = header[1].trim(); env = parts(table).includes('env'); continue; }
+      const key = /^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*=/.exec(line);
+      if (key) env = [...parts(table), ...parts(key[1])].includes('env');
+      if (!env && !table.includes('mcp_servers')) continue;
       for (const match of line.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g)) {
         if (!found.has(match[1])) found.set(match[1], { name: match[1], default: match[2] ?? null });
       }
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// The build identity of each of these packages, for a run that is about to
+// execute on tree: the project, or its start code rebuilt elsewhere
+// (--at-start), which is what ${GENESIS_EDD_REPO} names in that run. items are
+// packages as a run holds them, with their folder, checks and dependencies.
+// It builds every image the packages declare, once each, so it needs Docker
+// and takes the time those builds take; timeout is the minutes one build may
+// take. A build that fails is no error: that package has no digest.
+// { identities (by package id, see buildIdentities), seconds, builds }.
+export function packageIdentities(repo, items, { tree = repo, timeout = 30 } = {}) {
+  return buildIdentities(repo, items.map((item) => ({ id: item.id, directory: item.directory, checks: item.checks, dependencies: item.dependencies,
+    host: declaredHostVariables(item.directory).map((entry) => entry.name) })), { tree, kit: kitDirectory(repo), timeout });
 }
 
 // Which host variables a run passes to Harbor. --yes passes every variable a
@@ -280,8 +302,8 @@ export const acceptedSnapshot = (record) => ({ commit: record.commit ?? null, ch
 // same package as samePackage says: by run_digest when both runs recorded
 // one, so a fixture added since keeps the count, else by task_digest.
 // Each entry: { run, run_id, started_at, side, scope, code, case,
-// task_digest, run_digest, agent, model, attempt (null for a combined
-// result), check, result }.
+// task_digest, run_digest, build_digest, agent, model, attempt (null for a
+// combined result), check, result }.
 // Trials count here like any run. A run the run index keeps whose record is
 // gone (lost) counts as one failed attempt of every gating check its start
 // entry named, for each of its packages, on its code and packages: what it
@@ -301,7 +323,10 @@ export function sameCodeResults(repo, runsDirectory, spec, runs = readRuns(runsD
     return (run.cases ?? []).flatMap((item) => {
       const folder = path.join(runsDirectory, run.run_id, item.id);
       const entry = (attempt, check, result) => ({ run, run_id: run.run_id, started_at: run.started_at, side: run.side, scope: run.scope ?? 'full', code,
-        case: item.id, task_digest: run.task_digest?.[item.id] ?? null, run_digest: run.run_digest?.[item.id] ?? null, agent, model, attempt, check, result,
+        case: item.id, task_digest: run.task_digest?.[item.id] ?? null, run_digest: run.run_digest?.[item.id] ?? null,
+        // The build identity of the package in that run, or null. It is
+        // shown beside a result and never groups or counts one.
+        build_digest: run.build_digest?.[item.id] ?? null, agent, model, attempt, check, result,
         ...(lost ? { lost: true } : {}), ...(interrupted ? { interrupted: true } : {}) });
       const counted = (result) => result === 'fail' || result === 'pass';
       if (lost) return (run.gating?.[item.id] ?? []).map((check) => entry(null, check, 'fail'));
@@ -814,18 +839,22 @@ function indexedRun(directory, name, start, finish, state) {
     : { minutes: counted.minutes, attempt_minutes: counted.minutes, attempts: counted.attempts, reported: counted.reported,
       ...Object.fromEntries(USAGE_KEYS.map((key) => [key, counted[key]])) };
   return {
-    schema_version: '1.0', run_id: start.run_id, side: start.side ?? null, scope: start.scope ?? 'full', role: start.role ?? null,
+    schema_version: '1.0', run_id: start.run_id, side: start.side ?? null, scope: start.scope ?? 'full', ...(typeof start.selection === 'string' ? { selection: start.selection } : {}), role: start.role ?? null,
     started_at: start.started_at ?? start.at ?? null, ...(finish?.at ? { finished_at: finish.at } : {}),
     execution_status: state, verdict: lost ? 'fail' : null, is_baseline: false,
     spec_snapshot: { id: name, sha256: start.spec ?? null },
     ...(start.side === 'base' ? {} : { loop: start.loop ?? null }),
     code_snapshot: start.code?.snapshot ?? null, code_identity: start.code?.identity ?? null,
     task_digest: start.task_digest ?? {}, run_digest: start.run_digest ?? {},
-    environment_ref: { agent: start.agent ?? null, model: start.model ?? null, attempts_by_case: start.attempts ?? {}, run_plan: start.run_plan ?? null },
+    ...(start.build_digest && typeof start.build_digest === 'object' ? { build_digest: start.build_digest } : {}),
+    environment_ref: { agent: start.agent ?? null, model: start.model ?? null, attempts_by_case: start.attempts ?? {}, run_plan: start.run_plan ?? null,
+      // The packages that ran with an adapter of their own, as run.json names them.
+      ...(start.agents_by_case && typeof start.agents_by_case === 'object' ? { agents_by_case: start.agents_by_case } : {}) },
     cases, gating: start.gating ?? {},
     ...(start.check_steps && typeof start.check_steps === 'object' ? { check_steps: start.check_steps } : {}),
     ...(Array.isArray(start.expectations) ? { baseline_expectations: start.expectations } : {}),
     ...(start.cost_approval ? { cost_approval: start.cost_approval } : {}),
+    ...(lost && finish?.selection_check && typeof finish.selection_check === 'object' ? { selection_check: finish.selection_check } : {}),
     ...(lost ? { lost: true } : { interrupted: true }), indexed: true, usage,
     ...(finish ? { recorded_finish: { execution_status: finish.execution_status ?? null, verdict: finish.verdict ?? null } } : {}),
   };
@@ -2256,6 +2285,19 @@ function sharedCodeGap(name, id, entries, repo) {
 // holds; the rebuilt folder is deleted once the run is recorded or refused.
 // Every run that gets a folder gets a start entry in the run index before
 // Harbor starts, and a finish entry once run.json is written.
+//
+// With affected (`--affected`), a head run or a trial runs only the packages
+// a change can have reached, as far as the CLI can tell: those whose build
+// identity does not decide, and those with no earlier complete result under
+// the identity they have now (referenceOf). It is a partial run like one --case limits:
+// it never passes, is never accepted and is no iteration of a loop; its
+// minutes and its failures count. The packages it leaves out are listed with
+// the run that holds their results, which are results of this code only when
+// that run ran this very code (same_code). When it would run nothing, or
+// every ready package, it runs nothing and writes no record:
+// { execution_status: 'not_run', outcome: 'nothing_affected' |
+// 'all_affected', ... }. Every full run checks that choice against what it
+// found itself (selection_check).
 export function startRun(repo, name, options = {}) {
   const held = [];
   try { return recordRun(repo, name, options, held); } finally {
@@ -2303,7 +2345,87 @@ function comparisonOf({ base, runsDirectory, outcomes, cases, digests, runDigest
 const VERDICTS = ['holds', 'violated', 'base_mismatch', 'head_only', 'unverified'];
 const tallyOf = (results, role = null) => Object.fromEntries(VERDICTS.map((key) => [key, results.filter((entry) => entry.verdict === key && (!role || entry.role === role)).length]));
 
+// The agent a package ran with in a run: the adapter its own harness.json
+// named there, else the agent of the run.
+export const agentIn = (run, id) => run?.environment_ref?.agents_by_case?.[id] ?? run?.environment_ref?.agent ?? null;
+
+// The reference of a package: the latest earlier run whose results for it
+// still describe it while its build identity stays what it is now. earlier
+// are the runs of the same Spec export, oldest first; now holds what the
+// package is in the run that asks: { task, run (its digests), agent, model,
+// harbor, build (its build digest) }. A run qualifies when it completed and
+// neither the code nor a package changed while it ran, when it ran this
+// package, as samePackage says, with the same agent, model and Harbor version
+// and the same build digest, and when every gating check of the package has a
+// pass or a fail in every attempt it made there: an unknown or an attempt
+// that did not complete leaves the run out. Full and partial runs qualify,
+// base, head and trial alike; a lost or an interrupted run never does.
+// Returns { run, counts (of each gating check, as readCounts gives them) },
+// or null without a build digest or without such a run.
+function referenceOf(runsDirectory, earlier, item, now) {
+  if (!now.build) return null;
+  const gating = item.checks.filter((check) => check.role === 'gating');
+  for (let index = earlier.length - 1; index >= 0; index -= 1) {
+    const run = earlier[index];
+    if (!usableRun(run) || run.execution_status !== 'completed' || run.code_changed_during_run || run.packages_changed_during_run) continue;
+    if ((run.build_digest?.[item.id] ?? null) !== now.build) continue;
+    if ((run.cases ?? []).find((entry) => entry.id === item.id)?.execution?.status !== 'completed') continue;
+    if (!samePackage(digestsAt(run, item.id), { task: now.task, run: now.run })) continue;
+    const environment = run.environment_ref ?? {};
+    if (agentIn(run, item.id) !== (now.agent ?? null) || (environment.model ?? null) !== (now.model ?? null)
+      || (environment.harbor ?? null) !== (now.harbor ?? null)) continue;
+    const counts = readCounts(path.join(runsDirectory, run.run_id, item.id), gating, environment.attempts_by_case?.[item.id] ?? 1);
+    if (gating.every((check) => counts[check.id].unknown === 0 && counts[check.id].pass + counts[check.id].fail > 0)) return { run, counts };
+  }
+  return null;
+}
+
+// Whether a run that could serve as a reference exists among these runs, as
+// far as their records say without building anything: one that completed
+// without the code or a package changing, and recorded a build digest for a
+// package it ran. Whether a package still has that digest only a build tells.
+export const referenceCandidate = (run) => usableRun(run) && run.execution_status === 'completed' && !run.code_changed_during_run && !run.packages_changed_during_run
+  && (run.cases ?? []).some((item) => typeof run.build_digest?.[item.id] === 'string');
+
+// The results one check has over the attempts of a package, each named once,
+// and the one result those attempts combine to (as combine does).
+const resultKinds = (counts) => RESULTS.filter((result) => (counts?.[result] ?? 0) > 0).join('+');
+const combinedResult = (counts) => (counts?.fail ? 'fail' : counts?.unknown || !counts?.pass ? 'unknown' : 'pass');
+
+// The selection check of a full run: for each package that ran and that a
+// run of the affected packages only would have left out, because its build
+// identity decides and it has a reference among the earlier runs, the gating
+// results of this run beside the reference's, check by check, over all
+// attempts. A check whose attempts do not show the same results in both, a
+// pass where there was a fail, a fail among passes, an unknown, is a miss:
+// the result changed although the build identity did not. Returns { judged:
+// [ids], misses: [{ case, reference, checks: [{ check, before, after,
+// before_counts, after_counts }] }] }.
+function selectionCheck(outcomes, referenceFor) {
+  const judged = [];
+  const misses = [];
+  for (const outcome of outcomes) {
+    const reference = referenceFor(outcome.id);
+    if (!reference) continue;
+    judged.push(outcome.id);
+    const differing = outcome.results.filter((entry) => entry.role === 'gating' && resultKinds(reference.counts[entry.id]) !== resultKinds(outcome.counts[entry.id]))
+      .map((entry) => ({ check: entry.id, before: combinedResult(reference.counts[entry.id]), after: combinedResult(outcome.counts[entry.id]),
+        before_counts: reference.counts[entry.id] ?? null, after_counts: outcome.counts[entry.id] ?? null }));
+    if (differing.length) misses.push({ case: outcome.id, reference: reference.run.run_id, checks: differing });
+  }
+  return { judged, misses };
+}
+
 function recordRun(repo, name, options, held) {
+  // --affected leaves the choice of packages to the CLI, on the code the run
+  // is of: it names no package, and it is never a base record.
+  if (options.affected) {
+    const given = [...(options.case?.length ? ['--case'] : []), ...(options.baseline ? ['--baseline'] : []), ...(options.unavailable !== undefined ? ['--unavailable'] : [])];
+    if (given.length) {
+      throw blocked('--affected goes with no other choice of packages.', repo, name, [{ code: 'affected_flag_conflict', kind: 'artifact', owner: 'agent', layer: 'package', flags: given,
+        message: `--affected picks the packages itself, on the code the run is of: those whose build identity does not decide, and those with no earlier run that holds complete results under it. So it takes no ${given.join(', no ')}: --case names the packages itself, and a base record describes the code before the change and runs every package.` }]);
+    }
+  }
   const trial = options.trial === true;
   if (trial && options.baseline) throw new Error('--trial and --baseline are two kinds of run: a trial is never a baseline.');
   const side = trial ? 'trial' : options.baseline ? 'base' : 'head';
@@ -2422,6 +2544,30 @@ function recordRun(repo, name, options, held) {
   if (inLoop) statusNow();
   const refusal = loopNow ? headRunGap(loopNow) : null;
   if (refusal) throw blocked(refusal.message, repo, name, [refusal]);
+  // --affected is refused once a full run of the loop of this Spec export
+  // showed a result that changed while the build identity of its package did
+  // not: there the identity does not tell which packages a change reaches.
+  // And it is refused when the full run that is due is the final run, which
+  // the plan runs whole. Both are read from loop status, as workflow status
+  // reads them, so the three agree: the loop is the one loop status knows,
+  // also after its acceptance and when it is known from its runs only
+  // (loop.json gone), until the user abandons the change or a loop of
+  // another export takes its place.
+  if (options.affected) {
+    let ofLoopNow = loopNow;
+    if (!ofLoopNow) { try { ofLoopNow = loopStatus(repo, name); } catch { ofLoopNow = null; } }
+    if (ofLoopNow && (ofLoopNow.loop?.spec !== spec.sha256 || ofLoopNow.abandoned)) ofLoopNow = null;
+    if ((ofLoopNow?.selection?.blocked_by ?? []).includes('affected_miss')) {
+      const missed = ofLoopNow.selection.misses ?? [];
+      const where = [...new Set(missed.map((miss) => `${miss.case} in ${miss.run_id}`))];
+      throw blocked('--affected is not offered in this loop.', repo, name, [{ code: 'affected_miss', kind: 'technical', owner: 'agent', layer: 'loop', misses: missed,
+        message: `A full run of this loop gave a result that changed although the build identity of its package did not (${listed(where)}), so in this loop the build identity does not tell which packages a change can reach, and --affected is refused. \`run start\` runs every package.` }]);
+    }
+    if (side === 'head' && ofLoopNow?.final?.needed && ofLoopNow.final.pending) {
+      throw blocked('The final run of this loop is due.', repo, name, [{ code: 'affected_final_run', kind: 'artifact', owner: 'agent', layer: 'loop', final_of: ofLoopNow.final.candidate ?? null,
+        message: `The final run of screen run ${ofLoopNow.final.candidate} is due on this code, and a final run follows the loop's plan for every package: --affected would leave packages out. \`run start\` makes the final run.` }]);
+    }
+  }
   // A running loop pins its baseline: a later base run must not move the
   // reference every head run of that loop is compared with. Outside a loop a
   // run compares with the latest valid baseline, whatever base attempt came
@@ -2481,8 +2627,11 @@ function recordRun(repo, name, options, held) {
   const stale = (item) => evals.gaps.some((gap) => gap.case === item.id && gap.code === 'case_stale');
   let ready;
   let skipped;
+  // Every package this kind of run can run, chosen or not.
+  let runnable;
   if (trial) {
     const fit = (item) => !item.errors?.length && !item.unreadable && !draftBound(item) && !stale(item);
+    runnable = cases.filter(fit);
     const unfit = cases.filter((item) => chosen(item) && !fit(item));
     if (options.case?.length && unfit.length) {
       throw blocked('A trial runs structurally valid packages of the Spec export.', repo, name, unfit.map((item) => (draftBound(item)
@@ -2503,7 +2652,8 @@ function recordRun(repo, name, options, held) {
       throw blocked('A package written against a Spec draft does not run.', repo, name, draft.map((item) => ({ code: 'draft_bound', kind: 'artifact', owner: 'agent', layer: 'package', case: item.id,
         message: `${item.id} is written against a Spec draft: it can be written and proved, but no run or confirmation takes it until it is bound to the Spec export (\`eval rebind\`).` })));
     }
-    ready = cases.filter((item) => item.integration?.state === 'ready' && chosen(item) && !draftBound(item));
+    runnable = cases.filter((item) => item.integration?.state === 'ready' && !draftBound(item));
+    ready = runnable.filter(chosen);
     skipped = cases.filter((item) => item.integration?.state !== 'ready' || draftBound(item))
       .map((item) => (draftBound(item) ? { case: item.id, reason: 'draft_bound' }
         : { case: item.id, reason: 'awaiting_integration', missing: item.integration?.missing ?? [], detail: item.integration?.detail ?? [] }))
@@ -2550,7 +2700,9 @@ function recordRun(repo, name, options, held) {
   }
   let agent;
   let model;
-  const partial = Boolean(options.case?.length);
+  // A run of some packages only: those --case names, or those --affected
+  // picks. Either way it is a partial run in everything that follows.
+  const partial = Boolean(options.case?.length) || options.affected === true;
   const list = (ids) => ids.join(', ');
   let plan;
   // Inside a loop that needs a final run, a full run is a screen run or the
@@ -2661,25 +2813,33 @@ function recordRun(repo, name, options, held) {
     model = options.model ?? ('model' in decided ? decided.model : harness.model) ?? undefined;
     plan = { attempts: options.attempts ?? 1, pass_rule: 'all', agent: agent ?? null, model: model ?? null, source: 'trial' };
   }
-  if (side !== 'base') {
-    const undeclared = planNeeds([], ready, model).undeclared;
+  // Said of the packages that run: with --affected they are known only once
+  // the images are built.
+  const undeclaredNote = (items) => {
+    if (side === 'base') return;
+    const undeclared = planNeeds([], items, model).undeclared;
     if (undeclared.length && !plan?.uniform) {
       planWarnings.push(`${declare(undeclared)} no live dependency although the agent runs with model ${model}, so ${they(undeclared)} ran once.`);
     }
-  }
+  };
+  if (!options.affected) undeclaredNote(ready);
   // A run that calls a model, through a package with a live dependency or
   // with a model the agent runs with, costs the user money. Before any checks
   // confirmation of this export records the user's plan, that spending is
   // the user's decision too: --approved-by and --ref record who approved it
   // and where. eval review lists such runs.
-  const modelCalling = executes && (Boolean(model) || ready.some(liveCase));
+  // With --affected the approval is asked for the packages that run, once
+  // they are known, and never for a run that runs nothing.
   const approval = options.approvedBy !== undefined ? { by: options.approvedBy.trim(), ref: options.ref.trim(), at: new Date().toISOString() } : null;
-  if (modelCalling && !confirmation.latest && !approval) {
-    const live = ready.filter(liveCase).map((item) => item.id);
+  const costGate = (items) => {
+    const modelCalling = executes && (Boolean(model) || items.some(liveCase));
+    if (!modelCalling || confirmation.latest || approval) return;
+    const live = items.filter(liveCase).map((item) => item.id);
     throw blocked('What this run costs is not approved.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
       model: model ?? null, live,
       message: `This run calls a model (${[...(model ? [`model ${model}`] : []), ...(live.length ? [`${declare(live)} a live dependency`] : [])].join('; ')}) and no checks confirmation of this Spec export records the user's plan yet, so its cost is the user's decision: --approved-by NAME --ref REF records who approved it and where they said so. \`eval review\` lists such runs for the user.` }]);
-  }
+  };
+  if (!options.affected) costGate(ready);
   // The attempts each package makes in this run. A trial makes one unless
   // --attempts says, and inside a loop it follows the loop's plan as a
   // partial run does.
@@ -2709,9 +2869,10 @@ function recordRun(repo, name, options, held) {
   // How many packages run at the same time, and the packages that run alone
   // whatever that number is, each with why.
   const jobs = executes ? jobsOf(options, tools) : null;
-  const alone = new Map(jobs?.value > 1 ? order.map((item) => [item.id, aloneReasons(item.directory, item.dependencies, jobs)]).filter(([, reasons]) => reasons.length) : []);
+  const aloneOf = (items) => new Map(jobs?.value > 1 ? items.map((item) => [item.id, aloneReasons(item.directory, item.dependencies, jobs)]).filter(([, reasons]) => reasons.length) : []);
+  let alone = aloneOf(order);
   // Which host variables Harbor may read for these packages.
-  const host = hostEnvironment(order.map((item) => item.directory), options);
+  let host = hostEnvironment(order.map((item) => item.directory), options);
   // The start code rebuilt outside the project, before any run folder: a
   // rebuild that does not give the start code is refused, and so is an
   // environment that would read the working directory by a path of its own.
@@ -2723,6 +2884,8 @@ function recordRun(repo, name, options, held) {
     }
   }
   const rebuilt = options.atStart ? rebuildStart(repo, name, pin, held) : null;
+  // A package builds from the rebuilt code with the kit as it is now.
+  if (rebuilt) overlayCurrent(repo, rebuilt.tree);
   // The code this run executes: the rebuilt start code, whose snapshot is the
   // loop's start code, or the working directory. Its patch, which restores
   // what the commit does not hold, is written before the run folder: a base
@@ -2742,6 +2905,130 @@ function recordRun(repo, name, options, held) {
     throw blocked('The code of this base record could not be saved.', repo, name, [{ code: 'code_unrestorable', kind: 'technical', owner: 'agent', layer: 'code',
       message: `code.patch could not be written (${patchError}), so the code of this base record could not be restored from its commit, and no loop could start from it.` }]);
   }
+  // The package and kit files this run executes, as they are at its start.
+  const evalStart = evalSnapshot(repo, name);
+  // The code, the packages and the kit are watched from here on, before any
+  // image is built: an edit made while the images below build, even one put
+  // back, shows as a change during the run, so no build identity is taken
+  // for code the run's snapshot does not describe.
+  const look = executes ? watchRun(repo, name, code.snapshot, evalStart, rebuilt) : null;
+  // The build identity of every package this run could run, those it leaves
+  // out included, worked out before the run gets a folder: the image of each
+  // build a package declares, built here from the code the run executes, and
+  // the host files its environment mounts. A run that executes nothing
+  // builds nothing. The identity is recorded beside the results and decides
+  // nothing about them: the same code stays the whole repository's digest.
+  if (executes) progress(`building the images of ${runnable.length} ${runnable.length === 1 ? 'package' : 'packages'} to read ${runnable.length === 1 ? 'its' : 'their'} build identity`);
+  const identity = executes ? packageIdentities(repo, runnable, { tree: rebuilt?.tree ?? repo, timeout: options.timeout ?? 30 }) : null;
+  if (identity) progress(`build identity: ${identity.builds} ${identity.builds === 1 ? 'build' : 'builds'} in ${identity.seconds} s`);
+  const buildDigest = identity ? buildDigests(identity.identities) : null;
+  const digests = Object.fromEntries(cases.map((item) => [item.id, item.task_digest]));
+  // What the run executes of each package, which leaves the fixtures out.
+  const runDigests = casesDigests(cases).run_digest;
+  // A package may name its own adapter in a harness.json at its root; it
+  // runs with that one whatever the plan's agent is, and its run_digest
+  // covers that file.
+  const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
+  // The reference of a package among the runs before this one, as the
+  // package, the plan, Harbor and its build identity are in this run.
+  const referenceFor = (item) => referenceOf(runs, earlier, item, { task: digests[item.id] ?? null, run: runDigests[item.id] ?? null, agent: agentOf(item), model,
+    harbor: tools.harbor, build: buildDigest?.[item.id] ?? null });
+  // How this run chose its packages: by name (--case), by their build
+  // identity (--affected), or not at all.
+  const selection = options.affected ? 'affected' : options.case?.length ? 'case' : null;
+  // --affected, with the identities known and before anything is spent: no
+  // approval, folder or index entry yet. A package is not affected when its
+  // build identity decides and it has a reference: its containers are made
+  // of what they were made of in that run, so the run leaves it out and
+  // names the reference. Every other package is affected and runs, with why:
+  // the reasons its identity does not decide, or no_reference. A package
+  // left out gets no result from this run: its reference holds results of
+  // the code that run ran.
+  let notRun = [];
+  let affectedNow = [];
+  if (options.affected) {
+    const pool = sameCodeResults(repo, runs, spec.sha256, earlier);
+    const judged = ready.map((item) => {
+      const facts = identity.identities[item.id];
+      const reference = facts?.decides ? referenceFor(item) : null;
+      return { item, reference, reasons: !facts?.decides ? facts?.reasons ?? [] : reference ? [] : ['no_reference'] };
+    });
+    const affected = judged.filter((entry) => !entry.reference);
+    notRun = judged.filter((entry) => entry.reference).map(({ item, reference }) => ({ case: item.id, reason: 'not_affected', reference: reference.run.run_id,
+      // Whether the reference ran the code this run is of, the code as it
+      // is now or, with --at-start, the start code, by the identity of the
+      // whole repository: only then are its results results of that code.
+      // null when that cannot be told.
+      same_code: sameCode(reference.run.code_snapshot, code.snapshot, repo),
+      build_digest: buildDigest[item.id], premise: identity.identities[item.id].premise,
+      // Every result the ledger holds for this package, agent and model
+      // under this build identity, failures first: a reference that passed
+      // does not hide a failure another run found on the same build. The
+      // agent is the one the package ran with, as for its reference: a
+      // ledger entry names the agent of its run, which a package with an
+      // adapter of its own does not run with.
+      earlier: pool.filter((entry) => entry.case === item.id && entry.build_digest === buildDigest[item.id] && agentIn(entry.run, item.id) === (agentOf(item) ?? null) && entry.model === (model ?? null)
+        && samePackage(entryDigests(entry), { task: digests[item.id] ?? null, run: runDigests[item.id] ?? null }))
+        .map((entry) => ({ run_id: entry.run_id, attempt: entry.attempt, check: entry.check, result: entry.result, ...(entry.lost ? { lost: true } : {}) }))
+        .sort((a, b) => (a.result === 'fail' ? 0 : 1) - (b.result === 'fail' ? 0 : 1)) }));
+    // A run that runs nothing, or that would run everything, is not made:
+    // it writes no record and spends nothing. Whether the code or a package
+    // moved while the images were built is said, since the identities were
+    // then taken from something other than the code as it is now.
+    if (!affected.length || !notRun.length) {
+      const seen = look();
+      const movedNow = seen.code || Object.keys(seen.packages).length > 0 || seen.kit.length > 0;
+      const none = !affected.length;
+      // A reference that ran other code holds no result of this code; one
+      // that ran this very code does.
+      const elsewhere = notRun.filter((entry) => entry.same_code !== true);
+      // The same run without --affected, of the same kind and code.
+      const whole = ['run', 'start', ...(trial ? ['--trial'] : []), ...(options.atStart ? ['--at-start'] : [])];
+      const waiting = skipped.length;
+      return {
+        run_id: null, directory: null, side, scope: 'partial', selection, role: null, execution_status: 'not_run', outcome: none ? 'nothing_affected' : 'all_affected', verdict: null,
+        // The code the identities were taken from is named as what it is:
+        // with --at-start that is the start code, rebuilt, and no result
+        // on it is a result of the code in the working directory.
+        summary: none
+          ? `${rebuilt ? 'The start code, which --at-start rebuilds,' : 'The code as it is now'} changes the build identity of no package against the runs that hold their results (${listed([...new Set(notRun.map((entry) => entry.reference))])}), so nothing was run. ${elsewhere.length
+            ? `${listed(elsewhere.map((entry) => entry.case))} ${elsewhere.length === 1 ? 'has' : 'have'} no result on ${rebuilt ? 'the start code' : 'this code'}: ${listed([...new Set(elsewhere.map((entry) => entry.reference))])} ran other code.${rebuilt ? '' : ' Acceptance needs a full run on this code.'}`
+            : rebuilt ? 'Those runs ran the start code, so the results they hold are results of the start code, and of no change made since.'
+              : 'Those runs ran the code as it is now, so the results they hold are results of this code. Only a full run among them can be accepted.'}`
+          : `Every package ${trial ? 'this trial would run' : 'that is ready'} is affected (${listed(affected.map((entry) => `${entry.item.id}: ${entry.reasons.join(', ')}`))}), so --affected would run them all and nothing was run. \`${whole.join(' ')}\` runs the same packages${trial ? '' : ' as a full run'}.`,
+        cases: [], not_run: notRun, affected: affected.map((entry) => ({ case: entry.item.id, reasons: entry.reasons })), skipped: [...skipped, ...notRun],
+        warnings: [...evals.warnings, ...planWarnings,
+          ...(movedNow ? ['The code or the eval packages changed while the images were built, so the build identities do not describe one version of them: run it again.'] : [])],
+        ...(movedNow ? { changed_during_build: true } : {}),
+        run_plan: plan, usage: { identity_seconds: identity.seconds }, build_digest: buildDigest, identity: identityFacts(identity.identities),
+        ...(side !== 'base' ? { tier, in_loop: inLoop } : {}), unverified_by: ['partial'],
+        // What the suggested run can come to is said as it is: a trial
+        // never passes, nor does a full run that leaves a package out.
+        suggestion: none ? null : { command: ['run', 'start', name, '--repo', repo, ...whole.slice(2)],
+          why: trial ? 'every package the trial would run is affected, so the trial without --affected runs the same packages; a trial never passes'
+            : `every ready package is affected, so a full run runs the same packages${waiting ? `; ${waiting} other ${waiting === 1 ? 'package does' : 'packages do'} not run yet, so it cannot pass` : ''}` },
+      };
+    }
+    // The packages that run, in the order that shows a failure soonest:
+    // first those with a gating check that failed at the baseline, which the
+    // change is expected to turn, then those with a failure in the ledger of
+    // this Spec export, then the rest, each group in its own order.
+    const gatingIds = (item) => new Set(item.checks.filter((check) => check.role === 'gating').map((check) => check.id));
+    const failedAtBase = (item) => Boolean(base?.is_baseline) && (base.cases ?? []).some((entry) => entry.id === item.id)
+      && readResults(path.join(runs, base.run_id, item.id), item.checks).some((entry) => entry.role === 'gating' && entry.result === 'fail');
+    const failedBefore = new Set(pool.filter((entry) => entry.result === 'fail').map((entry) => checkKey(entry.case, entry.check)));
+    const rank = (item) => (failedAtBase(item) ? 0 : [...gatingIds(item)].some((check) => failedBefore.has(checkKey(item.id, check))) ? 1 : 2);
+    const ranked = affected.map((entry) => ({ item: entry.item, rank: rank(entry.item) }));
+    ready = [0, 1, 2].flatMap((group) => ranked.filter((entry) => entry.rank === group).map((entry) => entry.item));
+    order = ready;
+    affectedNow = ready.map((item) => ({ case: item.id, reasons: affected.find((entry) => entry.item === item).reasons }));
+    alone = aloneOf(order);
+    host = hostEnvironment(order.map((item) => item.directory), options);
+    skipped.push(...notRun);
+    undeclaredNote(ready);
+    costGate(ready);
+    progress(`affected: ${ready.length} of ${ready.length + notRun.length} packages run (${ready.map((item) => item.id).join(', ')}); ${notRun.length} not run`);
+  }
   const started = new Date();
   const unfinished = unfinishedRuns(runs);
   // Each run gets a folder of its own; two runs in the same second never share one.
@@ -2760,10 +3047,6 @@ function recordRun(repo, name, options, held) {
     patch = 'code.patch';
   }
   const snapshot = { ...code.snapshot, ...(patch ? { patch } : {}) };
-  // The package and kit files this run executes, as they are at its start.
-  const evalStart = evalSnapshot(repo, name);
-  // A package builds from the rebuilt code with the kit as it is now.
-  if (rebuilt) overlayCurrent(repo, rebuilt.tree);
   const warnings = [...evals.warnings, ...planWarnings];
   if (unproved.length) {
     warnings.push(`${unproved.join(', ')} changed since ${unproved.length === 1 ? 'its' : 'their'} last \`eval check\`, so this baseline skips ${unproved.length === 1 ? 'it' : 'them'}, and a loop does not start on it.`);
@@ -2775,9 +3058,6 @@ function recordRun(repo, name, options, held) {
     warnings.push(`code.patch could not be written (${patchError}), so the code of this run cannot be restored: its commit does not hold the uncommitted files.`);
   }
   if (code.snapshot.commit === null && code.snapshot.changed_files === null) warnings.push('This is not a Git repository, so the code of this run is not pinned.');
-  const digests = Object.fromEntries(cases.map((item) => [item.id, item.task_digest]));
-  // What the run executes of each package, which leaves the fixtures out.
-  const runDigests = casesDigests(cases).run_digest;
   // The expected result of every declared check, including packages not
   // connected yet: what the change is expected to do is fixed before the
   // code changes, whether or not the package could run. declared says
@@ -2788,18 +3068,16 @@ function recordRun(repo, name, options, held) {
       : { case: item.id, check: check.id, expected: 'any', reason: 'No expectation was declared before the baseline ran.', declared: false };
   })) : side === 'base' ? [] : null;
   const loopRef = side !== 'base' && loop ? { started_at: loop.started_at, baseline: loop.baseline, start_code: loopStartCode(repo, name, loop) } : null;
-  const scope = options.case?.length ? 'partial' : 'full';
-  // A package may name its own adapter in a harness.json at its root; it
-  // runs with that one whatever the plan's agent is, and its run_digest
-  // covers that file.
-  const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
+  const scope = partial ? 'partial' : 'full';
   const ownAgents = Object.fromEntries(order.filter((item) => agentOf(item) !== agent).map((item) => [item.id, agentOf(item)]));
   const checkSteps = Object.fromEntries((executes ? order : []).map((item) => [item.id, stepLayout(item.directory, item.checks)]).filter(([, layout]) => layout.steps.length));
   // The run index learns of this run before Harbor starts: if its folder or
   // run.json goes, it still counts.
-  appendRunIndex(runs, { event: 'start', run_id: runId, started_at: started.toISOString(), side, scope, role,
+  appendRunIndex(runs, { event: 'start', run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
     loop: side === 'base' ? null : loopRef, spec: spec.sha256, code: { identity: codeIdentity(snapshot, repo), snapshot },
-    cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests, agent: executes ? agent ?? null : null,
+    cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests,
+    // Kept here too, so a run whose record is lost still says what it built.
+    ...(buildDigest ? { build_digest: buildDigest } : {}), agent: executes ? agent ?? null : null,
     model: executes ? model ?? null : null, attempts: executes ? Object.fromEntries(order.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
     ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
     gating: Object.fromEntries(order.map((item) => [item.id, item.checks.filter((check) => check.role === 'gating').map((check) => check.id)])),
@@ -2825,7 +3103,6 @@ function recordRun(repo, name, options, held) {
   // code, the packages and the kit are read again, by content and by when
   // each file was last written, for every package of the wave: an edit put
   // back before the run ends still shows.
-  const look = executes ? watchRun(repo, name, code.snapshot, evalStart, rebuilt) : null;
   const codeMoves = [];
   const packageMoves = {};
   const kitMoves = new Set();
@@ -2881,10 +3158,14 @@ function recordRun(repo, name, options, held) {
   const status = options.unavailable ? 'not_run' : !executes ? 'blocked'
     : outcomes.every((outcome) => outcome.execution.status === 'completed') ? 'completed' : 'error';
   // The run's own minutes, from its start to its end, and the sums of its
-  // attempts: their minutes and what the adapter reported they used.
+  // attempts: their minutes and what the adapter reported they used. The
+  // builds made for the build identities before the start count too
+  // (identity_seconds): Harbor's own builds, which then find their layers
+  // built, were always part of a run's minutes.
   const finished = new Date();
   const attemptUsage = usageOf(outcomes.flatMap((outcome) => outcome.attempts));
-  const usage = { minutes: tenths(minutesBetween(started.toISOString(), finished.toISOString()) ?? 0), attempt_minutes: attemptUsage.minutes,
+  const usage = { minutes: tenths((minutesBetween(started.toISOString(), finished.toISOString()) ?? 0) + (identity ? identity.seconds / 60 : 0)),
+    ...(identity ? { identity_seconds: identity.seconds } : {}), attempt_minutes: attemptUsage.minutes,
     attempts: attemptUsage.attempts, reported: attemptUsage.reported, ...Object.fromEntries(USAGE_KEYS.map((key) => [key, attemptUsage[key]])) };
   // With a model, an adapter that reports nothing leaves the cost unknown.
   const silent = executes && model ? outcomes.filter((outcome) => outcome.usage.reported === 0
@@ -2908,8 +3189,20 @@ function recordRun(repo, name, options, held) {
   if (uncosted.length) {
     warnings.push(`The adapter reported no cost for ${list(uncosted)}, so the loop's cost cap of ${shownCost(cap)} cannot be enforced for ${they(uncosted)}: the budget counts only the cost an adapter reports.`);
   }
+  // Every full run that completed without the code or a package changing
+  // checks the choice --affected would have made for it, against the runs
+  // before it: a package it would have left out whose result changed is a
+  // miss, said here and to the loop. It changes nothing else.
+  const checked = identity && scope === 'full' && status === 'completed' && !moved && !packagesMoved
+    ? selectionCheck(outcomes, (id) => (identity.identities[id]?.decides ? referenceFor(cases.find((item) => item.id === id)) : null)) : null;
+  for (const miss of checked?.misses ?? []) {
+    warnings.push(`${miss.case}: the result of ${miss.checks.map((entry) => `${entry.check} (${entry.before} in ${miss.reference}, ${entry.after} here)`).join(', ')} changed although the build identity of the package did not. A run of the affected packages only (--affected) would have left ${miss.case} out with the earlier result.`);
+  }
   const record = {
     schema_version: '1.0', run_id: runId, side, scope,
+    // How a partial run chose its packages: case (--case) or affected
+    // (--affected). A full run has none.
+    ...(selection ? { selection } : {}),
     // screen or final inside a loop that needs a final run, trial for a trial
     // inside a loop; otherwise null. A final run names its screen run and the
     // order its packages ran in.
@@ -2946,6 +3239,19 @@ function recordRun(repo, name, options, held) {
     // leaves the fixtures out, and decides whether two runs ran the same
     // package.
     code_snapshot: snapshot, task_digest: digests, run_digest: runDigests,
+    // The build identity of every package the run could run, whether it ran
+    // or not: build_digest covers the images its environment builds and the
+    // host files it mounts, null when a build gave no image, when it builds
+    // nothing, or when its environment takes nothing from the project, so
+    // that it could not follow the code; build_identity
+    // names them, and says whether the identity decides (decides) and why
+    // not (reasons). Paths are relative to the package, the kit or the
+    // project. Neither takes part in what counts as the same code or package.
+    ...(identity ? { build_digest: buildDigest, build_identity: identity.identities } : {}),
+    // What a full run shows of the choice --affected makes (selectionCheck):
+    // the packages it would have left out, and those among them whose result
+    // changed. It changes no verdict.
+    ...(checked ? { selection_check: checked } : {}),
     // The files behind each task digest, so a report can name what changed.
     eval_snapshot: { packages: evalStart.packages, kit: evalStart.kit, ...(packagesMoved ? { changed_during_run: changedDuring } : {}) },
     // The user's checks confirmation of the packages this run ran, or null.
@@ -3030,7 +3336,9 @@ function recordRun(repo, name, options, held) {
     record.verdict = moved || packagesMoved ? 'unverified' : gating.some((entry) => entry.after === 'fail') ? 'fail'
       : tripped.length || trial ? 'unverified'
         : record.scope === 'full' && status === 'completed' && !skipped.length && gating.length && gating.every((entry) => entry.after === 'pass') ? 'pass' : 'unverified';
-    if (trial && !moved && !packagesMoved && gating.length && gating.every((entry) => entry.after === 'pass')) record.trial_gating_passed = true;
+    // A trial says that every gating check passed only when it ran every
+    // package: one that left a package out has no result of its checks.
+    if (trial && record.scope === 'full' && !skipped.length && !moved && !packagesMoved && gating.length && gating.every((entry) => entry.after === 'pass')) record.trial_gating_passed = true;
     // The comparison holds only when both sides ran the same way. It is shown,
     // not enforced: the verdicts stay as they are. A partial run makes one
     // attempt of each package unless --attempts says otherwise. Inside a loop
@@ -3062,6 +3370,9 @@ function recordRun(repo, name, options, held) {
   const runJson = path.join(directory, 'run.json');
   writeJSON(runJson, record);
   appendRunIndex(runs, { event: 'finish', run_id: runId, execution_status: status, verdict: record.verdict, minutes: usage.minutes,
+    // A miss of the selection check is kept here too: it refuses --affected
+    // in its loop, and must go on doing so when the record of the run is lost.
+    ...(checked?.misses.length ? { selection_check: checked } : {}),
     run_json: digest(readFileSync(runJson)) });
   // Inside a loop, a full head run writes its report at once, with Result
   // and Changes taken from the records.
@@ -3111,11 +3422,19 @@ function recordRun(repo, name, options, held) {
     ...(tripped.length ? { loop_ended: { reason: 'tier_changed', cases: tripped } } : {}),
   };
   return {
-    run_id: runId, directory, side, scope: record.scope, role, execution_status: status, verdict: record.verdict,
+    run_id: runId, directory, side, scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
+    // A run of the affected packages says in one fixed sentence how much of
+    // the change it ran: of every package of the change, those it left out
+    // and those that cannot run yet alike (skipped). not_run names the ones
+    // it left out as not affected.
+    ...(options.affected ? { summary: `ran ${outcomes.length} of ${outcomes.length + skipped.length} packages; ${skipped.length} not run; this is not a pass`,
+      not_run: notRun, affected: affectedNow } : {}),
     is_baseline: record.is_baseline, baseline: record.baseline, base_run: record.base_run ?? null, baseline_unavailable_reason: record.baseline_unavailable_reason,
     cases: record.cases, skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
     ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
     host_env: record.host_env, ...(approval ? { cost_approval: approval } : {}),
+    ...(identity ? { build_digest: buildDigest, identity: identityFacts(identity.identities) } : {}),
+    ...(checked ? { selection_check: checked } : {}),
     ...(side !== 'base' ? { tier } : {}), ...(tripped.length ? { tier_changed: record.tier_changed } : {}), ...(report ? { report } : {}),
     ...(trial && record.trial_gating_passed ? { trial_gating_passed: true } : {}),
     unverified_by: unverifiedBy,
