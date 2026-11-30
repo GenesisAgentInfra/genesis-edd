@@ -155,6 +155,10 @@ export function workflowStatus(repo, name) {
   }
   const phase = status?.phase ?? null;
   const running = phase === 'live' || phase === 'closing';
+  // The change is accepted and its loop ran on another machine: only the
+  // committed acceptance is here, so the proofs and the baseline it rests on
+  // are not wanted again.
+  const acceptedElsewhere = status?.situation?.local_records === false;
   const ofExport = Boolean(status && handoff && status.loop?.spec === handoff.id);
   let lock = null;
   if (records) {
@@ -316,7 +320,8 @@ export function workflowStatus(repo, name) {
       action(cmd('eval', 'sync'), { satisfies: ['shared_code_matches_kit'], effect: editingEndsLoop ? 'ends_loop' : null, cases: packages.shared_code_mismatch });
     }
     if (checkable.length) {
-      action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...toolCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable });
+      action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...toolCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
+        ...(acceptedElsewhere ? { needed: false, note: 'the change is accepted, and its proofs were recorded where the loop ran; proving the packages here is optional' } : {}) });
     }
   }
   if (handoff && cases.length) {
@@ -343,8 +348,9 @@ export function workflowStatus(repo, name) {
     const offCode = Boolean(pin) && sameCode(code, pin.start, repo) !== true;
     const lightExisting = evals.tier?.readiness === 'light' && project.mode === 'existing';
     // A baseline is wanted while none stands for the packages, the plan and
-    // the start code as they are now.
-    const needed = baselineGaps.length > 0 || (Boolean(pin) && baseline?.recorded?.on_start_code === false);
+    // the start code as they are now, unless the change was accepted on
+    // another machine.
+    const needed = !acceptedElsewhere && (baselineGaps.length > 0 || (Boolean(pin) && baseline?.recorded?.on_start_code === false));
     // Code the user accepted for this export holds the change: a base record
     // on it would describe the change, not the code before it. `run start`
     // refuses it the same way, outside --at-start.
@@ -430,6 +436,12 @@ export function workflowStatus(repo, name) {
     } else if (phase === 'ended' && status.ended?.reason === 'stop_budget') {
       action([...loopCmd('budget'), '--max-iterations', '<n>', '--by', '<user>', '--ref', '<where they said so>'], { by: 'user', satisfies: ['budget_stops_loop'],
         needs: ['user consent: a new budget, which lets this loop go on'] });
+    }
+    // A loop that ended without an acceptance that covered it still takes the
+    // user's refusal, while none is recorded for it and loop.json can keep it.
+    if (phase === 'ended' && (!status.accepted || status.acceptance?.outdated) && !status.declined && !status.loop?.recovered_from) {
+      action([...loopCmd('decline'), '--by', '<user>', '--ref', '<where they said so>'], { by: 'user', satisfies: ['user_accepts'], needs: ['user consent: declining this loop'], needed: false,
+        note: 'records the refusal and the run it is of; the loop has ended already' });
     }
     action([...loopCmd('tests'), '--command', '<text>', '--exit-code', '<n>'], { satisfies: [], note: 'records the project\'s own test run as the agent\'s record', needed: false });
   }

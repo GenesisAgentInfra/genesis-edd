@@ -8,24 +8,43 @@ with the checks the user confirmed, and ends when they change.
 
 ## Who reviews
 
-The default reviewer is a fresh context, for example a subagent, given
-`reviewer_brief` from `eval review` and nothing else. A person, or two
-reviewers, is at least as independent and is fine too. Whoever reviews is
-`review`, provided they did not write the checks and wrote their
+The default reviewer is a fresh context, for example a subagent. It starts
+with `reviewer_brief` from `eval review` and nothing else. `questions` and
+`review_template` reach it only once `eval check` has proved its
+counterexamples: the notes a template carries describe the verifier. A
+person, or two reviewers, is at least as independent and is fine too. Whoever
+reviews is `review`, provided they did not write the checks and wrote their
 counterexamples without reading the verifier. Say who reviewed in
 `review.note`. When you review alone, as a separate pass, mark what you write
 `self-review`, never `review`. The user is told which lines rest only on a
 self-review (`self_review_only`, `self_review_verdict`).
+
+Reading the verifier cannot be undone. A reviewer who has read it, in an
+earlier review of this change included, can still give verdicts. A line that
+needs a new counterexample goes to a reviewer who has not read it: each round
+that adds such lines needs a fresh reviewer for them, or the counterexample
+is `self-review`.
 
 `reviewer_brief` gives these:
 
 - `first`: what to write before reading the verifier;
 - `then`: what to answer after it;
 - `lines`: the lines that need a counterexample;
-- `give`: the Spec, each package's `checks.json`, the environment files, the
-  kit's `PROJECT.md` and `environment/`, the author's pass fixtures and, in
-  the light tier, the evidence the baseline left;
-- `withhold`: `tests/test.sh`, `tests/shared/` and the kit's `verifier/`.
+- `give`: what the reviewer reads from the start. The Spec; each package's
+  `checks.json`, `instruction.md`, `task.toml`, environment files and the
+  author's pass fixtures; the kit's `PROJECT.md`, `harness.json`, adapter and
+  `environment/`; and, in the light tier, what the evaluated program wrote
+  at the baseline, which is each attempt's `agent/` folder;
+- `withhold`: what says how the checks judge, kept from the reviewer until
+  `eval check` has proved the counterexamples. The rest of a package's
+  `tests/` and of each step's `tests/` (the verifier, its shared code, code
+  tests, judges, the author's other fixtures), but not a reviewer's own
+  counterexamples or the shipped helper; `Task.md`; the kit's `verifier/`;
+  what `eval check` and the runs recorded (`checks/`, the probe's output
+  included, and the rest of `runs/`); and `review.json` and
+  `confirmed.json`, whose notes describe the verifier.
+
+How a fixture is written is in [verifier.md](verifier.md), under Fixtures.
 
 ## What a review holds
 
@@ -133,8 +152,9 @@ accept means the package needs work: fix the check and prove it, or move a
 line no program can judge into `scenario.manual`. Then review again. Write
 the note of a `weaker` or `stronger` verdict so the user can decide from it
 alone: which results the check lets through, or rejects, that the line does
-not. Also say whether every check that passes when something is not found
-carries `"absence": true`.
+not. Say in `review.note` whether every check that passes when something is
+not found carries `"absence": true`, and name one that does not in the note
+of its line.
 
 ## review.json
 
@@ -160,8 +180,21 @@ it. A line keeps the verdict confirmed before while what its package checks
 did not change: the check entries of `checks.json`, the rest of `tests/`
 apart from the fixtures, and the kit's `verifier/`. The template carries such
 a verdict (`carried`). `packages` answers, for each package changed since the
-last confirmation, whether its diff loosens a THEN line. An answer goes stale
-when its package changes, but not when only a fixture does.
+last confirmation, whether its diff loosens a THEN line. Before the first
+confirmation no package has changed since one, so the template has no
+`packages`.
+
+An answer goes stale when its package changes, but not when only a fixture
+does. Before the first confirmation that is any edit to what a run executes
+of the package or to the kit, the adapter and the environment included: no
+one has read that diff, so the line is asked again. After a confirmation an
+edit that leaves what the package checks as it was keeps the verdict, and
+the reviewer answers for the diff.
+
+The template also keeps an answer `review.json` already holds from a second
+reader (`review.origin` `review`) for the package as it is, so `questions`
+lists only what is unanswered. Your own answers (`self-review`) stay
+questions.
 
 ## eval review
 
@@ -178,7 +211,8 @@ export. It returns these:
   - who reviewed: `self_review_only`, `self_review_verdict`;
   - what changed since the last confirmation: `changed_since_confirmation`,
     `plan_changed_since_confirmation`, `spec_changed_since_confirmation`,
-    `package_rebound`;
+    `package_rebound` (until a confirmation of the packages as they are
+    recorded it);
   - baselines and runs: `baseline_plan_recorded`,
     `expectation_changed_after_baseline`, `expectation_added_after_baseline`,
     `code_changed_before_baseline`, `trial_before_baseline`,
@@ -187,11 +221,13 @@ export. It returns these:
     `network_undeclared`;
   - hints that decide nothing: `variability_signals`.
 - `must_show`: what the user must see before confirming:
-  - `lines` and `must_decide`;
+  - `lines`, each with the GIVEN and WHEN of its scenario, and `must_decide`;
   - `run_plan`: the tier with its reasons, the agent and model, whether
     attempts are needed (with the proposal and what 1, 3 and 5 attempts rule
     out), the minute estimates, what the CLI does not count, the budget and
-    the cost cap;
+    the cost cap. After earlier loops of the change it says that the budget
+    is the next loop's own (`budget_scope` `new_loop`) and what those loops
+    used (`earlier_loops`);
   - `adapters`, `rebound`, `dependencies`, `code_checks`, `judge_checks`,
     `then_groups`, `recorded_choices` and `ledger`.
 
@@ -203,6 +239,11 @@ export. It returns these:
   whether it covers the packages as they are.
 - `gaps`, `warnings`, `confirm` (what a confirmation needs and which flags it
   takes), `loop`, and `change_lock` when the change is locked.
+
+Where an accepted change has no `checks/` and no `runs/`, as in a clone,
+`eval review` gives the warning `loop status` gives. It asks for no
+counterexample there unless a package or the kit was edited since the
+confirmation.
 
 ## Confirming
 

@@ -7,12 +7,12 @@ import { appendFileSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { checkEval, startRun } from '../src/run.js';
-import { acceptLoop, loopStatus, startLoop as startLoopBare } from '../src/loop.js';
+import { acceptLoop, declineLoop, endLoop, loopStatus, startLoop as startLoopBare } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
 import { reviewEval } from '../src/confirm.js';
-import { AFTER, BEFORE, CHANGE, actionOf, assertGapShape, cli, confirmChecks, connect, readyProject, setResults, startLoop, writeExpectations } from './helpers/edd.js';
+import { AFTER, BEFORE, CHANGE, CONSENT, REF, USER, actionOf, assertGapShape, cli, confirmChecks, connect, readyProject, setResults, startLoop, writeExpectations } from './helpers/edd.js';
 import {
-  EXPECT, inLoop, changeCode, fullRun, FAILURE, SUCCESS, assertStopBudget, assertFinalDue, changePackage, finalsLoop, passingScreen, loopPath,
+  EXPECT, inLoop, changeCode, fullRun, FAILURE, SUCCESS, assertStopBudget, assertFinalDue, changePackage, editApp, exportRevision, finalsLoop, passingScreen, loopPath,
   refusedBeforeRun, assertEnded, blockedWith, refusedWith, editLoop, gapOf, minutesAgo, near, restoreStart, reviewRun,
 } from './helpers/loop.js';
 
@@ -56,6 +56,67 @@ test('loop start refuses a second loop while one runs, starts one after a stop, 
   assert.equal(next.previous.length, 1);
   assert.equal(next.start_from, 'pinned');
   assert.deepEqual(next.start_code, stopped.loop.start_code);
+});
+
+test('a new loop keeps how and when the loop before it ended, with the user\'s decline of it, and that loop\'s minutes stop at its end', (t) => {
+  const project = inLoop(t);
+  const { repo } = project;
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  const run = fullRun(repo);
+  reviewRun(project, run.run_id);
+  exportRevision(project);
+  const ended = loopStatus(repo, CHANGE).ended;
+  assert.equal(ended.reason, 'spec_exported');
+  assert.equal(typeof ended.at, 'string');
+  declineLoop(repo, CHANGE, { ...CONSENT, reason: 'The user wants one more rule.' });
+  restoreStart(project);
+  startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  // The change again, as it was committed in the first loop.
+  editApp(repo, AFTER, 'Stop the success notice when a submission fails');
+  const started = startLoop(repo, CHANGE);
+  // loop.json keeps the end with the loop it replaced: no end was recorded for it, so the one loop status gave is written down.
+  const [kept] = started.loop.previous;
+  assert.deepEqual([kept.started_at, kept.closed, kept.ended], [project.loop.started_at, undefined, { reason: 'spec_exported', at: ended.at }]);
+  assert.equal(kept.declined.run, run.run_id);
+  const [earlier] = started.earlier_loops.loops;
+  assert.deepEqual([earlier.accepted, earlier.ended, earlier.ended_at], [false, 'spec_exported', ended.at]);
+  assert.deepEqual([earlier.declined.by, earlier.declined.ref, earlier.declined.run, earlier.declined.reason], [USER, REF, run.run_id, 'The user wants one more rule.']);
+
+  // The earlier loop's minutes count to its end, not to the start of the loop after it.
+  editLoop(project, (loop) => {
+    loop.previous[0].clock_started_at = minutesAgo(50);
+    loop.previous[0].ended.at = minutesAgo(30);
+  });
+  const second = fullRun(repo);
+  reviewRun(project, second.run_id);
+  const accepted = acceptLoop(repo, CHANGE, { run: second.run_id, ...CONSENT });
+  const [recorded] = accepted.accepted.earlier_usage.loops;
+  near(recorded.minutes, 20);
+  assert.deepEqual([recorded.ended, recorded.declined.run], ['spec_exported', run.run_id]);
+});
+
+test('a loop replaced before loops kept their end is read as ended by the export that followed it', (t) => {
+  const project = inLoop(t);
+  const { repo } = project;
+  exportRevision(project);
+  const exportedAt = loopStatus(repo, CHANGE).ended.at;
+  startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  startLoop(repo, CHANGE);
+  // As an earlier release wrote loop.json: the replaced loop without its end.
+  editLoop(project, (loop) => { delete loop.previous[0].ended; });
+  const closed = endLoop(repo, CHANGE, { reason: 'Another approach is needed.' }).loop_ended;
+  const third = startLoop(repo, CHANGE);
+  assert.deepEqual(third.earlier_loops.loops.map((entry) => [entry.ended, entry.ended_at]), [['spec_exported', exportedAt], ['loop_end', closed.at]]);
+});
+
+test('a loop that stopped on its budget keeps that stop and its time when a new loop replaces it', (t) => {
+  const project = endedOnBudget(t);
+  const { repo } = project;
+  const stop = loopStatus(repo, CHANGE).ended;
+  const started = startLoop(repo, CHANGE, { iterations: 2 });
+  const [earlier] = started.earlier_loops.loops;
+  assert.deepEqual([earlier.ended, earlier.ended_at, earlier.declined], ['stop_budget', stop.at, null]);
+  assert.deepEqual(started.loop.previous[0].ended, { reason: 'stop_budget', at: stop.at });
 });
 
 test('a new loop reports what the earlier loops used and takes the budget it is given', (t) => {

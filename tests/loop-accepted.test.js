@@ -107,14 +107,25 @@ test('loop accept names the accepted application files Git does not hold beside 
   assert.equal(accepted.committed, false);
   assert.equal(accepted.commit, undefined);
   assert.deepEqual(accepted.uncommitted, ['.genesis/edd/.gitignore', `${edd}/accepted.json`, `${edd}/baseline-expectations.json`, `${edd}/reports/`, 'app/handler.txt', 'app/results.json'].sort());
+  // The same files as two lists: the accepted code's, and the change's records.
+  assert.deepEqual(accepted.uncommitted_code, ['app/handler.txt', 'app/results.json']);
+  assert.deepEqual(accepted.uncommitted_records, ['.genesis/edd/.gitignore', `${edd}/accepted.json`, `${edd}/baseline-expectations.json`, `${edd}/reports/`]);
   assert.deepEqual(accepted.needs_user, [{ decision: 'commit, merge or pull request', why: 'The user decides whether and how the accepted change goes into Git.' }]);
   // Nothing is committed for the user.
   assert.deepEqual(git(repo, ['ls-files', '--modified', '--others', '--exclude-standard', '--', 'app']).split('\n').sort(), ['app/handler.txt', 'app/results.json']);
+
+  // The code can go in a commit of its own: the records are then what is left.
+  git(repo, ['add', '--', 'app']);
+  git(repo, ['commit', '-q', '-m', 'Commit the accepted code']);
+  const between = loopStatus(repo, CHANGE).situation;
+  assert.deepEqual([between.committed, between.uncommitted_code, between.uncommitted_records, between.uncommitted],
+    [false, [], accepted.uncommitted_records, accepted.uncommitted_records]);
 
   const all = commit(repo, 'Commit the change, its evals, reports and acceptance');
   const status = loopStatus(repo, CHANGE);
   assert.equal(status.phase, 'done');
   assert.deepEqual([status.situation.committed, status.situation.code_commit, status.situation.uncommitted], [true, all, []]);
+  assert.deepEqual([status.situation.uncommitted_code, status.situation.uncommitted_records], [[], []]);
   assert.deepEqual(status.situation.needs_user, [{ decision: 'merge or pull request',
     why: `The accepted change is committed in ${all.slice(0, 7)}; the user decides whether to merge it or open a pull request.` }]);
   assert.equal(status.suggestion, null);
@@ -175,6 +186,23 @@ test('in a clone without loop.json and the run records, loop status reads the co
   assert.ok(status.warnings[0].startsWith('This machine has no loop.json and no run records of this change: they stay on the machine where the loop ran, and accepted.json is the record of the acceptance.'), status.warnings[0]);
   assert.equal(status.warnings.length, 1, JSON.stringify(status.warnings));
   assert.deepEqual([status.situation.committed, status.situation.code_commit], [true, head]);
+  // What the committed records hold is given: the accepted run's checks with
+  // their result at the baseline and in that run, the strength of the pass,
+  // and the user's checks confirmation.
+  const committed = readJSON(path.join(root, 'accepted.json'));
+  assert.deepEqual(status.checks.map((entry) => [entry.case, entry.check, entry.role, entry.baseline, entry.runs, entry.verdict]),
+    committed.checks.map((entry) => [entry.case, entry.check, entry.role, entry.before, [entry.after], entry.verdict]));
+  assert.equal(status.checks.length, 3);
+  assert.deepEqual(status.strength, committed.strength);
+  assert.deepEqual([status.confirmation.id, status.confirmation.by, typeof status.confirmation.current], [committed.checks_confirmation.id, committed.checks_confirmation.by, 'boolean']);
+  assert.deepEqual(status.tests, committed.project_tests);
+  // workflow status asks for no proof and no baseline here, and suggests neither.
+  const flow = workflowStatus(clone, CHANGE);
+  const check = flow.actions.find((entry) => entry.command[0] === 'eval' && entry.command[1] === 'check');
+  assert.deepEqual([check.needed, typeof check.note], [false, 'string'], JSON.stringify(check));
+  const baselines = flow.actions.filter((entry) => entry.command.includes('--baseline'));
+  assert.ok(baselines.length && baselines.every((entry) => entry.needed === false), JSON.stringify(baselines));
+  assert.ok(flow.suggestion?.command[1] !== 'check' && !flow.suggestion?.command.includes('--baseline'), JSON.stringify(flow.suggestion));
   // Nothing that needs the local records is done here.
   assert.throws(() => acceptLoop(clone, CHANGE, { run: run.run_id, ...DECISION }), (error) => {
     assertGapShape(gapOf(error, 'loop_missing'), { owner: 'user', layer: 'loop' });

@@ -761,7 +761,7 @@ test('the records .gitignore keeps the lines a user added and gains only the bui
   const file = path.join(root, '..', '.gitignore');
   writeFileSync(file, '# Large logs stay local\n*.log\n!keep-me/\n/*/runs/');
   startRun(repo, CHANGE, { baseline: true });
-  const merged = '# Large logs stay local\n*.log\n!keep-me/\n/*/runs/\n/*/checks/\n/*/loop.json\n/*/loop-start.patch\n/*/decisions.jsonl\n__pycache__/\n';
+  const merged = '# Large logs stay local\n*.log\n!keep-me/\n/*/runs/\n/*/checks/\n/*/loop.json\n/*/loop-start.patch\n/*/decisions.jsonl\n/*/evals/*/tests/genesis.sh\n/*/evals/*/tests/shared/\n__pycache__/\n';
   assert.equal(readFileSync(file, 'utf8'), merged);
   setResults(repo, AFTER);
   startRun(repo, CHANGE);

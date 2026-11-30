@@ -22,6 +22,8 @@ class ReportbotAgent(BaseAgent):
         output = (result.stdout or "") + (result.stderr or "")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         (self.logs_dir / "reportbot.log").write_text(f"exit={result.return_code}\n{output}")
-        # The CLI also exits 1 after handling a rejected submission.
-        if result.return_code not in (0, 1) or "Traceback (most recent call last):" in output:
-            raise RuntimeError(f"reportbot exited {result.return_code}: {output}")
+        # 126 and 127: the shell could not start the program. Any other
+        # status, a crash included, is a result of the code: the verifier
+        # reads from the ledger what the program did.
+        if result.return_code in (126, 127):
+            raise RuntimeError(f"reportbot did not start: {output}")

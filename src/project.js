@@ -63,6 +63,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:5bb03c4d492792be8498845b79b50593f3cac3d191bc0717620b0f913733f872',
     'sha256:fd565bd5caf5b245490ad42877f15b860b5fa19784b00e4d94325503aa270338',
     'sha256:623136ec69bba22784e4bc82ec94cfff9fda331874a39c326aef0604922df191',
+    'sha256:65a914f5f4c70bfb05990d84e8309b71bf0b42919be40faa206395440ceaf048',
   ],
   'agent-spec/scripts/run.mjs': ['sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
   'write-eval/SKILL.md': [
@@ -73,11 +74,13 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:87be146556882da7a407d04acb24421ebe392c9d7aae689c97d73584c197e07d',
     'sha256:675229d3b4bdf676d0b8fd25ef6cfb85c709a25cbe78306774f478a7b1e9bfd5',
     'sha256:cad5ef77d6634b22dd1badcad19075892b55ce4bf34c2892eaa21fa04a8d015d',
+    'sha256:932a7620049c5328672cdac7f484342c419b6f140e6c0a95d08a955705143012',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
     'sha256:d3b6a64a7a87de2785377f2f08374515ca822798c5e6244155aeb5fd4f1c41de',
     'sha256:a23eb196a3015ee88b5ee05294ab5680edf51ad10f24683bb6bd65e106382aa7',
+    'sha256:4e0d9734535b2a50dece54d593f80a8b6774528858bfa9c09fd8407bf6e2e5c5',
   ],
   'run-eval/SKILL.md': [
     'sha256:ffb9e10f3f25bffc007ed9381df23cb3d1e31b64dc8088352302158215f75ba7',
@@ -89,6 +92,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:9e3f1fc5a30250626efd6aa149966e98a7c6155599eb381cf7f38ecd98f65f80',
     'sha256:c4a1f6b745ec72123905e48863519698d5b423bb0620708a4b5ddff0ad496662',
     'sha256:773f7b648124d54adaaa560eddfdafb09c74d20513af543ceda445d2c1c15013',
+    'sha256:03db1f642182b4a4bb2df0cb4cf76183fc2c550f0ba9dc474d849cb57dc971f7',
   ],
   'run-eval/references/run-records.md': [
     'sha256:0f2bafd0cf20299e5ab7d0f28ffbdbc657450d986d56cd708352ec1e761c5c61',
@@ -99,6 +103,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:7f402c9906fe836e36cc56dc5af0b6585a976dff37e895a7ca0e3ca1ee202a9d',
     'sha256:8989ddf78fdf04961097093226aff8c008d6f5edbfca1428e5581c2409e21e16',
     'sha256:363285b7a55092afce817558294f41352c856dd7198ff6e09508698bc3eeae93',
+    'sha256:86fb100fa97266203d14722d974b8ae8720a6f4fe0155493392a8487f82bcc83',
   ],
   'write-eval/references/harbor.md': [
     'sha256:560385a1e4ac0c91e0a1699c52b15ef5038181ec6cc9cf3e47bedaedebbabbfa',
@@ -106,15 +111,18 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:ba2a636a5a9b63c032e89d61a831c30ae2d4dcb66dcb0daaaad9aec4b7cb0e99',
     'sha256:3ef7c497b7c9fe45e3e72b9062f163e243b25b46d83ef59c2266720f9d6378bb',
     'sha256:9916303b5193a5db63a73424be1dd5ca01129268e8c7e995f4ab0a8bd3507ee2',
+    'sha256:93a3d8f51e60bb85c764812f216183a966d5106ddac9ef621af87c38eddcb141',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
     'sha256:769c96e74910964b847d3ac0abc8fb1368b1a7c65b12e02902a31e3ca1e226c1',
+    'sha256:21c120695f0e346e9f4f934e412d5e9f924be18e283b370bde89a851ced88386',
   ],
   'write-eval/assets/genesis.sh': ['sha256:c990c8dd5f3c582fc48b6012ad0b5a54ea5e4ff1e2af1fb511ccb826bfd1e366'],
   'write-eval/references/verifier.md': [
     'sha256:e39ea228b886880a82e39b1289db236ac8f454ed489219a0efe4739a2792d95a',
     'sha256:7b3e5904b3cf5deb3e99d89f64353fb0604fb14bd6b6d790acd1a81f707b3f48',
+    'sha256:8dc75c26c057374faa40a2f34c14fb0340a546e90203ecbcba893be68309f330',
   ],
   'write-eval/references/environment.md': [
     'sha256:50b827232d9df5f55ed603fc8d670440f5cd877b33f581b82aa7ee0768aaa964',
@@ -130,10 +138,12 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:1e9e8d9d5d2b3b444fb229160fc26c9734dd5ebb4b4a4cb55d17c73b776eb9a4',
     'sha256:22ad58395c3ebcb7e3fd7f80e1cc133ced5465f29c6fd2c9afe8bd4ef2a64968',
     'sha256:8997cedd6d6ef680612c2c7e0998533b539c5d38c6a4d6e555615f72731a1638',
+    'sha256:d7eb44a8a4b3fef1dea09bf7918e191b0274b9fa80243c160f23fb0d6c7826a0',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
     'sha256:fed6186d87e5e8b7682cb726639ae9337248b3284834f4a5ba4f5c3df64005a3',
+    'sha256:846036f466d4294c74adeac22c87a3ebf0432e4f8845b5d1f32ecd929fe8ce18',
   ],
   'agent-spec/references/spec-format.md': [
     'sha256:b0945ecd8c3ed0d0f7ddcfd13a0ce69433ed2a6f741981e7c3a1c46e8ff063a1',
@@ -143,6 +153,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:6fb88d1b37864df50c624b2b4715edbc22a4f1135ec6c3a17f0fba34be3f2636',
     'sha256:9405b14ef77b98654219f003e4a3d455efc77e70be2faa0546d562e3b1c18f8c',
     'sha256:a2366d84cd06e3d95a93bce96fdeba8b37c90a3aa06c7eb86df5c82f70636e4f',
+    'sha256:68af04a5ca0ad904be46b8848ce7ef1dd0ace879382b5f13f7885b0f3a7ee0d2',
   ],
   'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/checks.json': [
     'sha256:45dc740258bd10610c08cf72d899d076bc69a8563652eb1fd0ef641de375f7b2',
@@ -150,7 +161,19 @@ const PREVIOUS_SKILL_HASHES = {
   'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/checks.json': [
     'sha256:1d8f1d55c8505c1ee7df003995e12d4131d7e6622eea9d5caeb4ddb19329d472',
   ],
-  'write-eval/references/review.md': ['sha256:996f83cb259c77319269b7fba151de6b5c6c2d79205a9dedee3c5f969c6ccdad'],
+  'write-eval/references/review.md': [
+    'sha256:996f83cb259c77319269b7fba151de6b5c6c2d79205a9dedee3c5f969c6ccdad',
+    'sha256:0b9a6a741e9d899d028626d24ac663d11a586273a5f960a9c90e8bfb1e2ac6f1',
+  ],
+  'write-eval/examples/reportbot/.dockerignore': [
+    'sha256:0ed2f109490a48faf8bc3ade6f4c152a59d80479a2726fd162176d1d8f92caab',
+  ],
+  'write-eval/examples/reportbot/.genesis/edd/harness/PROJECT.md': [
+    'sha256:5ef24bc440703b6b72446c9b7037493d1e74845df7e39a351d38cd4b5392a4cf',
+  ],
+  'write-eval/examples/reportbot/.genesis/edd/harness/reportbot_agent.py': [
+    'sha256:6c0434fbfee538ee2b8a9a00f8f880daff80b19f394bd561e9cfbf350d15ce2c',
+  ],
 };
 // Files Genesis itself writes are not changes to the application.
 const GENERATED = ['openspec/', '.genesis/', ...SKILLS.flatMap((skill) => [`.agents/skills/${skill}/`, `.claude/skills/${skill}/`])];

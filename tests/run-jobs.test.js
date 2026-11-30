@@ -407,6 +407,22 @@ test('an estimate divides the time of the packages that ran at the same time by 
   assert.deepEqual(loopStatus(repo, CHANGE).loop.estimate.jobs, together.jobs);
 });
 
+test('an estimate from short packages that ran at the same time is not above what their baseline took', (t) => {
+  // Each attempt takes two seconds: 0 minutes to a tenth.
+  const timed = { [FAILURE]: { c1: 'fail', $seconds: 2 }, [SUCCESS]: { c1: 'pass', c2: 'pass', $seconds: 2 }, [TIMEOUT]: { c1: 'fail', $seconds: 2 } };
+  const { repo } = readyProject(t, { spec: 'three', results: timed });
+  const base = startRun(repo, CHANGE, { baseline: true, jobs: 2 });
+  const record = readRecord(base).run;
+  assert.deepEqual(record.cases.map((item) => item.usage.minutes), [0, 0, 0]);
+  // The run took half a minute: two waves of two seconds each, and the rest around them.
+  const took = { ...record, usage: { ...record.usage, minutes: 0.5 } };
+  const estimate = estimateRuns(repo, CHANGE, { base: took, plan: planOf(took), cases: validateEval(repo, CHANGE).cases });
+  assert.deepEqual([estimate.basis, estimate.screen.minutes, estimate.full.minutes], ['baseline_attempts', 0.5, 0.5]);
+  assert.deepEqual(estimate.run_overhead, { minutes: 0.4, baseline: base.run_id });
+  // A short attempt is not shown as 0.
+  assert.deepEqual(Object.values(estimate.per_attempt).map((entry) => entry.minutes), [0.03, 0.03, 0.03]);
+});
+
 test('an estimate counts a package that ran alone in full', (t) => {
   const timed = { [FAILURE]: { c1: 'fail', $seconds: 60 }, [SUCCESS]: { c1: 'pass', c2: 'pass', $seconds: 120 }, [TIMEOUT]: { c1: 'fail', $seconds: 60 } };
   const { repo, tools } = readyProject(t, { spec: 'three', live: [TIMEOUT], attempts: 3, results: timed });

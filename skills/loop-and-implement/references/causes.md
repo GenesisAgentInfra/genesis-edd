@@ -8,7 +8,7 @@ and changing another layer hides it rather than fixes it.
 | Code logic | The program ran, the stand-ins behaved, and their records show the wrong effect. | code | a run of the loop |
 | Requirement unclear or contradictory | Two checks cannot both hold, or a needed decision is not in the Spec. | spec, the user's | `spec validate`, `spec export` |
 | Missing information | The program could not know a needed fact from its input or environment. | package or kit; spec when the fact is a business rule | `eval validate`, `eval check` |
-| Adapter | The program never ran, ran with the wrong arguments, or a normal exit status was read as a crash. | kit | `eval check` |
+| Adapter | The program never ran, ran with the wrong arguments, a normal exit status was read as a crash, or a crash of the program was raised as an execution error. | kit | `eval check` |
 | Environment | A stand-in answered wrongly, state was not reset, or a service was down. | package or kit | `eval check` |
 | False rejection | The records show a correct effect, but the check failed. | package, the verifier | `eval check`, `eval review` |
 | False acceptance | The check passed, but the records show a wrong effect. | package, the verifier | `eval check`, `eval review` |

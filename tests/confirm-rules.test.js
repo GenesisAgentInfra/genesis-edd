@@ -572,6 +572,33 @@ test('a package eval rebind binds to a new export keeps its reviewer\'s verdict 
   assert.deepEqual(review.lines.filter((line) => line.package === FAILURE).map((line) => line.review?.carried ?? null), [true]);
 });
 
+test('a re-binding the user confirmed is no longer a decision while the packages are the ones confirmed; eval review still shows it', (t) => {
+  const project = readyProject(t);
+  const { repo, root } = project;
+  writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2'));
+  const exported = exportSpec(repo, CHANGE);
+  assert.deepEqual(rebindEval(repo, CHANGE).rebound.map((entry) => entry.case), [FAILURE, SUCCESS]);
+  assert.deepEqual(decided(reviewEval(repo, CHANGE), 'package_rebound').map((item) => item.packages.map((entry) => entry.package)), [[FAILURE, SUCCESS]]);
+  const confirmed = confirmChecks(project);
+  assert.deepEqual(confirmed.confirmation.must_decide.filter((item) => item.code === 'package_rebound').map((item) => item.decision), ['confirmed_as_shown']);
+  let review = reviewEval(repo, CHANGE);
+  assert.equal(review.current, true);
+  assert.deepEqual(decided(review, 'package_rebound'), []);
+  assert.deepEqual(review.must_show.rebound.map((entry) => [entry.package, entry.to]), [[FAILURE, exported.id], [SUCCESS, exported.id]]);
+  // A revision of the same packages does not ask again, nor does the review after it.
+  const revision = confirmChecks(project, { minutes: 45, reason: 'More time.' });
+  assert.deepEqual([revision.confirmation.confirmed.kind, revision.confirmation.must_decide.filter((item) => item.code === 'package_rebound')], ['revision', []]);
+  assert.deepEqual(decided(reviewEval(repo, CHANGE), 'package_rebound'), []);
+  // A package changed since is the user's decision again.
+  touchPackage(root, FAILURE);
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  review = reviewEval(repo, CHANGE);
+  assert.equal(review.current, false);
+  // The reviewer is asked about the diff only now that a package changed.
+  assert.ok(review.reviewer_brief.then.includes(', and for every changed package whether its diff loosens a THEN line.'), review.reviewer_brief.then);
+  assert.deepEqual(decided(review, 'package_rebound').map((item) => item.packages.map((entry) => entry.package)), [[FAILURE, SUCCESS]]);
+});
+
 // The network: a package that can reach outside networks declares a live
 // dependency, and the light tier holds only sealed packages.
 

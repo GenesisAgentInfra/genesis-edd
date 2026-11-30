@@ -209,8 +209,10 @@ class ProjectAgent(BaseAgent):
         result = await environment.exec(command=f"python -m app {shlex.quote(instruction)}", cwd="/app", user="nobody")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         (self.logs_dir / "program.log").write_text(f"exit={result.return_code}\n{result.stdout or ''}{result.stderr or ''}")
-        if result.return_code != 0:
-            raise RuntimeError(f"program exited {result.return_code}")
+        # 126 and 127: the shell could not start the program. Any other
+        # status, a crash included, is a result of the code.
+        if result.return_code in (126, 127):
+            raise RuntimeError(f"the program did not start: {result.stderr or result.stdout}")
 ```
 
 - `environment.exec(command, cwd=None, env=None, timeout_sec=None, user=None)`
@@ -243,14 +245,24 @@ class ProjectAgent(BaseAgent):
       file: ${GENESIS_EDD_HARNESS}/environment/record.py
   ```
 
-  The adapter runs it as root, and the recorder runs the program as an
-  unprivileged user:
+  The adapter runs it as root, once for each line of `instruction.md`, and
+  the recorder runs the program as an unprivileged user. Here the program is
+  a command-line tool that keeps its own store, and the scenario is "GIVEN
+  the stock holds 5 bolts, WHEN 7 are taken":
+
+  ```text
+  add bolt 5
+  take bolt 7
+  ```
 
   ```python
-  command = shlex.join(["python3", "/opt/record.py", "--", "python", "-m", "app", instruction])
-  result = await environment.exec(command=command, cwd="/app", user="root")
-  if result.return_code in (125, 126, 127):
-      raise RuntimeError(f"the recorder could not run the program: {result.stderr or result.stdout}")
+  for line in instruction.splitlines():
+      if not line.strip():
+          continue
+      command = shlex.join(["python3", "/opt/record.py", "--", "python", "-m", "stock", *shlex.split(line)])
+      result = await environment.exec(command=command, cwd="/app", user="root")
+      if result.return_code in (125, 126, 127):
+          raise RuntimeError(f"the recorder could not run the program: {result.stderr or result.stdout}")
   ```
 
   The recorder exits 125 to 127 when it could not run the program, and
@@ -259,10 +271,25 @@ class ProjectAgent(BaseAgent):
   root: no `USER` in `main`'s image and no `user` under `[agent]` in
   `task.toml`. The recorder lives in the kit's `environment/`, so the proofs
   rest on it, and an edit to it asks for a new `eval check`.
-- Raise when the program could not do its work at all. The run then records
-  an execution error, not a failing check. Do not raise for an exit status
-  that is part of the program's normal behavior, such as "the request was
-  rejected". Say which statuses those are in `PROJECT.md`.
+- The state a scenario starts from, its GIVEN lines, is brought about before
+  the scenario's own command. When the state is the program's own, such as a
+  store it writes, use the program's own commands, as above: one line of
+  `instruction.md` per command, the scenario's command last, each started
+  through the same recorder. The adapter still only starts the program and
+  writes no state itself. Setup runs on the code under test, so a setup
+  command that does not end as the scenario needs means the scenario did not
+  happen: the verifier returns `unknown`
+  ([verifier.md](verifier.md#when-the-reply-is-the-outcome)). When the state
+  is data behind an interface, ship it as seed data in the kit's
+  `environment/`. Say in `PROJECT.md` which lines are setup.
+- Raise only when the program could not be started at all: the recorder's
+  125 to 127, a command the shell cannot find, a container that is gone. The
+  run then records an execution error, and no check has a result. A crash of
+  the program on the scenario's input is a result of the code. Do not raise
+  for it, whatever the exit status or the output: the checks judge what the
+  program left, and a line about the reply fails. An adapter that raises on
+  a crash leaves a change that fixes the crash without a baseline, since a
+  baseline that ends in an execution error is not one.
 - Tell normal from broken by the exit status, not by which stream a message
   is on. Docker can deliver the program's stderr inside `stdout` and leave
   `stderr` empty. If you must match a message, search both.

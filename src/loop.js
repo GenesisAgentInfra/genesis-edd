@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import path from 'node:path';
 import { codeState, digest, genesisReview, gitStatus, ignoredArtifacts, isGenerated, readJSON, requireProject, uncommittedArtifacts } from './project.js';
 import { appendDecision, readDecisions } from './records.js';
-import { exportFacts } from './spec.js';
+import { exportFacts, readExportLog } from './spec.js';
 import {
   casesDigests, checksConfirmation, confirmationById, confirmationMatch, confirmationOf, confirmedDigests, digestsAt, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   isLive, legacyPackages, matchFiles, networkUndeclared, packagesBetween, samePackage, validateEval,
@@ -607,9 +607,11 @@ function outsideRuns(repo, name, spec, all, chain, until = null) {
 // start until the next loop started, the trials made in it, its runs whose
 // record is lost, and whether the user accepted it; and the head runs and
 // trials of spec made outside every loop. minutes are those its budget
-// counted: from its budget clock until the next loop started, or until the
-// user's acceptance of it; run_minutes what its runs took, and cost_usd what
-// they cost. Read-only.
+// counted: from its budget clock until the loop ended, when its record says
+// when, until the user's acceptance of it, or until the next loop started,
+// whichever came first; run_minutes what its runs took, and cost_usd what
+// they cost. ended and ended_at say how and when it ended, and declined keeps
+// the user's refusal of it. Read-only.
 function earlierLoops(repo, name, chain, spec, all = null) {
   const runsDirectory = path.join(eddDirectory(repo, name), 'runs');
   const runs = all ?? readRuns(runsDirectory);
@@ -625,13 +627,17 @@ function earlierLoops(repo, name, chain, spec, all = null) {
     const spent = loopSpend(runs, entry).filter(before);
     const usage = spendUsage(runsDirectory, spent);
     const acceptance = records.find((item) => acceptedIn(item, entry, full)) ?? null;
-    const stops = [until ?? now, acceptance?.accepted?.at].map((at) => Date.parse(at)).filter(Number.isFinite);
+    // A record written before loops kept their end: a loop replaced by one of
+    // another Spec export ended with that export.
+    const end = endOf(entry) ?? (chain[index + 1] && chain[index + 1].spec !== entry.spec ? { reason: 'spec_exported', at: exportedAfter(repo, name, entry) } : null);
+    const stops = [until ?? now, acceptance?.accepted?.at, end?.at].map((at) => Date.parse(at)).filter(Number.isFinite);
     const clock = Date.parse(entry.clock_started_at ?? entry.started_at);
     const minutes = Number.isFinite(clock) && stops.length ? Math.max(0, Math.round((Math.min(...stops) - clock) / 60_000)) : null;
     return { started_at: entry.started_at, spec: entry.spec, accepted: Boolean(acceptance), iterations: full.length,
       minutes, run_minutes: usage.minutes, cost_usd: usage.cost_usd, budget: entry.budget ?? null,
       trials: loopTrials(runs, entry).filter(before).map((run) => run.run_id), lost: spent.filter(isLost).map((run) => run.run_id),
-      ended: entry.closed?.kind ?? null };
+      ended: end?.reason ?? null, ended_at: end?.at ?? null,
+      declined: isRecord(entry.declined) ? { at: entry.declined.at ?? null, by: entry.declined.by ?? null, ref: entry.declined.ref ?? null, reason: entry.declined.reason ?? null, run: entry.declined.run ?? null } : null };
   });
   const outside = spec ? outsideRuns(repo, name, spec, runs, chain) : null;
   return { loops, outside,
@@ -640,6 +646,29 @@ function earlierLoops(repo, name, chain, spec, all = null) {
       run_minutes: sumKnown([...loops.map((entry) => entry.run_minutes), outside?.minutes ?? null], tenths),
       cost_usd: sumKnown([...loops.map((entry) => entry.cost_usd), outside?.cost_usd ?? null], money),
       outside_runs: outside?.runs ?? 0, trials: loops.reduce((total, entry) => total + entry.trials.length, 0) + (outside?.trials.length ?? 0) } };
+}
+
+// How and when a loop of loop.json ended, as its record keeps it: an end
+// recorded with `loop end`, `loop decline` or `change abandon` (closed), or
+// the end `loop start` wrote down when a newer loop took its place (ended).
+// { reason, at }, or null.
+const endOf = (entry) => (isRecord(entry.closed) ? { reason: entry.closed.kind ?? null, at: entry.closed.at ?? null }
+  : isRecord(entry.ended) ? { reason: entry.ended.reason ?? null, at: entry.ended.at ?? null } : null);
+
+// When the Spec export that ended a loop was made: the first export of
+// another Spec that the change's export log holds since the loop started and
+// since the loop's own export was last the current one, or null when the log
+// does not say.
+function exportedAfter(repo, name, loop) {
+  let entries = [];
+  try { ({ entries } = readExportLog(repo, name)); } catch { return null; }
+  let at = null;
+  for (const entry of entries) {
+    if (!nonempty(entry.at)) continue;
+    if (entry.id === loop.spec) at = null;
+    else if (at === null && entry.at >= loop.started_at) at = entry.at;
+  }
+  return at;
 }
 
 // Decisions of the change that belong to a loop: those that name its start.
@@ -853,7 +882,12 @@ export function startLoop(repo, name, options = {}) {
   }
   // The user's agreement to this loop: by and ref, or the latest checks
   // confirmation of the export when it recorded it and no loop started since.
-  const chain = current ? [...(current.previous ?? []), without(current, 'previous')] : [];
+  // The loop this one replaces keeps how and when it ended. A recorded end
+  // says so already; otherwise the end that loop status gives is written
+  // down with it, such as a new Spec export and the time of that export.
+  const outgoing = current ? without(current, 'previous') : null;
+  if (outgoing && !endOf(outgoing) && currentStatus?.ended?.reason) outgoing.ended = { reason: currentStatus.ended.reason, at: currentStatus.ended.at ?? null };
+  const chain = current ? [...(current.previous ?? []), outgoing] : [];
   const decisions = readDecisions(root).entries;
   const confirmedAt = Date.parse(confirmation?.confirmed?.at);
   const startedSince = Number.isFinite(confirmedAt) && (chain.some((entry) => Date.parse(entry.started_at) > confirmedAt)
@@ -972,7 +1006,7 @@ export function startLoop(repo, name, options = {}) {
     reviews: [], disputes: [], tests: [],
     ...(follows ? { follows } : {}),
     ...(afterAbandon ? { after_abandon: afterAbandon } : {}),
-    ...(current ? { previous: [...(current.previous ?? []), without(current, 'previous')] } : {}),
+    ...(current ? { previous: chain } : {}),
   };
   saveLoop(repo, name, loop);
   appendDecision(root, { type: 'loop_start', loop_started_at: now, spec: evals.spec, baseline: base.run_id, start_code: start.digest ?? null,
@@ -1005,17 +1039,20 @@ export function reportGaps(repo, name, run) {
 
 // Whether the accepted change is in Git: the application code, and this
 // change's own files, such as its Spec folder, eval packages, reports and
-// acceptance record. { committed, code_commit, uncommitted, needs_user }:
-// code_commit only when the commit holds all of the accepted code;
-// uncommitted names every file still to commit, the accepted code's files
-// that Git does not hold yet and the change's own. Committing, merging and
-// opening a pull request are the user's to decide.
+// acceptance record. { committed, code_commit, uncommitted, uncommitted_code,
+// uncommitted_records, needs_user }: code_commit only when the commit holds
+// all of the accepted code; uncommitted names every file still to commit,
+// uncommitted_code the accepted code's files that Git does not hold yet, and
+// uncommitted_records the change's own. Committing, merging and opening a
+// pull request are the user's to decide.
 function commitFacts(repo, name, snapshot, codeMatches) {
   const codeFiles = codeMatches && Array.isArray(snapshot?.changed_files) ? snapshot.changed_files : [];
   const code = codeMatches && Array.isArray(snapshot?.changed_files) && !snapshot.changed_files.length ? snapshot.commit : null;
-  const uncommitted = [...new Set([...codeFiles, ...(uncommittedArtifacts(repo, name) ?? [])])].sort();
+  const codeLeft = [...new Set(codeFiles)].sort();
+  const recordsLeft = (uncommittedArtifacts(repo, name) ?? []).filter((file) => !codeLeft.includes(file));
+  const uncommitted = [...new Set([...codeLeft, ...recordsLeft])].sort();
   const committed = Boolean(code) && !uncommitted.length;
-  return { committed, code_commit: code, uncommitted, needs_user: [committed
+  return { committed, code_commit: code, uncommitted, uncommitted_code: codeLeft, uncommitted_records: recordsLeft, needs_user: [committed
     ? { decision: 'merge or pull request', why: `The accepted change is committed in ${short(code)}; the user decides whether to merge it or open a pull request.` }
     : { decision: 'commit, merge or pull request', why: 'The user decides whether and how the accepted change goes into Git.' }] };
 }
@@ -1046,15 +1083,30 @@ function acceptedElsewhere(repo, name) {
     `This machine has no loop.json and no run records of this change: they stay on the machine where the loop ran, and accepted.json is the record of the acceptance. Re-proving the change here needs a baseline on its start commit${start?.commit ? ` ${short(start.commit)}` : ''}, for example in a worktree${notHeld.length ? `; the start code also held ${named(notHeld)}, uncommitted then, which loop-start.patch keeps on that machine` : ''}. A baseline on code that holds the change would describe the change, not the code before it.`,
     ...(codeMatches ? [] : ['The code differs from the accepted code (code_digest), so the acceptance says nothing about the code now.']),
   ];
+  // What the committed records hold of the loop: the checks of the accepted
+  // run with their result at the baseline and in that run, the strength of
+  // its pass and the project's tests, from accepted.json; and the user's
+  // checks confirmation, from confirmed.json.
+  const checks = (Array.isArray(record.checks) ? record.checks : []).filter(isRecord).map((entry) => ({ case: entry.case, check: entry.check, intent: entry.intent ?? null,
+    role: entry.role ?? null, baseline: entry.before ?? null, runs: [entry.after ?? null], verdict: entry.verdict ?? null }));
+  let confirmation = null;
+  try {
+    const confirmed = checksConfirmation(repo, name, spec);
+    if (confirmed.latest) {
+      confirmation = { id: confirmed.latest.id, at: confirmed.latest.confirmed?.at ?? null, by: confirmed.latest.confirmed?.by ?? null, kind: confirmed.latest.confirmed?.kind ?? null,
+        current: confirmed.match.matches, unconfirmed: confirmed.match.matches ? [] : confirmed.match.packages.map((entry) => ({ id: entry.id, files: matchFiles({ packages: [entry], kit: confirmed.match.kit }) })) };
+    }
+  } catch { /* eval review says why it cannot be read */ }
   return {
     change: name, phase: 'done',
     loop: { started_at: record.loop_started_at ?? null, spec: record.spec.sha256, baseline: record.baseline ?? null, start_code: start, tier: record.tier ?? null,
       run_plan: record.run_plan ?? null, budget: record.budget ?? null, budget_original: record.budget_original ?? null, budget_revisions: record.budget_revisions ?? [],
       used: record.used ?? null, exhausted: null, local_records: false },
-    confirmation: null, runs: [], final: null, partial_runs: 0, checks: [], regressions: [], lost_progress: [], stuck: false, changed_packages: [], unstable: [],
+    confirmation, runs: [], final: null, partial_runs: 0, checks, regressions: [], lost_progress: [], stuck: false, changed_packages: [], unstable: [],
     accepted: true, acceptance: { run_id: record.run_id, by, ref, at, local_records: false, code_matches: codeMatches },
-    situation, ended: null, stop: null, declined: null, abandoned: null, strength: null,
-    review: null, reviews: Array.isArray(record.reviews) ? record.reviews : [], map_scope: record.map_scope ?? null, disputes: Array.isArray(record.disputes) ? record.disputes : [], tests: [],
+    situation, ended: null, stop: null, declined: null, abandoned: null, strength: isRecord(record.strength) ? record.strength : null,
+    review: null, reviews: Array.isArray(record.reviews) ? record.reviews : [], map_scope: record.map_scope ?? null, disputes: Array.isArray(record.disputes) ? record.disputes : [],
+    tests: Array.isArray(record.project_tests) ? record.project_tests : [],
     final_runs_of_change: record.final_runs_of_change ?? null,
     gates: { head_run: null, accept: [] },
     obligations: codeMatches && !situation.committed ? [{ kind: 'consent', decision: 'commit, merge or pull request', by: 'user' }] : [],
@@ -1268,7 +1320,7 @@ export function loopStatus(repo, name) {
   let inputEnd = null;
   if (exported && exported !== loop.spec) {
     const done = loopAccepted(repo, name, loop);
-    inputEnd = { reason: 'spec_exported', at: null, spec: exported, loop_spec: loop.spec, accepted: done,
+    inputEnd = { reason: 'spec_exported', at: exportedAfter(repo, name, loop), spec: exported, loop_spec: loop.spec, accepted: done,
       message: `The Spec was exported again (${exported.slice(7, 19)}), so this loop, started on ${String(loop.spec).slice(7, 19)}, has ended${done ? '; the user had accepted it' : ''}.` };
   } else if (exported && !holds) {
     // Another tier is another run plan.
@@ -1376,12 +1428,14 @@ export function loopStatus(repo, name) {
 
   // What the loop's runs took and used so far count toward the budget: full
   // runs, run minutes and reported cost, of its head runs, its trials and its
-  // lost or interrupted runs. Minutes of a clock budget stop at the user's
-  // acceptance while it covers the loop. A loop known only from its runs has
-  // no budget left to count.
+  // lost or interrupted runs. The minutes since the loop started stop at the
+  // user's acceptance while it covers the loop, and at an end that was
+  // recorded or came from a new Spec export. A loop known only from its runs
+  // has no budget left to count.
   const budget = loop.budget ?? null;
   const usage = spendUsage(runsDirectory, spent);
-  const { clock, used, exhausted: usedUp } = budgetUsed(loop, fullRuns(spent), holds ? acceptedRecord.accepted?.at : undefined, usage);
+  const clockStop = holds ? acceptedRecord.accepted?.at : closing?.at ?? (inputEnd?.reason === 'spec_exported' ? inputEnd.at : null);
+  const { clock, used, exhausted: usedUp } = budgetUsed(loop, fullRuns(spent), clockStop ?? undefined, usage);
   const exhausted = Boolean(budget) && usedUp;
   // The packages whose digest differs from those the loop started on. A
   // change ends the loop, so while it goes on this is empty.
@@ -1757,6 +1811,10 @@ export function loopStatus(repo, name) {
       reviewers: REVIEWERS,
       ...(offered ? { genesis_review: { ...offered, optional: true, ...scopeOfMap, ...(scopeOfMap?.scope_limited ? { map_partial: true } : {}) } } : {}),
       eval_literals: evalLiterals(repo, name, base?.code_snapshot ?? (loop.base_commit ? commitCode(repo, loop.base_commit) : null), now),
+      // Where the start code is, for a reviewer who rebuilds it outside the
+      // project: its commit and, when the commit does not hold all of it,
+      // the patch that holds the rest.
+      start_code: { commit: startNow?.commit ?? loop.base_commit ?? null, patch: startFacts(name, startNow)?.patch ?? null },
       ...(atStart.length ? { uncommitted_at_start: atStart, start_patch: start.patch ? `.genesis/edd/${name}/${start.patch}` : null } : {}),
       ...(loop.worktree_moved ? { worktree_moved_at_start: loop.moved_files ?? [] } : {}) };
   }
@@ -1796,7 +1854,8 @@ export function loopStatus(repo, name) {
     add('map_scope', scopeOfMap?.scope_limited ? [{ ...scopeOfMap, genesis_reviews: valid.filter((entry) => entry.reviewer === 'genesis').map((entry) => entry.id) }] : []);
     add('review_findings', reviewFindings(valid));
     add('self_review', valid.filter((entry) => entry.reviewer === 'self').map(reviewSummary));
-    add('eval_literals', review?.eval_literals ?? []);
+    // A literal found only in test files stays with the review facts.
+    add('eval_literals', (review?.eval_literals ?? []).filter((entry) => !entry.only_tests));
     add('project_tests', testsOf(identityOf(accepting)).map((entry) => ({ ...entry, recorded_by: 'agent' })));
     add('disputes', records.disputes.map(disputeSummary));
     add('usage', [usageFacts]);
@@ -1842,8 +1901,12 @@ export function loopStatus(repo, name) {
   const suggestion = (() => {
     if (phase === 'ended' || phase === 'done' || situation.code === 'spec_invalid') return null;
     if (accepting) {
+      // A finding is no gate, but the suggestion does not pass over it.
+      const found = [...new Set(reviewFindings(valid).map((entry) => entry.finding))];
       return valid.length
-        ? { command: [...command('loop', 'accept'), '--run', accepting.run_id, '--by', '<user>', '--ref', '<where they said so>'], why: 'A review of this code is recorded; acceptance is the user\'s decision.' }
+        ? { command: [...command('loop', 'accept'), '--run', accepting.run_id, '--by', '<user>', '--ref', '<where they said so>'],
+          why: found.length ? `A review of this code is recorded, with findings (${found.join(', ')}) that must_show.review_findings gives; acceptance is the user's decision.`
+            : 'A review of this code is recorded; acceptance is the user\'s decision.' }
         : { command: [...command('loop', 'review'), '--run', accepting.run_id, '--answers', '<file>', '--reviewer', '<subagent|human|genesis|self>'], why: 'Acceptance needs a final review recorded for this code.' };
     }
     if (exhausted) return null;
@@ -2215,12 +2278,23 @@ function readGiven(repo, file, flag) {
   return { bytes, shown: relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative.split(path.sep).join('/') : absolute };
 }
 
+// The answers file of a final review, key by key, as a refusal states it.
+const FINDING_SHAPE = '{ found, detail }: found is true or false; detail is one text, needed when found is true, else null or left out';
+const ANSWERS_SHAPE = {
+  flips: '[{ case, check, explained_by }]: one entry for every check that went from not passing to passing, explained_by a text that is not empty',
+  ...Object.fromEntries(REVIEW_FINDINGS.map((field) => [field, FINDING_SHAPE])),
+  notes: 'a text, null or left out',
+};
+const ANSWERS_TEXT = `flips, ${ANSWERS_SHAPE.flips}; ${joined(REVIEW_FINDINGS)}, each ${FINDING_SHAPE}; and notes, ${ANSWERS_SHAPE.notes}`;
+const FINDING_KEYS = ['found', 'detail'];
+
 // Why the answers of a final review do not cover what it must answer: every
 // check of the reviewed run that went from not passing to passing (flips)
 // with the change that explains it, whether the change special-cases an eval
 // input, whether it changes anything the Spec does not ask for, and whether
-// it has a side effect no check covers. A finding needs its detail. [] when
-// they do.
+// it has a side effect no check covers. A finding needs its detail, as one
+// text, and holds no other key: what is written there would not be kept. []
+// when they do.
 function answersProblems(answers, flips) {
   if (!isRecord(answers)) return ['the file holds no JSON object'];
   const problems = [];
@@ -2233,8 +2307,10 @@ function answersProblems(answers, flips) {
   for (const field of REVIEW_FINDINGS) {
     const value = answers[field];
     if (!isRecord(value) || typeof value.found !== 'boolean') problems.push(`${field}.found is not true or false`);
+    else if (value.detail !== undefined && value.detail !== null && typeof value.detail !== 'string') problems.push(`${field}.detail is not text: one text holds every finding of this kind`);
     else if (value.found && !nonempty(value.detail)) problems.push(`${field}.detail is empty although ${field}.found is true`);
-    else if (value.detail !== undefined && value.detail !== null && typeof value.detail !== 'string') problems.push(`${field}.detail is not text`);
+    const unread = isRecord(value) ? Object.keys(value).filter((key) => !FINDING_KEYS.includes(key)) : [];
+    if (unread.length) problems.push(`${field} holds ${unread.join(', ')}, which is not read: only found and detail are`);
   }
   if (answers.notes !== undefined && answers.notes !== null && typeof answers.notes !== 'string') problems.push('notes is not text');
   return problems;
@@ -2275,7 +2351,10 @@ export function reviewLoop(repo, name, options = {}) {
   if (run && !code) gaps.push(gap('code_unknown', 'code', `The code of ${run.run_id} has no content digest, so a review cannot be bound to it.`, 'agent', 'artifact', { run: run.run_id }));
   const flips = run ? flipsOf(compareOf(runsDirectory, run)) : [];
   const problems = run ? answersProblems(answers, flips) : [];
-  if (problems.length) gaps.push(gap('review_answers_incomplete', 'loop', `The answers in ${shown} are incomplete: ${problems.join('; ')}.`, 'agent', 'artifact', { path: shown, flips, problems }));
+  if (problems.length) {
+    gaps.push(gap('review_answers_incomplete', 'loop', `The answers in ${shown} are incomplete: ${problems.join('; ')}. The file holds ${ANSWERS_TEXT}.`,
+      'agent', 'artifact', { path: shown, flips, problems, expected: ANSWERS_SHAPE }));
+  }
   if (gaps.length) throw blocked(`The final review cannot be recorded: ${gaps.map((entry) => entry.message).join(' ')}`, gaps);
   const at = new Date().toISOString();
   const warnings = [];
@@ -2308,7 +2387,9 @@ export function reviewLoop(repo, name, options = {}) {
     try { return codeIdentity(readJSON(path.join(runsDirectory, entry.run_id, 'run.json')).code_snapshot, repo) === code; } catch { return false; }
   }).map((entry) => entry.run_id);
   return { review: reviewSummary(review), loop_started_at: loop.started_at, code_digest: code, covers, findings,
-    ...(findings.length || review.reviewer === 'self' ? { must_show: { ...(findings.length ? { review_findings: findings } : {}), ...(review.reviewer === 'self' ? { self_review: [reviewSummary(review)] } : {}) } } : {}),
+    // A finding goes to the user with the reviewer's notes, which the review carries.
+    ...(findings.length || review.reviewer === 'self' ? { must_show: { ...(findings.length ? { review_findings: findings } : {}),
+      ...(findings.length && review.answers.notes ? { reviews: [reviewSummary(review)] } : {}), ...(review.reviewer === 'self' ? { self_review: [reviewSummary(review)] } : {}) } } : {}),
     warnings, suggestion: null };
 }
 
@@ -2370,17 +2451,23 @@ export function endLoop(repo, name, options = {}) {
 }
 
 // Records the user's refusal to accept the loop, and ends it when it still
-// runs. by and ref say who declined and where; reason is optional. A loop
-// the user accepted is not declined: the acceptance stands.
+// runs. by and ref say who declined and where; reason is optional. run names
+// the run the user refused: the one the loop stands on, or, once the loop
+// has ended, its latest passing full run, the run they accepted left out. A
+// loop the user accepted is not declined while that acceptance covers it:
+// the acceptance stands.
 export function declineLoop(repo, name, options = {}) {
   if (!nonempty(options.by) || !nonempty(options.ref)) throw new Error('--by and --ref name who declined and where they said so. Declining is the user\'s decision.');
   const { loop, status } = recordableLoop(repo, name, 'The decline cannot be recorded');
   const phase = loopPhase(status);
-  if (phase === 'done') throw blocked('The loop is accepted.', [gap('already_accepted', 'loop', `The user accepted run ${status.acceptance?.run_id ?? 'unknown'} of this loop; a decline does not withdraw an acceptance.`, 'user', 'business')]);
+  // Also once a new Spec export ended the accepted loop: its latest passing
+  // run is the one the user accepted, not one they refused. An acceptance
+  // that no longer covered the loop leaves a later passing run to refuse.
+  if (phase === 'done' || (status.accepted === true && !status.acceptance?.outdated)) throw blocked('The loop is accepted.', [gap('already_accepted', 'loop', `The user accepted run ${status.acceptance?.run_id ?? 'unknown'} of this loop; a decline does not withdraw an acceptance.`, 'user', 'business')]);
   const alreadyEnded = phase === 'ended';
   const at = new Date().toISOString();
   const entry = { at, by: options.by.trim(), ref: options.ref.trim(), reason: nonempty(options.reason) ? options.reason.trim() : null,
-    run: status.situation?.run_id ?? null };
+    run: status.situation?.run_id ?? (alreadyEnded ? status.runs.findLast((run) => run.verdict === 'pass' && run.run_id !== status.acceptance?.run_id)?.run_id : null) ?? null };
   loop.declined = entry;
   if (!alreadyEnded) loop.closed = { kind: 'loop_decline', ...entry, ended_by: 'user' };
   saveLoop(repo, name, loop);
@@ -2409,6 +2496,7 @@ export function abandonChange(repo, name, options = {}) {
   const pin = pinnedStart(repo, name);
   const at = new Date().toISOString();
   const entry = { at, by: options.by.trim(), ref: options.ref.trim(), reason: options.reason.trim() };
+  ignoreRecords(repo);
   if (loop) {
     loop.abandoned = entry;
     if (ends) loop.closed = { kind: 'change_abandon', ...entry, ended_by: 'user' };
@@ -2497,6 +2585,8 @@ export function recordTests(repo, name, options = {}) {
   const entry = { at: new Date().toISOString(), command: options.command.trim(), exit_code: exitCode, summary: nonempty(options.summary) ? options.summary.trim() : null,
     code_digest: codeIdentity(snapshot, repo), commit: snapshot.commit ?? null, uncommitted_files: snapshot.changed_files ?? null, recorded_by: 'agent' };
   const loop = readLoopSafe(repo, name);
+  // Before any eval check or run, nothing has written the ignore file yet.
+  ignoreRecords(repo);
   if (loop) {
     loop.tests = [...(Array.isArray(loop.tests) ? loop.tests : []), entry];
     saveLoop(repo, name, loop);
@@ -2708,9 +2798,11 @@ export function acceptLoop(repo, name, options = {}) {
       code_digest: codeIdentity(fullRecords.get(entry.run_id)?.code_snapshot, repo) })),
     changed_packages: status.changed_packages,
     // The final review the acceptance rests on, every review of the accepted
-    // code, and whether the agent that changed the code reviewed it itself.
+    // code, each with the reviewer's explanation of every check that went from
+    // not passing to passing (flips), and whether the agent that changed the
+    // code reviewed it itself.
     review: review ? reviewSummary(review) : null,
-    reviews: reviews.map(reviewSummary),
+    reviews: reviews.map((entry) => ({ ...reviewSummary(entry), flips: Array.isArray(entry.answers?.flips) ? entry.answers.flips : [] })),
     self_review: selfReview,
     review_findings: reviewFindings(reviews),
     // Whether the Spec's Map covers the whole project or only what a Genesis
@@ -2763,6 +2855,8 @@ export function acceptLoop(repo, name, options = {}) {
       : runMinutes !== null ? `started after ${shownMinutes(runMinutes)} of ${shownMinutes(budget.run_minutes)} run minutes` : `started ${late} minutes into ${budget.minutes}`}). The acceptance is recorded with the budget and what was used.`);
   }
   if (selfReview) warnings.push('The final review was a self review: the agent that changed the code reviewed it. accepted.json records that.');
+  const foundKinds = [...new Set(record.review_findings.map((entry) => entry.finding))];
+  if (foundKinds.length) warnings.push(`The final review of the accepted code recorded findings (${foundKinds.join(', ')}). accepted.json records them (review_findings).`);
   if (scopeOfMap?.scope_limited) warnings.push(`${scopeOfMap.scope_note} accepted.json records that (map_scope).`);
   if (ledger.note) warnings.push(ledger.note);
   const ignored = ignoredArtifacts(repo, name).warning;
@@ -2770,13 +2864,17 @@ export function acceptLoop(repo, name, options = {}) {
   // The code now is the accepted code; the change is committed when the commit
   // holds all of it and every file of the change, accepted.json included.
   const facts = commitFacts(repo, name, now, true);
-  return { file: accepted, accepted: record, ...(facts.code_commit && facts.committed ? { commit: facts.code_commit } : {}), ...(facts.uncommitted.length ? { uncommitted: facts.uncommitted } : {}),
+  const noted = reviews.filter((entry) => nonempty(entry.answers?.notes)).map(reviewSummary);
+  return { file: accepted, accepted: record, ...(facts.code_commit && facts.committed ? { commit: facts.code_commit } : {}),
+    ...(facts.uncommitted.length ? { uncommitted: facts.uncommitted, uncommitted_code: facts.uncommitted_code, uncommitted_records: facts.uncommitted_records } : {}),
     committed: facts.committed, needs_user: facts.needs_user,
     must_show: { strength: [{ sentence: record.strength.sentence }], ...(judgedLines.length ? { judge_gating: judgedLines } : {}),
       ...(record.accepted_verdicts.length ? { accepted_verdicts: record.accepted_verdicts } : {}),
       ...(selfReview ? { self_review: reviews.filter((entry) => entry.reviewer === 'self').map(reviewSummary) } : {}),
       ...(record.map_scope?.scope_limited ? { map_scope: [record.map_scope] } : {}),
-      ...(record.review_findings.length ? { review_findings: record.review_findings } : {}), ...(tests.length ? { project_tests: tests } : {}),
+      ...(record.review_findings.length ? { review_findings: record.review_findings } : {}),
+      // The notes of the reviewers go with their findings.
+      ...(record.review_findings.length && noted.length ? { reviews: noted } : {}), ...(tests.length ? { project_tests: tests } : {}),
       ...(record.disputes.length ? { disputes: record.disputes } : {}), ...(record.worktree_moved ? { worktree_moved: [{ files: record.moved_files }] } : {}),
       ...(record.pre_loop?.runs ? { pre_loop: [record.pre_loop] } : {}), ...(record.budget_revisions?.length ? { budget: [{ original: record.budget_original, revisions: record.budget_revisions }] } : {}) },
     warnings, suggestion: null };

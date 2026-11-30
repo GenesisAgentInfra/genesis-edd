@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ignoredArtifacts, readJSON } from '../src/project.js';
 import { exportSpec } from '../src/spec.js';
 import { confirmationFile, confirmationId, evalSnapshot, readConfirmation, reviewFile } from '../src/eval.js';
 import { checkEval, startRun } from '../src/run.js';
-import { loopStatus } from '../src/loop.js';
+import { acceptLoop, loopStatus } from '../src/loop.js';
 import { confirmEval, reviewEval } from '../src/confirm.js';
 import {
-  AGENT, CHANGE, LIVE_DEPENDENCY, SPECS, assertGapShape, assertNoRoutes, assertSuggestion, cli, commit, confirmChecks, connect, dropCheck, editChecks, readRecord,
+  AFTER, AGENT, BEFORE, CHANGE, LIVE_DEPENDENCY, SPECS, assertGapShape, assertNoRoutes, assertSuggestion, cli, commit, confirmChecks, connect, dropCheck, editChecks, git, readRecord,
   readyProject, reviewFixtures, startLoop, toLegacy, writeExpectations, writeFixtureScripts, writeSpec,
 } from './helpers/edd.js';
+import { assertStopBudget, changeCode, fullRun, inLoop, reviewRun } from './helpers/loop.js';
 
 const FAILURE = 'submit-failure-s1';
 const SUCCESS = 'submit-success-s1';
@@ -104,17 +106,29 @@ test('eval review lists every THEN line with its checks, counterexamples and pro
   assert.match(review.shown, /^sha256:[0-9a-f]{64}$/);
   assert.deepEqual(review.must_show.lines.map((line) => [line.package, line.then, line.verdict, line.proof.sources]),
     [[FAILURE, LINE_FAILURE, null, ['counterexample']], [SUCCESS, LINE_ONE, null, ['counterexample']], [SUCCESS, LINE_NONE, null, ['counterexample']]]);
+  // Each line the user is shown comes with what it is true of: the GIVEN and WHEN of its scenario.
+  assert.deepEqual(review.must_show.lines.map((line) => [line.scenario, line.given, line.when]),
+    [['提交失败', [], ['报告提交返回失败']], ['提交成功', [], ['报告提交返回成功']], ['提交成功', [], ['报告提交返回成功']]]);
   assert.deepEqual(review.confirm.needs, ['--by', '--ref', '--verdicts']);
   assert.deepEqual([review.confirm.owner, review.confirm.reason, review.confirm.refused_in_tier], ['user', 'optional', ['--agent', '--model']]);
-  // The reviewer gets the scenario, the bindings and the author's pass fixtures, not the verifier.
+  // The reviewer gets the scenario, the bindings, what replays the scenario
+  // (each package's input, the environment and the adapter) and the author's
+  // pass fixtures, not the verifier.
   const brief = review.reviewer_brief;
+  const at = (id, file) => `.genesis/edd/${CHANGE}/evals/${id}/${file}`;
   assert.ok(brief.give.includes(`openspec/changes/${CHANGE}/specs`));
-  assert.ok(brief.give.includes(`.genesis/edd/${CHANGE}/evals/${FAILURE}/tests/checks.json`));
-  assert.ok(brief.give.includes(`.genesis/edd/${CHANGE}/evals/${FAILURE}/tests/fixtures/pass.sh`));
-  assert.ok(brief.give.includes('.genesis/edd/harness/PROJECT.md'));
-  assert.ok(!brief.give.some((file) => file.endsWith('test.sh') || file.includes('/shared/') || file.includes('fail.sh')), JSON.stringify(brief.give));
-  assert.ok(brief.withhold.includes(`.genesis/edd/${CHANGE}/evals/${SUCCESS}/tests/test.sh`));
+  for (const file of ['tests/checks.json', 'tests/fixtures/pass.sh', 'instruction.md', 'task.toml']) assert.ok(brief.give.includes(at(FAILURE, file)), `${file}: ${JSON.stringify(brief.give)}`);
+  assert.ok(brief.give.some((file) => file.startsWith(at(SUCCESS, 'environment/'))), JSON.stringify(brief.give));
+  for (const file of ['PROJECT.md', 'harness.json']) assert.ok(brief.give.includes(`.genesis/edd/harness/${file}`), `${file}: ${JSON.stringify(brief.give)}`);
+  // Nothing given says how a check judges, and nothing is in both lists.
+  assert.ok(!brief.give.some((file) => file.endsWith('test.sh') || file.includes('/shared/') || file.includes('fail.sh') || file.includes('/verifier/')), JSON.stringify(brief.give));
+  assert.deepEqual(brief.give.filter((file) => brief.withhold.includes(file)), []);
+  for (const file of ['tests/test.sh', 'tests/fixtures/fail.sh', 'tests/fixtures/unknown.sh', 'Task.md']) assert.ok(brief.withhold.includes(at(SUCCESS, file)), `${file}: ${JSON.stringify(brief.withhold)}`);
   assert.ok(brief.withhold.includes('.genesis/edd/harness/verifier/'));
+  // What eval check recorded holds the verifier's results, the probe's included.
+  assert.ok(brief.withhold.includes(`.genesis/edd/${CHANGE}/checks/`), JSON.stringify(brief.withhold));
+  // A reviewer's counterexample holds nothing of the verifier, and the shipped helper nothing of these checks.
+  assert.ok(![...brief.give, ...brief.withhold].some((file) => file.includes('review-c') || file.endsWith('genesis.sh')), JSON.stringify(brief.withhold));
   // Every line has a counterexample already, so none is asked for.
   assert.deepEqual(brief.lines, []);
   assert.match(brief.first, /^No line needs a new counterexample/);
@@ -462,7 +476,8 @@ test('eval confirm on the command line exits 1 with its gaps, and a .gitignore r
   assert.equal(refused.status, 1);
   assert.equal(refused.json.code, 'CONFIRM_INPUT_BLOCKED');
   assert.deepEqual(codes(refused.json.gaps), ['line_not_faithful']);
-  writeReview(repo);
+  // The template keeps an answer review.json holds, so the reviewer changes it.
+  writeReview(repo, (answers) => { answers.lines[0].verdict = 'faithful'; });
   const done = cli(['eval', 'confirm', CHANGE, '--repo', repo, '--verdicts', reviewFile(repo, CHANGE), '--by', 'Dana', '--ref', 'thread 1', '--max-iterations', '3', '--max-minutes', '20']);
   assert.equal(done.status, 0, done.stderr);
   // --max-minutes counts run minutes: the Docker time of the runs.
@@ -582,8 +597,16 @@ test('the documented review order: counterexamples written without the verifier 
   const first = reviewEval(repo, CHANGE);
   // No baseline and no counterexample: no line has a proof that its checks can fail yet.
   assert.deepEqual(first.reviewer_brief.lines, [{ package: FAILURE, then: LINE_FAILURE }, { package: SUCCESS, then: LINE_ONE }, { package: SUCCESS, then: LINE_NONE }]);
-  assert.ok(first.reviewer_brief.first.startsWith('Without reading tests/test.sh, tests/shared/ or the kit\'s verifier/, write a counterexample for each line in reviewer_brief.lines'), first.reviewer_brief.first);
-  assert.ok(first.reviewer_brief.then.startsWith('Then read the verifier'), first.reviewer_brief.then);
+  assert.ok(first.reviewer_brief.first.startsWith('Without reading what reviewer_brief.withhold lists, which says how the checks judge, write a counterexample for each line in reviewer_brief.lines'), first.reviewer_brief.first);
+  // The questions and the template come after the counterexamples: both parts of the brief say so.
+  assert.ok(first.reviewer_brief.first.includes('The questions and the review_template of this review are not given to the reviewer before `eval check` has proved the counterexamples'), first.reviewer_brief.first);
+  assert.ok(first.reviewer_brief.then.startsWith('Then read the verifier and answer each question into review.json, from the review_template of this review, which the reviewer gets with the questions once the counterexamples are proved:'), first.reviewer_brief.then);
+  // No package changed since a confirmation, so no diff is asked about; no review is recorded yet.
+  assert.ok(!first.reviewer_brief.then.includes('changed package') && !first.reviewer_brief.first.includes('A review of this change is recorded'), JSON.stringify(first.reviewer_brief));
+  // A review.json that holds no verdict, such as the template saved as it came, is no review.
+  writeFileSync(reviewFile(repo, CHANGE), `${JSON.stringify(first.review_template, null, 2)}\n`);
+  assert.ok(!reviewEval(repo, CHANGE).reviewer_brief.first.includes('A review of this change is recorded'));
+  rmSync(reviewFile(repo, CHANGE));
   assert.deepEqual(first.lines.map((line) => line.proof.sources), [[], [], []]);
   for (const id of Object.keys(project.packages)) {
     const written = editChecks(repo, id, (declared) => { declared.fixtures.push(...reviewFixtures(declared)); });
@@ -674,7 +697,9 @@ test('in a new project, once a loop connects a package that still has no counter
   assert.deepEqual([status.phase, status.ended.reason], ['ended', 'packages_changed']);
   const review = reviewEval(repo, CHANGE);
   assert.equal(review.run_plan.tier.proposed, 'full');
-  assert.ok(review.reviewer_brief.first.startsWith('Without reading tests/test.sh, tests/shared/ or the kit\'s verifier/, write a counterexample for each line in reviewer_brief.lines, every line a program checks that has none yet'), review.reviewer_brief.first);
+  assert.ok(review.reviewer_brief.first.startsWith('Without reading what reviewer_brief.withhold lists, which says how the checks judge, write a counterexample for each line in reviewer_brief.lines, every line a program checks that has none yet'), review.reviewer_brief.first);
+  // The reviewer of the first confirmation has read the verifier.
+  assert.ok(review.reviewer_brief.first.endsWith('A review of this change is recorded already, and whoever gave it has read the verifier: a counterexample of theirs for these lines is a self-review.'), review.reviewer_brief.first);
   assert.ok(review.reviewer_brief.then.startsWith('Then read the verifier'), review.reviewer_brief.then);
   assert.equal(review.reviewer_brief.lines.length, 3);
   // Following that brief, the answers confirm the revision.
@@ -686,4 +711,142 @@ test('in a new project, once a loop connects a package that still has no counter
   assert.equal(checkEval(repo, CHANGE).passed, true);
   const revision = confirmChecks(project, { reason: 'The reviewer wrote the counterexamples once the packages were connected.' });
   assert.deepEqual([revision.confirmation.confirmed.kind, revision.confirmation.run_plan.tier], ['revision', 'full']);
+});
+
+// What a reviewer is given and when, the answers a template keeps, the budget
+// of a loop after earlier ones, and a review read in a clone.
+
+test('the reviewer\'s brief gives what replays a scenario and keeps back whatever says how the checks judge: a step\'s tests, code tests, judges, Task.md, what eval check and the runs recorded, and earlier answers and confirmations', (t) => {
+  // Confirmed in the light tier, with a baseline that proves the line the change fixes.
+  const project = readyProject(t, { proof: 'baseline' });
+  const { repo, root } = project;
+  const at = (id, file) => `.genesis/edd/${CHANGE}/evals/${id}/${file}`;
+  const record = (file) => `.genesis/edd/${CHANGE}/${file}`;
+  // The evaluated program left a log in an attempt of the baseline, beside what the verifier wrote there.
+  const job = path.join(project.runs, project.base.run_id, FAILURE, 'logs/harbor');
+  const [trial] = readdirSync(job, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  mkdirSync(path.join(job, trial, 'agent'), { recursive: true });
+  writeFileSync(path.join(job, trial, 'agent/program.log'), 'submit -> rejected\n');
+  let brief = reviewEval(repo, CHANGE).reviewer_brief;
+  // Of the run records only what the program wrote is given: the verifier's results and evidence stay withheld.
+  const logs = `${record(`runs/${project.base.run_id}/${FAILURE}/logs/harbor/${trial}`)}/agent/`;
+  assert.deepEqual(brief.give.filter((file) => file.includes('/runs/')), [logs]);
+  // An earlier review's answers and the confirmation describe the verifier in their notes.
+  for (const file of ['checks/', 'runs/', 'review.json', 'confirmed.json']) assert.ok(brief.withhold.includes(record(file)), `${file}: ${JSON.stringify(brief.withhold)}`);
+  assert.deepEqual(brief.lines, []);
+
+  // A multi-step package, a code test, a judge and design notes: each says how a check judges.
+  const add = (file, text = '#!/bin/sh\nexit 0\n') => {
+    mkdirSync(path.dirname(path.join(root, 'evals', FAILURE, file)), { recursive: true });
+    writeFileSync(path.join(root, 'evals', FAILURE, file), text);
+  };
+  for (const file of ['steps/ask/tests/test.sh', 'steps/ask/tests/helper.py', 'tests/code/no_notice.sh', 'tests/judges/tone.py', 'tests/shared/observe.py', 'tests/shared/read.py', 'tests/fixtures/multi/ask.sh']) add(file);
+  add('steps/ask/instruction.md', 'Submit the report.\n');
+  add('Task.md', '# Task\n\nc1 reads the notices the stand-in recorded.\n');
+  // The adapter is a module at the kit's root.
+  writeFileSync(path.join(repo, '.genesis/edd/harness', `${AGENT.split(':')[0]}.py`), '# Synthetic adapter.\n');
+  brief = reviewEval(repo, CHANGE).reviewer_brief;
+  // The changed package lost the proof its baseline gave, so its line needs a counterexample.
+  assert.deepEqual(brief.lines, [{ package: FAILURE, then: LINE_FAILURE }]);
+  assert.ok(brief.first.includes('Of the run records, reviewer_brief.give lists what the evaluated program wrote at the baseline; the rest holds what the verifier wrote.'), brief.first);
+  for (const file of ['instruction.md', 'steps/ask/instruction.md', 'task.toml', 'tests/checks.json']) assert.ok(brief.give.includes(at(FAILURE, file)), `${file}: ${JSON.stringify(brief.give)}`);
+  assert.ok(brief.give.includes(`.genesis/edd/harness/${AGENT.split(':')[0]}.py`), JSON.stringify(brief.give));
+  // A folder is named once; a fixture checks.json does not list as the author's pass fixture is withheld.
+  for (const file of ['steps/ask/tests/', 'tests/code/', 'tests/judges/', 'tests/shared/', 'tests/test.sh', 'tests/fixtures/multi/', 'Task.md']) {
+    assert.equal(brief.withhold.filter((entry) => entry === at(FAILURE, file)).length, 1, `${file}: ${JSON.stringify(brief.withhold)}`);
+  }
+  assert.deepEqual(brief.give.filter((file) => brief.withhold.includes(file) || /\/(?:steps\/[^/]+\/)?tests\/(?!checks\.json$|fixtures\/pass\.sh$)/.test(file)), []);
+});
+
+test('before the first confirmation the template keeps the answers a second reader gave in review.json and only what is unanswered is asked; an author\'s own answers stay questions, and so does a package edited since', (t) => {
+  const project = readyProject(t, { confirm: false });
+  const { repo } = project;
+  const file = writeReview(repo, (given) => { Object.assign(given.lines[1], { verdict: 'weaker', note: 'It counts any notice.' }); });
+  let review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.questions, []);
+  assert.deepEqual(review.review_template.lines.map((line) => [line.then, line.verdict, line.note]),
+    [[LINE_FAILURE, 'faithful', 'Says what the line says.'], [LINE_ONE, 'weaker', 'It counts any notice.'], [LINE_NONE, 'faithful', 'Says what the line says.']]);
+  // Who reviewed is stated anew with every review.
+  assert.deepEqual(review.review_template.review, { origin: null, note: null });
+  // A line without an answer is the one question left.
+  const answers = readJSON(file);
+  writeFileSync(file, `${JSON.stringify({ ...answers, lines: answers.lines.slice(0, 2) }, null, 2)}\n`);
+  review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.questions.map((question) => [question.package, question.then]), [[SUCCESS, LINE_NONE]]);
+  assert.deepEqual(review.review_template.lines.map((line) => line.verdict), ['faithful', 'weaker', null]);
+  // The author's own verdicts are shown as theirs, and stay questions for a second reader.
+  writeFileSync(file, `${JSON.stringify({ ...answers, review: { origin: 'self-review', note: 'The author, alone.' } }, null, 2)}\n`);
+  review = reviewEval(repo, CHANGE);
+  assert.equal(review.questions.length, 3);
+  assert.deepEqual(review.review_template.lines.map((line) => [line.verdict, line.note]), [[null, null], [null, null], [null, null]]);
+  assert.deepEqual(review.lines.map((line) => [line.review.verdict, line.review.origin]), [['faithful', 'self-review'], ['weaker', 'self-review'], ['faithful', 'self-review']]);
+  // Before a confirmation an edit to what a run executes of a package, its
+  // environment alone included, asks its answers again: no one has read that diff.
+  writeFileSync(file, `${JSON.stringify(answers, null, 2)}\n`);
+  changePackage(project, FAILURE, { check: false });
+  review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.questions.map((question) => [question.package, question.then]), [[FAILURE, LINE_FAILURE]]);
+  assert.deepEqual(review.review_template.lines.map((line) => line.verdict), [null, 'weaker', 'faithful']);
+});
+
+test('after earlier loops of the change, the run plan the user is shown says the budget is the next loop\'s own and what those loops used', (t) => {
+  const project = inLoop(t, { iterations: 2 });
+  const { repo } = project;
+  // A confirmation leaves a live loop its budget, so nothing is said of earlier loops.
+  let review = reviewEval(repo, CHANGE);
+  assert.deepEqual([review.run_plan.budget_scope, review.run_plan.earlier_loops, review.must_show.run_plan[0].earlier_loops], [undefined, undefined, undefined]);
+  changeCode(repo, BEFORE, 'first attempt');
+  fullRun(repo);
+  changeCode(repo, { ...AFTER, [FAILURE]: { c1: 'unknown' } }, 'second attempt');
+  fullRun(repo);
+  assertStopBudget(loopStatus(repo, CHANGE), 'budget_used_up');
+  review = reviewEval(repo, CHANGE);
+  assert.equal(review.run_plan.budget_scope, 'new_loop');
+  assert.deepEqual(Object.keys(review.run_plan.earlier_loops), ['loops', 'iterations', 'run_minutes', 'cost_usd']);
+  assert.deepEqual([review.run_plan.earlier_loops.loops, review.run_plan.earlier_loops.iterations, review.run_plan.earlier_loops.cost_usd], [1, 2, null]);
+  // The budget shown is the one a confirmation records, not what the earlier loop has left.
+  assert.deepEqual(review.run_plan.budget, { iterations: 5, minutes: null, run_minutes: 30 });
+  assert.deepEqual([review.must_show.run_plan[0].budget_scope, review.must_show.run_plan[0].earlier_loops], ['new_loop', review.run_plan.earlier_loops]);
+  // `loop start` counts the earlier loops the same way.
+  const { total } = startLoop(repo, CHANGE, { iterations: 4 }).earlier_loops;
+  assert.deepEqual(review.run_plan.earlier_loops, { loops: total.loops, iterations: total.iterations, run_minutes: total.run_minutes, cost_usd: total.cost_usd });
+});
+
+test('in a clone of an accepted change, which holds no record of eval check or of a run, eval review gives the sentence loop status gives and asks for no counterexample', (t) => {
+  const project = inLoop(t, {}, { proof: 'baseline' });
+  const { repo } = project;
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  const run = fullRun(repo);
+  reviewRun(project, run.run_id);
+  acceptLoop(repo, CHANGE, { run: run.run_id, by: 'Dana', ref: 'thread 1' });
+  commit(repo, 'Commit the acceptance');
+  // Where the records are, the review reads them and says nothing of another machine.
+  const here = reviewEval(repo, CHANGE);
+  assert.ok(!here.warnings.some((warning) => warning.includes('no run records')), JSON.stringify(here.warnings));
+  assert.deepEqual(here.lines.map((line) => line.proof.sources.length > 0), [true, true, true]);
+  const parent = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-clone-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const clone = path.join(parent, 'app');
+  git(parent, ['clone', '-q', repo, clone]);
+  const review = reviewEval(clone, CHANGE);
+  const [sentence] = loopStatus(clone, CHANGE).warnings;
+  assert.ok(sentence.startsWith('This machine has no loop.json and no run records of this change'), sentence);
+  assert.deepEqual(review.warnings.filter((warning) => warning.includes('no run records')), [sentence]);
+  // The line the baseline proved has no proof here, and no counterexample is asked for it.
+  assert.deepEqual(review.lines.find((line) => line.then === LINE_FAILURE).proof.sources, []);
+  assert.deepEqual(review.reviewer_brief.lines, []);
+  assert.ok(review.reviewer_brief.first.startsWith('No counterexample is asked for: the user accepted this change'), review.reviewer_brief.first);
+  assertNoRoutes(review);
+  // Once eval check has run here, its records are here, and the review asks as anywhere.
+  mkdirSync(path.join(clone, '.genesis/edd', CHANGE, 'checks'));
+  const proving = reviewEval(clone, CHANGE);
+  assert.deepEqual([proving.warnings.filter((warning) => warning.includes('no run records')), proving.reviewer_brief.lines], [[], [{ package: FAILURE, then: LINE_FAILURE }]]);
+  // A verifier edited here is not the change the user accepted: the sentence
+  // stays, and the counterexample is asked for before anyone reads the verifier.
+  rmSync(path.join(clone, '.genesis/edd', CHANGE, 'checks'), { recursive: true });
+  const verifier = path.join(clone, '.genesis/edd', CHANGE, 'evals', SUCCESS, 'tests/test.sh');
+  writeFileSync(verifier, `${readFileSync(verifier, 'utf8')}# Reads the notices another way.\n`);
+  const edited = reviewEval(clone, CHANGE);
+  assert.deepEqual([edited.warnings.filter((warning) => warning.includes('no run records')), edited.reviewer_brief.lines], [[sentence], [{ package: FAILURE, then: LINE_FAILURE }]]);
+  assert.ok(edited.reviewer_brief.first.startsWith('Without reading what reviewer_brief.withhold lists'), edited.reviewer_brief.first);
 });

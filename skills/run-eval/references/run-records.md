@@ -25,7 +25,10 @@ when some attempt recorded results. The verifier's own files are under
 `logs/harbor/<trial>/verifier/`, or, in a package with steps, under
 `logs/harbor/<trial>/steps/<step>/verifier/` for each step. There each check
 is read only from the `check-results.json` of the step its `at` names: a
-result another step's verifier wrote for it never counts. `eval check`
+result another step's verifier wrote for it never counts. What the evaluated
+program wrote is in the `agent/` folder beside each `verifier/`; of the run
+records, `eval review` gives a reviewer only those of the baseline, in the
+light tier, before their counterexamples are proved. `eval check`
 writes `attempts.json` beside each fixture too, under
 `checks/<case>/<fixture>/`, and
 `checks/<case>/check.json` keeps `usage`, the sums over its fixtures'
@@ -39,7 +42,9 @@ package's own compose file; no package or kit digest covers it.
 
 `.genesis/edd/.gitignore` keeps `runs/`, `checks/`, `loop.json`,
 `loop-start.patch` and `decisions.jsonl` out of Git: they are the evidence and
-the loop state of this machine, so a fresh clone has no runs and no loop.
+the loop state of this machine, so a fresh clone has no runs and no loop. It
+also keeps out each package's `tests/genesis.sh` and `tests/shared/`, which
+are copies: on a clone, `eval sync` writes them back with the same digests.
 Lines you add to that file are kept. A rerun never replaces an earlier run.
 
 ## Run index
@@ -203,20 +208,28 @@ never 0. Fixtures make no model call, so `eval check` reports none.
 
 A loop's budget adds up the full runs and the run minutes of its head runs,
 its trials and its lost or interrupted runs, and, with a cost cap, the cost
-their attempts reported; time between runs does not count. `loop status`
-estimates the next runs in `loop.estimate`: `screen`, `final` and `full`, from
-the baseline's attempts, else the last `eval check`, else the baseline's whole
-run, and from the loop's own attempts once every ready package has some;
-`basis` says which, and `remaining` what the budget has left. When the final
-run's estimate does not fit what is left, the loop stops on its budget
-(`stop_budget` with `budget_reason` `final_run_does_not_fit` and the
-estimate). `eval review` gives `run_plan.estimate` for 1, 3 and 5 attempts,
+their attempts reported; time between runs does not count. Every loop has
+its own budget, and a new loop takes nothing an earlier one left: at
+confirmation `eval review` says so (`run_plan.budget_scope` `new_loop`) with
+what the earlier loops of the change used (`run_plan.earlier_loops`).
+`loop status` estimates the next runs in `loop.estimate`: `screen`, `final`
+and `full`, from the baseline's attempts, else the last `eval check`, else
+the baseline's whole run, and from the loop's own attempts once every ready
+package has some; `basis` says which, and `remaining` what the budget has
+left. When the final run's estimate does not fit what is left, the loop
+stops on its budget (`stop_budget` with `budget_reason`
+`final_run_does_not_fit` and the estimate). `eval review` gives `run_plan.estimate` for 1, 3 and 5 attempts,
 from the recorded baseline's attempts as `loop start` does, else from
 `eval check`; `estimate_missing` names packages it could not estimate. The
 budget charges each run its wall time, which is more than its attempts take.
 So an estimate from attempts adds to each run the baseline's per-run
-overhead: its `usage.minutes` less its `attempt_minutes`, never below 0.
-`run_overhead` gives it, with the baseline it came from.
+overhead: its `usage.minutes` less the time of its attempts, never below 0.
+When its packages ran at the same time, that time is its waves one after
+another, each as long as its longest package, taken from the attempt times as
+recorded. `run_overhead` gives it, with the baseline it came from.
+`per_attempt` gives each package's minutes to a hundredth. The overhead is
+rounded once, together with the attempts, so a run of one attempt of each
+package is never estimated above the baseline it is read from.
 
 Packages that run at the same time take less than the sum of their attempts.
 An estimate from attempts therefore divides the time of the packages that can

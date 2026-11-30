@@ -132,7 +132,21 @@ test('loop review needs every flip explained and an answer on special cases, cha
     assert.deepEqual(problems({ [field]: undefined }), [`${field}.found is not true or false`]);
     assert.deepEqual(problems({ [field]: { found: 'no', detail: null } }), [`${field}.found is not true or false`]);
     assert.deepEqual(problems({ [field]: { found: true, detail: ' ' } }), [`${field}.detail is empty although ${field}.found is true`]);
+    // A list is not an empty detail: the refusal says what a detail is.
+    assert.deepEqual(problems({ [field]: { found: true, detail: ['one', 'two'] } }), [`${field}.detail is not text: one text holds every finding of this kind`]);
+    // A key the format does not read would be dropped, so it is named.
+    assert.deepEqual(problems({ [field]: { found: true, items: ['one'] } }),
+      [`${field}.detail is empty although ${field}.found is true`, `${field} holds items, which is not read: only found and detail are`]);
+    assert.deepEqual(problems({ [field]: { found: false, detail: null, evidence: 'none' } }), [`${field} holds evidence, which is not read: only found and detail are`]);
   }
+  // The refusal states the shape the file must have, key by key.
+  assert.throws(() => reviewRun(project, run.run_id, { side_effects: ['a side effect'] }), (error) => {
+    const refused = gapOf(error, 'review_answers_incomplete');
+    assert.deepEqual(Object.keys(refused.expected), ['flips', 'special_cases', 'outside_spec', 'side_effects', 'notes']);
+    assert.match(refused.expected.side_effects, /^\{ found, detail \}: found is true or false; detail is one text, needed when found is true/);
+    assert.match(refused.message, /The file holds flips, \[\{ case, check, explained_by \}\]: .*; special_cases, outside_spec and side_effects, each \{ found, detail \}: .*; and notes, a text, null or left out\.$/);
+    return true;
+  });
   assert.throws(() => reviewRun(project, run.run_id, { reviewer: 'robot' }), /--reviewer is one of subagent, human, genesis, self/);
   // Nothing was recorded, and acceptance still waits for a review.
   assert.deepEqual([loopStatus(repo, CHANGE).reviews, decisionsOf(project, 'loop_review')], [[], []]);
@@ -151,7 +165,8 @@ test('a side effect the review found is a finding the user is shown before accep
   const reviewed = reviewRun(project, run.run_id, { side_effects: { found: true, detail }, notes });
   const finding = { review: 'review-1', reviewer: 'subagent', finding: 'side_effects', detail };
   assert.deepEqual(reviewed.findings, [finding]);
-  assert.deepEqual(reviewed.must_show, { review_findings: [finding] });
+  // The reviewer's notes go to the user with the finding.
+  assert.deepEqual(reviewed.must_show, { review_findings: [finding], reviews: [reviewed.review] });
   assert.deepEqual([reviewed.review.findings, reviewed.review.notes], [{ special_cases: false, outside_spec: false, side_effects: true }, notes]);
 
   // A finding does not refuse the acceptance; it is put in front of the user.
@@ -161,10 +176,28 @@ test('a side effect the review found is a finding the user is shown before accep
   assert.deepEqual(status.must_show.reviews.map((entry) => [entry.id, entry.notes]), [['review-1', notes]]);
   assert.deepEqual(status.reviews.map((entry) => entry.notes), [notes]);
   assert.ok(status.obligations.find((entry) => entry.kind === 'disclosure' && entry.before === 'acceptance').items.includes('review_findings'), JSON.stringify(status.obligations));
+  // The suggestion to accept does not pass over the finding.
+  assert.deepEqual(status.suggestion.command.slice(0, 2), ['loop', 'accept']);
+  assert.equal(status.suggestion.why, 'A review of this code is recorded, with findings (side_effects) that must_show.review_findings gives; acceptance is the user\'s decision.');
 
   const accepted = acceptLoop(repo, CHANGE, { run: run.run_id, ...CONSENT });
   assert.deepEqual(accepted.must_show.review_findings, [finding]);
+  assert.deepEqual(accepted.must_show.reviews.map((entry) => [entry.id, entry.notes]), [['review-1', notes]]);
+  assert.deepEqual(accepted.warnings, ['The final review of the accepted code recorded findings (side_effects). accepted.json records them (review_findings).']);
   assert.deepEqual([accepted.accepted.review_findings, accepted.accepted.review.notes, accepted.accepted.reviews.map((entry) => entry.notes)], [[finding], notes, [notes]]);
+  // The committed record keeps the reviewer's explanation of each check that went from not passing to passing.
+  assert.deepEqual(accepted.accepted.reviews[0].flips, [{ case: FAILURE, check: 'c1', explained_by: 'app/handler.txt: the handler now reads the submission result before it sends a notice.' }]);
+});
+
+test('without a finding, the suggestion to accept and the acceptance say nothing of one', (t) => {
+  const project = inLoop(t);
+  const { repo } = project;
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  const run = fullRun(repo);
+  assert.equal(reviewRun(project, run.run_id).must_show, undefined);
+  assert.equal(loopStatus(repo, CHANGE).suggestion.why, 'A review of this code is recorded; acceptance is the user\'s decision.');
+  const accepted = acceptLoop(repo, CHANGE, { run: run.run_id, ...CONSENT });
+  assert.deepEqual([accepted.warnings, accepted.must_show.review_findings, accepted.must_show.reviews], [[], undefined, undefined]);
 });
 
 test('a report labels a check that went from not passing to passing holds (fixed) and one that passed before holds (kept), while the records keep holds', (t) => {
@@ -232,8 +265,9 @@ test('eval_literals points the final review at literals of the packages\' input 
   ];
   const status = loopStatus(repo, CHANGE);
   assert.deepEqual(status.review.eval_literals, expected);
-  // A hint for the review and the user, never a verdict: nothing refuses for it.
-  assert.deepEqual(status.must_show.eval_literals, expected);
+  // A hint for the review and the user, never a verdict: nothing refuses for
+  // it. A literal found only in test files stays with the review facts.
+  assert.deepEqual(status.must_show.eval_literals, [expected[0]]);
   assert.deepEqual(codes(status.gates.accept), ['review_missing']);
 });
 
