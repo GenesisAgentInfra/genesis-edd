@@ -26,6 +26,8 @@ const NOT_COUNTED = [
   'the reviewer\'s passes in eval review and in the final review, which run in your coding agent',
   'model calls, which fixtures do not make; the baseline shows their cost',
 ];
+// Where a cost in a run plan comes from, as run_plan.cost_basis says it.
+const COST_BASIS = 'Genesis EDD has a cost only when the agent adapter reports one for an attempt (cost_usd): a run then shows it, and otherwise the tokens the adapter reports, if any, and no cost. This estimate never holds a cost, whatever a run reported: its cost_usd is null.';
 
 const codes = (gaps) => (gaps ?? []).map((entry) => entry.code);
 const refusedWith = (code) => (error) => {
@@ -345,6 +347,8 @@ test('eval review estimates the baseline, a screen run and the final run for 1, 
   // Before eval check there is nothing to go by.
   let review = reviewEval(repo, CHANGE);
   assert.equal(review.run_plan.basis, null);
+  // With nothing estimated there is no estimate to qualify; where a cost comes from is said all the same.
+  assert.deepEqual([review.run_plan.live_unmeasured, review.run_plan.cost_basis], [undefined, COST_BASIS]);
   assert.deepEqual(review.run_plan.estimate[1], { attempts: 3, baseline_minutes: null, screen_minutes: null, final_minutes: null, cost_usd: null });
   assert.deepEqual(review.run_plan.estimate_missing, [FAILURE, SUCCESS]);
   // What 1, 3 and 5 attempts rule out comes with the estimate.
@@ -372,6 +376,13 @@ test('eval review estimates the baseline, a screen run and the final run for 1, 
   // must_show carries the same estimate, and what it does not count, for the user.
   assert.deepEqual([review.must_show.run_plan[0].estimate, review.must_show.run_plan[0].not_counted, review.must_show.run_plan[0].cost_cap],
     [review.run_plan.estimate, NOT_COUNTED, null]);
+  // The live package's minutes come from proofs, which never call its
+  // dependency: the estimate says that it leaves that time out, and that a
+  // cost is only what an adapter reports.
+  assert.deepEqual(review.run_plan.live_unmeasured, { packages: [FAILURE], basis: 'eval_check',
+    message: `The minutes of ${FAILURE} come from \`eval check\` alone, whose fixtures and probe never call the live dependency it declares. The estimate leaves out the time of every call to it, which is known only after a run that makes them, such as the baseline: a run takes these minutes and what the dependency takes on top.` });
+  assert.equal(review.run_plan.cost_basis, COST_BASIS);
+  assert.deepEqual([review.must_show.run_plan[0].live_unmeasured, review.must_show.run_plan[0].cost_basis], [review.run_plan.live_unmeasured, COST_BASIS]);
 
   // A package changed since its eval check is left out of every row, and named.
   const verifier = path.join(project.root, 'evals', FAILURE, 'tests/test.sh');
@@ -381,11 +392,51 @@ test('eval review estimates the baseline, a screen run and the final run for 1, 
   assert.deepEqual(review.run_plan.estimate.map((row) => [row.attempts, row.baseline_minutes, row.screen_minutes, row.final_minutes]), [[1, 0.1, 0.1, 0.1], [3, 0.1, 0.1, 0.1], [5, 0.1, 0.1, 0.1]]);
   assert.deepEqual([review.run_plan.basis, review.run_plan.estimate_missing], ['eval_check', [FAILURE]]);
 
+  // Once a baseline called the dependency, the estimate rests on its attempts and leaves nothing out.
+  const measured = readyProject(t, { live: [FAILURE] });
+  assert.deepEqual(reviewEval(measured.repo, CHANGE).run_plan.live_unmeasured.packages, [FAILURE]);
+  startRun(measured.repo, CHANGE, { baseline: true, expect: writeExpectations(measured.repo, EXPECT) });
+  review = reviewEval(measured.repo, CHANGE);
+  assert.deepEqual([review.run_plan.basis, review.run_plan.live_unmeasured, review.run_plan.live_withheld, review.run_plan.cost_basis], ['baseline_attempts', undefined, undefined, COST_BASIS]);
+
   // In a new project no package runs before the loop connects it, so the CLI has no estimate.
   const fresh = readyProject(t, { mode: 'new', unconnected: [FAILURE, SUCCESS], live: [FAILURE], confirm: false, results: {} });
   review = reviewEval(fresh.repo, CHANGE);
   assert.deepEqual([review.run_plan.basis, review.run_plan.estimate_missing], [null, [FAILURE, SUCCESS]]);
   assert.ok(review.warnings.includes('The CLI has no estimate of a run yet: in a new project nothing gives minutes until the packages are connected and `eval check` has run them.'), JSON.stringify(review.warnings));
+});
+
+test('a run in which a package with a live dependency went without a host variable it declares says so, and the plan that rests on such a baseline repeats it', (t) => {
+  // The failed submission calls a live dependency and asks the host for its
+  // key, with an empty default; the machine has the key.
+  const project = readyProject(t, { live: [FAILURE], check: false, confirm: false });
+  const { repo } = project;
+  const file = path.join(project.root, 'evals', FAILURE, 'task.toml');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}\n[environment.env]\nMODEL_API_KEY = "\${MODEL_API_KEY:-}"\n`);
+  commit(repo, 'Ask the host for the key of the dependency');
+  process.env.MODEL_API_KEY = 'synthetic-key';
+  t.after(() => { delete process.env.MODEL_API_KEY; });
+  // Proofs need no key, and the plan says its minutes leave the dependency out.
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  assert.deepEqual(reviewEval(repo, CHANGE).run_plan.live_unmeasured.packages, [FAILURE]);
+  confirmChecks(project, { attempts: 1 });
+  const expect = writeExpectations(repo, EXPECT);
+  // A baseline given no allowance runs with the default in the key's place, and says which package went without what.
+  const keyless = startRun(repo, CHANGE, { baseline: true, expect });
+  const left = [{ case: FAILURE, names: ['MODEL_API_KEY'] }];
+  assert.deepEqual([keyless.execution_status, keyless.is_baseline, keyless.host_env.withheld, keyless.live_withheld], ['completed', true, ['MODEL_API_KEY'], left]);
+  assert.deepEqual(keyless.warnings.filter((warning) => warning.includes('MODEL_API_KEY')), [`Packages with a live dependency ran without host variables their task.toml declares, which the user did not allow: ${FAILURE} (MODEL_API_KEY). Each variable took its default. If a dependency needs one of them, this run did not reach that dependency, and the results and minutes of its package are those of a program without it. \`--allow-env\` passes the variables the user allows.`]);
+  assert.deepEqual(readJSON(path.join(keyless.directory, 'run.json')).live_withheld, left);
+  // The estimate now rests on that baseline, and the plan the user is shown says what it left out.
+  let review = reviewEval(repo, CHANGE);
+  const said = { packages: [FAILURE], variables: { [FAILURE]: ['MODEL_API_KEY'] }, baseline: keyless.run_id,
+    message: `The baseline ${keyless.run_id} ran ${FAILURE} without MODEL_API_KEY: host variables the package declares, which the user did not allow for that run, so each took its default. If the live dependency needs one of them, the baseline did not reach it, and its minutes and results, which this estimate and a loop rest on, are those of a program without the dependency. A baseline given the user's allowance (\`--allow-env\`) measures it.` };
+  assert.deepEqual([review.run_plan.basis, review.run_plan.live_unmeasured, review.run_plan.live_withheld, review.must_show.run_plan[0].live_withheld], ['baseline_attempts', undefined, said, said]);
+  // A baseline given the allowance says nothing of the kind, and neither does the plan after it.
+  const keyed = startRun(repo, CHANGE, { baseline: true, expect, allowEnv: 'MODEL_API_KEY' });
+  assert.deepEqual([keyed.is_baseline, keyed.live_withheld, keyed.warnings.filter((warning) => warning.includes('MODEL_API_KEY'))], [true, undefined, []]);
+  review = reviewEval(repo, CHANGE);
+  assert.deepEqual([review.run_plan.basis, review.run_plan.live_withheld], ['baseline_attempts', undefined]);
 });
 
 test('must_decide ranks what the user decides: a reworded expect, a manual line, a self-review, a changed package, a changed Spec and a failure with an old package', (t) => {

@@ -326,6 +326,9 @@ test('a pass outside a loop is no acceptance: loop accept refuses it, and the lo
   reviewRun(project, run.run_id);
   status = loopStatus(repo, CHANGE);
   assert.deepEqual(status.must_show.pre_loop, [loop.pre_loop]);
+  // The whole change's usage counts the run made outside the loop and the baseline, which the loop's leaves out.
+  assert.deepEqual([status.must_show.usage[0].runs, status.must_show.usage_of_change[0].runs, status.must_show.usage_of_change[0].outside_loop.head_runs,
+    status.must_show.usage_of_change[0].outside_loop.base_records], [1, 3, [outside.run_id], [project.base.run_id]]);
   assert.deepEqual(status.must_show.worktree_moved, [{ files: loop.moved_files }]);
   const accepted = acceptLoop(repo, CHANGE, { run: run.run_id, ...DECISION });
   assert.deepEqual(accepted.must_show.pre_loop, [loop.pre_loop]);

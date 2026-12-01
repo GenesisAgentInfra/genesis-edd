@@ -48,7 +48,13 @@ baseline, loop, ledger, machine or code), a `message` with the facts, and
 often a `path`, `digest` or `case`. A result states facts and carries at most
 one `suggestion` (`{ command, why }`); the next step is yours to choose. A gap
 whose owner is the user is cleared by the user's decision, never by editing
-files.
+files. A suggested run, and every run among the actions of `workflow status`,
+has `host_env` when the packages it would start declare host variables,
+in `task.toml` or in a file Compose fills: `declared`, `without_default`,
+`declared_in` (where each is declared) and a `message`. The command itself never
+carries `--allow-env` or `--yes`: add the names the user allowed, and no
+others. A suggested baseline carries `--expect` with the expectations file
+when that file is there.
 
 Runs need a running Docker daemon with the Compose plugin, and Harbor 0.27.0.
 The CLI runs `harbor` from `PATH`, or the command in `GENESIS_EDD_HARBOR` as a
@@ -134,7 +140,7 @@ with one entry per check, written before any base record shows a result.
 | Nothing can run | `--baseline --unavailable no_implementation\|execution_blocked\|incompatible_tasks` | Records that no baseline exists, and runs nothing. Refused in the light tier of an existing project (`light_baseline_required`). |
 | Head run | none | A run of the code as it is, compared check by check with a baseline. Inside a loop it is one of the loop's runs. Outside one it is a comparison only: its `run.json` records `not_acceptance: true`, and a pass there is never an acceptance. |
 | Partial run | `--case <id>` (repeatable) | A quick look at some packages. It never passes and is never a loop's baseline. |
-| Affected packages only | `--affected` (a head run, or a trial with `--trial`) | A partial run of the packages the CLI cannot show to be out of the change's reach: those whose build identity does not decide, and those with no earlier run that holds complete results under it. It never passes, is never accepted and is no iteration of a loop; its minutes and its failures count. The packages it leaves out are listed (`not_run`) and get no result from it. With no package affected, or every ready one, it runs nothing and writes no record. |
+| Affected packages only | `--affected` (a head run, or a trial with `--trial`) | A partial run of the packages the CLI cannot show to be out of the change's reach: those whose build identity does not decide, and those with no earlier run that holds complete results under it. It never passes, is never accepted and is no iteration of a loop; its minutes and its failures count. The packages it leaves out are listed (`not_run`) and get no result from it. With no package affected, or every ready one, it runs nothing and writes no record. A package with a live dependency is affected every time, so it leaves out only packages without one. |
 | Trial | `--trial` (with `--at-start` on the pinned start code) | Runs the structurally valid packages, ready or not, before or without a baseline. A trial is never a baseline, a loop run, an accepted run or a proof; the failures it records count for its code like any other. |
 
 `--attempts`, `--agent` and `--model` set the run plan where the CLI lets a
@@ -233,7 +239,21 @@ the estimate of the baseline, a screen run and the final run, from the
 attempts of the recorded baseline plus its per-run overhead
 (`run_overhead`) when one is recorded, else from the last `eval check`, with
 `jobs` when it takes packages to run at the same time; what
-the CLI does not count; the budget and cost cap; after earlier loops of the
+the CLI does not count; `live_unmeasured` when the minutes of a package with
+a live dependency come from `eval check` alone, which never calls the
+dependency, so the estimate leaves its time out until a run has called it;
+`live_withheld` when those minutes come from a baseline that ran the package
+without a host variable it declares (`packages`, `variables` by package,
+`baseline`), so that baseline may not have reached the dependency either;
+`cost_basis`, in a plan whose runs call a model or a live dependency, which
+says that a cost is only what the adapter reports, that a run otherwise
+shows the tokens it reports, if any, and that the estimate itself never
+holds a cost; `open_network` when a package is not
+sealed, which names it (`packages`, or `allowlist` when its `task.toml` sets
+`network_mode = "allowlist"`), gives what the CLI read that leaves it open,
+and says that during a trial it can reach any host the machine can reach,
+not only the live dependency it declares, and that the CLI does not check
+an allowlist; the budget and cost cap; after earlier loops of the
 change, `budget_scope` `new_loop` and `earlier_loops`), `adapters` (packages
 with their own harness), `rebound` (packages `eval rebind` moved to this
 export),
@@ -258,7 +278,10 @@ record ran on other code than `spec new` recorded), `trial_before_baseline`
 (trials whose results were seen before any base record), `cost_approved_runs`,
 `ledger_runs_lost`, `ledger_incomplete`, `package_rebound`, `judge_check`,
 `then_group` and `variability_signals`. Each carries a message with its
-facts. `expect_differs` and `self_review_verdict` are one item each, with
+facts. `variability_signals` names each hint once, with the `packages` and
+the kit or manifest `files` that hold it, and says of the packages that
+declare a live dependency (`live`) that their runs call it, and of the
+others (`not_live`) that the reviewer looks for a stand-in. `expect_differs` and `self_review_verdict` are one item each, with
 every line they concern under `lines`.
 
 The reviewer's answers go in `.genesis/edd/<change>/review.json`, written from
@@ -371,6 +394,11 @@ holds for these checks (`baseline.kept`), where a new one would go
 | `expectation_not_fail` | agent, baseline | A new project's baseline expecting `pass` or `any`. |
 | `harness_missing` | agent, kit | No evaluated agent is named, by `--agent` or `harness.json`. |
 | `harbor_missing`, `docker_unavailable` | agent, machine | The tools are missing or Docker is not running. |
+| `host_env_withheld` | agent, package; user inside a loop | A package the run would start cannot go on without a host variable the user has not allowed: declared without a default in `task.toml`, named as `${NAME:?message}` where Compose reads that form, or filling a secret or a config a service mounts (`variables` names each with its `cases`; `host_env` says what was declared, where, and what was withheld). Harbor could not resolve it, or Compose would stop, before any trial. The user allows it (`--allow-env`, `--yes`), or the package gives it a default (`${NAME:-default}`). Inside a loop a default changes a package the loop holds fixed and ends it (`packages_changed`), so there the way on is the user's allowance. |
+| `host_env_unset` | user, machine | The user allowed a host variable a package cannot go on without, in the same three ways, and the environment the CLI was started in does not hold it, or holds it empty where Compose asks for a value (`${NAME:?message}`) (`variables` names each with its `cases`). Harbor or Compose would stop before any trial. The user sets it in the shell the command runs in. |
+| `host_env_in_use` | agent, package; user inside a loop | A package declares a host variable the user has not allowed that Harbor and Docker themselves run with and the machine holds: `PATH`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `SSH_AUTH_SOCK` or a proxy variable (`variables` names each with its `cases`). Left out of Harbor's environment it would stop them or change how they run, and passed unasked it would reach the package's containers. The user allows it (`--allow-env`, `--yes`), or the package stops naming it. Inside a loop that changes a package the loop holds fixed and ends it (`packages_changed`), so there the way on is the user's allowance. |
+| `host_env_unread` | agent, package | An env table of a `task.toml` holds, as a whole value, a form Harbor does not read, such as `${NAME-word}` (`declarations` names each with the name Harbor takes it for). Harbor would stop for it whatever is allowed: write `${NAME:-default}`. |
+| `host_env_unparsed` | agent, package | A `task.toml` cannot be read as TOML and holds a `$` (`cases`), so which host variables it declares is not known, and Harbor is told not to ask. Write the file so that it reads as TOML. |
 | `affected_flag_conflict` | agent, package | `--affected` with `--case`, `--baseline` or `--unavailable` (`flags` names them): it picks the packages itself, on the code as it is now. |
 | `affected_miss` | agent, loop | `--affected` in a loop one of whose full runs, a full trial made in it included, recorded a miss in its selection check (`misses`): a result changed although the build identity of its package did not, so in this loop the build identity does not tell which packages a change reaches. It holds after the loop's acceptance and when the record of that run is lost. `run start` runs every package; `--case` still runs a named one. A new loop starts without it, and so do the runs made after the user abandons the change. |
 | `affected_final_run` | agent, loop | A head run with `--affected` when the full run that is due is the loop's final run, which follows the plan for every package (`final_of` names its screen run). |
@@ -394,10 +422,79 @@ The run plan of a run:
   the plan's agent is.
 
 Host environment variables reach Harbor only with consent: `--yes` passes
-every variable a package's `task.toml` declares, `--allow-env NAME[,NAME]`
-only those named; without either none is passed. A declared variable without
-a default that is not passed can stop its package. The run records which were
-passed (`host_env`). `eval check` takes the same two flags. Harbor loads a
+every variable a package declares, `--allow-env NAME[,NAME]`
+only those named; without either none is passed. A variable that is not
+passed is left out of Harbor's environment, which is also the one Compose
+is run with, and takes the default its
+declaration gives (`${NAME:-default}`, an empty default included), and the
+run goes on: Harbor is never left to ask about one. A run that would leave
+out a variable declared without a default is refused before anything starts
+(`host_env_withheld`, owner agent, layer package; `variables` names each
+with its packages): nothing is built, recorded or counted. The two ways on
+are the user's consent for that variable, or a default in the package.
+Inside a loop a default changes a package the loop holds fixed and ends the
+loop, so there the gap is the user's and names their allowance as the way
+on. A variable the user allowed that is declared without a default and is
+not set in the shell the command runs in is refused the same way
+(`host_env_unset`, owner user, layer machine). A
+value Harbor cannot read, such as Compose's `${NAME-word}` in an env table
+of `task.toml`, is refused whatever is allowed (`host_env_unread`): Harbor
+reads `${NAME}` and `${NAME:-default}` only. So is a `task.toml` that
+cannot be read as TOML and holds a `$` (`host_env_unparsed`). Declared is
+what Harbor resolves from the host, read from `task.toml` as TOML: a
+whole-value template in an env table of the environment, the verifier or a
+step, and a template in a header of an MCP server; a name in a comment
+declares nothing. Declared too is every host variable Compose reads for the
+package, since Compose fills it from the environment Harbor runs it with
+whatever `task.toml` says. That is what the package's own
+`environment/docker-compose.yaml` names: `$NAME`, `${NAME}` and its forms,
+also inside the braces of another variable, a name alone in a service's
+`environment` or among its build `args`, a config or a secret filled from
+the environment, and the values and bare names of an env file a service
+reads. It is also what the `.env` of `environment/` names in its values,
+what a longer text or a default in `[environment.env]` names, which Harbor
+writes into a Compose file as it stands, and the same for the `tests/`
+folder and the environment table of a verifier with an environment of its
+own. Not among them are the names Genesis, Harbor and Compose set, `HOME`,
+and a name the environment table of that Compose call gives a value for
+under its `env`, which Compose gets in place of the host's. Left out, a
+name only such a file declares takes its default there, and without one is
+empty or unset in the container; that is no refusal. What Compose itself
+stops for is refused like a `task.toml` variable without a default
+(`host_env_withheld`, or `host_env_unset` when it was allowed and is not
+set): `${NAME:?message}` where Compose reaches that form, an empty value
+under it, and a variable that fills a secret or a config a service mounts.
+A declared variable Harbor and Docker run with themselves, such as `PATH`
+or `DOCKER_HOST`, is neither left out nor passed unasked: the run is
+refused until the user allows it (`host_env_in_use`). Harbor is also
+started without `COMPOSE_ENV_FILES`, whose files Compose would take
+variables from, unless the user allows it by name, and without the user's
+entries of `PYTHONPATH` when a package declares that name and it is not
+allowed. The run records which were
+declared, allowed and withheld (`host_env`), names only and never a value;
+`names` are the declared ones the user allowed, set on the machine or not,
+and `declared_in` says for each declared name where the package names it:
+`task.toml`, `environment/docker-compose.yaml`, `environment/.env`, or
+those two files of the `tests/` folder a verifier of its own is built from.
+`eval check` takes the same two flags and refuses the same way, so a package
+that gives its variables defaults is proved without any of them. A run in
+which a package with a live dependency went without a variable it declares
+says so in a warning and keeps the package and the names as
+`live_withheld`: the variable took its default, and if the dependency needs
+it, the run did not reach the dependency.
+
+A package whose program calls a live dependency gets the key that way: its
+`task.toml` declares the variable with a default, its compose file hands it
+to the service, and the user allows it with `--allow-env` on each command
+whose runs should call the dependency (the write-eval module's
+`references/harbor.md`, "Host variables"). The allowance is not kept from
+one command to the next: the baseline, every run of a loop and every trial
+is given it again. A run that leaves the key out still executes, is
+recorded and counts in a loop, and its program could not call the
+dependency. So ask the user before the first run that needs a key, and pass
+only the names they allowed.
+
+Harbor loads a
 `.env.local` from the folder it is started in, so the CLI starts every Harbor
 call in a folder it made for that call, among the change's records or in a
 temporary folder, and never where the command was given: a variable that is
@@ -432,7 +529,11 @@ latest valid baseline or the one named. All three are read-only.
 Report every check with its before and after result, its passes out of its
 attempts, and which kind of evidence stands behind the verdict; only gating
 checks decide it. Say what the run took from `usage`: its minutes and, when
-the adapter reported them, cost and tokens. Read the case's `logs/` and
+the adapter reported them, cost and tokens. The CLI counts and prices
+nothing itself: an adapter reports by setting `n_input_tokens`,
+`n_cache_tokens`, `n_output_tokens` and `cost_usd` on the context Harbor
+gives its `run` (the write-eval module's `references/harbor.md`, "The
+adapter"), and a figure it did not set is `null`, unknown and never 0. Read the case's `logs/` and
 `attempts.json` before calling anything noise.
 
 ### Build identity
@@ -542,7 +643,12 @@ that loop can accept, is among them)
 or `all_affected` (with `affected`, and as the suggestion the same run
 without `--affected`, which keeps `--trial` and `--at-start`; its `why` says
 when that run cannot pass: a trial never does, nor does a full run beside a
-package that cannot run yet). `changed_during_build: true` there
+package that cannot run yet). A package that declares a live dependency has
+`live_dependency` among its reasons in every such run: what the dependency
+answers is part of no build, so no earlier result stands for a new run of
+it. When every affected package has that reason the `summary` says so; for
+a change whose packages all call a model, `--affected` therefore always
+answers `all_affected`, and `--case` is what runs fewer packages. `changed_during_build: true` there
 means the code or the packages changed while the images were built: run the
 command again. The cost approval a model-calling run needs before any
 confirmation is asked for the packages that run, and for none when nothing

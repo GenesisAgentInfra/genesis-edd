@@ -124,7 +124,7 @@ point.
 | Counterexamples, only for the lines the baseline does not prove: a line whose checks failed there as expected is, as a rule, proved by that failure. A reviewer in a fresh context writes them without reading the verifier, and `eval check` proves them | `eval review` (`reviewer_brief`), `eval check` | [review.md](skills/write-eval/references/review.md#which-lines-need-a-counterexample), "Who reviews" and "Which lines need a counterexample" |
 | The verdicts: the reviewer then reads the verifier and answers for every line in `review.json` | `eval review` (`questions`, `review_template`) | [review.md](skills/write-eval/references/review.md#verdicts), "Verdicts" and "review.json" |
 | The user's confirmation of the checks and the run plan, after seeing the `must_show` of `eval review`. With `--start-loop` the same words are the consent a loop needs | `eval review`, `eval confirm` | [run-eval](skills/run-eval/SKILL.md#confirming-the-checks), "Confirming the checks" |
-| The loop: the code changes, and each full run compares it with the baseline until one passes. `run start --affected` is a quicker look at the packages a change can have reached, and never passes | `loop start`, `run start`, `loop status` | [loop-and-implement](skills/loop-and-implement/SKILL.md#starting-a-loop), "Starting a loop" and "Runs of a loop" |
+| The loop: the code changes, and each full run compares it with the baseline until one passes. `run start --affected` is a quicker look at the packages a change can have reached, and never passes; a package with a live dependency runs every time, so it leaves out only packages without one | `loop start`, `run start`, `loop status` | [loop-and-implement](skills/loop-and-implement/SKILL.md#starting-a-loop), "Starting a loop" and "Runs of a loop" |
 | The final review of the passing run's code, which acceptance needs | `loop status` (`review`), `loop review` | [loop-and-implement](skills/loop-and-implement/SKILL.md#final-review), "Final review" |
 | Acceptance: the user sees the `must_show` of `loop status` and accepts the run | `loop accept` | [loop-and-implement](skills/loop-and-implement/SKILL.md#acceptance), "Acceptance" |
 | Two commits, when the user wants them: the accepted code, then the records of the change. The result of `loop accept` lists the files of each (`uncommitted_code`, `uncommitted_records`) | `git add`, `git commit` | [loop-and-implement](skills/loop-and-implement/SKILL.md#acceptance), "Acceptance"; [What it writes in your project](#what-it-writes-in-your-project) |
@@ -151,9 +151,24 @@ records who decided and where you said so (`--by`, `--ref`):
   (`loop accept`, `loop decline`, `change abandon`).
 
 Host environment variables reach an eval only when you agree
-(`--yes` or `--allow-env NAME`). A `.env.local` in your project passes none
-either: the CLI starts Harbor, which would load that file, in a folder of
-its own for each call. After a loop ends without your acceptance,
+(`--yes` or `--allow-env NAME`). A variable you have not allowed is left out:
+a package that declares it with a default (`${NAME:-default}` in `task.toml`)
+then runs with the default, so proving the checks needs no key, and a
+package that declares it without one is refused before anything runs, with
+both ways on named. A variable you allowed that has no default and is not
+set in your shell is refused the same way. A variable that a package's own
+Compose file takes from your environment counts as declared too, and is left
+out the same way until you allow it. A package that asks for a variable
+Harbor and Docker need themselves, such as `PATH`, is refused until you
+allow that one. That is how a model's key reaches a package that calls
+the model: the package declares the variable, and you allow it for the runs
+that should make the call
+([harbor.md](skills/write-eval/references/harbor.md#host-variables)). Only
+the names are recorded. A command the CLI suggests never carries your
+permission; it names the variables the packages declare. A `.env.local` in
+your project passes none either: the CLI starts Harbor, which would load
+that file, in a folder of its own for each call. After a loop ends without
+your acceptance,
 runs of the changed code are refused until you agree to a new loop or abandon
 the change.
 
@@ -176,6 +191,14 @@ A light change tests the code around a model, not the model's answers. If a
 light run calls a model or a check passes and fails on the same code, the
 loop ends, and the change goes on in the full tier or with that source of
 variation replaced by a fixed stand-in.
+
+A program reaches a live dependency only from a package that is not sealed,
+and declaring the dependency opens nothing by itself: the package's own
+files open its network. While a package that is not sealed runs, it can
+reach any host your machine can reach, not only the dependency, and Genesis
+EDD neither limits nor records the hosts it calls. The run plan you confirm
+names every package whose files read as not sealed, with what leaves it
+open, and says so (`open_network`).
 
 ## Setup options
 
@@ -203,10 +226,18 @@ machine is. A package with a live dependency runs alone unless you pass
 its build identity: the images and the host files the package mounts. During a
 change, `run start --affected` runs only the packages the change can have
 reached, judged by that identity, and lists the packages not run. Such a run
-never passes, and acceptance still needs a full run. Every full run checks
+never passes, and acceptance still needs a full run. A package with a live
+dependency is affected every time, because what the dependency answers is
+part of no build: when every package calls a model, `--affected` runs
+nothing and says so, and `--case` is how to run fewer. Every full run checks
 that choice against its own results (the selection check). Each run records
 its time, and the cost and tokens your agent adapter reports, so the loop can
-tell whether the agreed budget fits. A budget counts full runs and the minutes
+tell whether the agreed budget fits. Genesis EDD counts and prices nothing
+itself: the adapter passes on the figures your program gives
+([harbor.md](skills/write-eval/references/harbor.md#the-adapter)). Before the first run that calls a live
+dependency, the estimate you confirm rests on the proofs, which never call
+it, and says that it leaves the dependency's time out. A run shows a cost
+only when the adapter reports one, and the estimate never holds one. A budget counts full runs and the minutes
 runs spend in Docker, plus an optional cost cap when a package calls a model;
 time spent waiting for you does not count.
 
@@ -300,7 +331,7 @@ edd --version
 | Spec | `spec new`, `spec import`, `spec remap`, `spec instructions`, `spec status`, `spec validate`, `spec export` | Start a change, or adopt an existing OpenSpec change (`--adopt`); take a handoff written elsewhere; replace the Map before the first export; check the draft; export a content-addressed handoff of the accepted requirements, listing the ones left out. |
 | Eval packages | `eval new`, `eval validate`, `eval rebind`, `eval sync`, `eval check` | Write one Harbor task per scenario, also against a Spec draft (`--draft`); check structure and coverage; bind packages whose scenario did not change to a new export; write the shared verifier code into packages; prove each package. |
 | Confirmation | `eval review`, `eval confirm` | List what you decide on, and record your confirmation of the checks and the run plan. |
-| Runs | `run start`, `run list`, `run show`, `run compare`, `run cleanup` | Record a baseline, a head run or a trial in local Docker; as a quick look that never passes, a head run or a trial can run named packages only (`--case`) or those a change can have reached (`--affected`); read and compare runs; remove the containers of one run. |
+| Runs | `run start`, `run list`, `run show`, `run compare`, `run cleanup` | Record a baseline, a head run or a trial in local Docker; as a quick look that never passes, a head run or a trial can run named packages only (`--case`) or those a change can have reached (`--affected`, which never leaves out a package with a live dependency); read and compare runs; remove the containers of one run. |
 | Loop | `loop start`, `loop status`, `loop report`, `loop review`, `loop accept`, `loop decline`, `loop end`, `loop budget`, `loop dispute`, `loop tests`, `change abandon` | Start a loop and see where it stands; write a run's report; record the final review, your acceptance or refusal, an end, a budget, a disputed check and its ruling, and the project's own test results; abandon the change. |
 | Status | `workflow status` | The facts of every layer of the change, every gap and every action allowed now (`workflow check` is the same). |
 
@@ -447,6 +478,22 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   ignore file, lets `.genesis` into an image. A build identity recorded
   before can differ from the one recorded now, so the first run after the
   update may run every package. No package file changes.
+- **Host variables and live dependencies:** version 0.6.3 withholds every
+  host variable you did not allow and starts Harbor so that it never stops to
+  ask, so `eval check` no longer needs a key that its proofs never use. A
+  variable declared with a default (`${NAME:-}`) takes it when withheld; one
+  without a default is refused before anything starts, with the variables
+  named. A host variable a package's Compose files name now counts as
+  declared too, like one in `task.toml`: before, Compose filled it from your
+  environment without your consent. Harbor is started without
+  `COMPOSE_ENV_FILES` unless you allow it, and a package that declares a
+  variable Docker itself runs with (`PATH`, `DOCKER_HOST`, a proxy) is
+  refused unless you allow it. The run record says where each variable is
+  declared (`host_env.declared_in`). For a package with a live dependency the
+  run plan says when its time estimate does not include the dependency,
+  suggested runs name the variables you would have to allow, and acceptance
+  shows what the whole change used (`usage_of_change`). No package file
+  changes, and earlier records stay valid.
 
 ## License
 

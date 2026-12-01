@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { readJSON } from '../../src/project.js';
@@ -343,6 +344,45 @@ test('the empty-run probe finds every check unknown, unless app/probe.json stand
   const proved = checkEval(repo, CHANGE);
   assert.equal(proved.passed, true, JSON.stringify(proved));
   assert.deepEqual(proved.cases.map((item) => [item.case, item.probe.ok]), [[FAILURE, true]]);
+});
+
+test('the fake Harbor treats host variables as Harbor does: it stops for a declared one without a default that is not set, and otherwise asks, which nobody answers, unless it is given --yes', (t) => {
+  const { repo, root, tools } = readyProject(t, { check: false, confirm: false });
+  const directory = path.join(root, 'evals', FAILURE);
+  const file = path.join(directory, 'task.toml');
+  const task = readFileSync(file, 'utf8');
+  const logs = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-host-'));
+  t.after(() => rmSync(logs, { recursive: true, force: true }));
+  const NAMES = ['SYNTHETIC_A', 'SYNTHETIC_B', 'SYNTHETIC_C', 'SYNTHETIC_D', 'SYNTHETIC_V'];
+  // One call of the fake with these variables set: how it ended, what it found, and whether it wrote a trial.
+  const call = (declared, given, ...flags) => {
+    writeFileSync(file, `${task}\n${declared}\n`);
+    rmSync(path.join(logs, 'harbor'), { recursive: true, force: true });
+    const env = Object.fromEntries(Object.entries({ ...process.env, GENESIS_EDD_REPO: repo }).filter(([key]) => !NAMES.includes(key)));
+    const done = spawnSync(process.execPath, [FAKE_HARBOR, 'run', '-p', directory, '-a', 'nop', '-o', logs, ...flags], { encoding: 'utf8', env: { ...env, ...given } });
+    return [done.status, tools.runs().at(-1).host, existsSync(path.join(logs, 'harbor', 'trial-1', 'result.json'))];
+  };
+  const went = (declared, set = []) => [0, { declared, set, stopped: null }, true];
+  const stopped = (why, declared, set = []) => [1, { declared, set, stopped: why }, false];
+  // Nothing declared: nothing to ask.
+  assert.deepEqual(call('', {}), went([]));
+  // Declared with a default: Harbor asks, set or not, and --yes answers.
+  const withDefault = '[environment.env]\nA = "${SYNTHETIC_A:-}"';
+  assert.deepEqual(call(withDefault, {}), stopped('asked', ['SYNTHETIC_A']));
+  assert.deepEqual(call(withDefault, { SYNTHETIC_A: 'a' }), stopped('asked', ['SYNTHETIC_A'], ['SYNTHETIC_A']));
+  assert.deepEqual(call(withDefault, {}, '--yes'), went(['SYNTHETIC_A']));
+  assert.deepEqual(call(withDefault, { SYNTHETIC_A: 'a' }, '--yes'), went(['SYNTHETIC_A'], ['SYNTHETIC_A']));
+  // Declared without one: not set, it stops whatever --yes says; set, it asks.
+  const bare = '[environment.env]\nB = "${SYNTHETIC_B}"';
+  assert.deepEqual(call(bare, {}), stopped('missing', ['SYNTHETIC_B']));
+  assert.deepEqual(call(bare, {}, '--yes'), stopped('missing', ['SYNTHETIC_B']));
+  assert.deepEqual(call(bare, { SYNTHETIC_B: 'b' }), stopped('asked', ['SYNTHETIC_B'], ['SYNTHETIC_B']));
+  assert.deepEqual(call(bare, { SYNTHETIC_B: 'b' }, '--yes'), went(['SYNTHETIC_B'], ['SYNTHETIC_B']));
+  // The verifier's table counts, however it is written; text around a template makes it text.
+  assert.deepEqual(call('[verifier]\nenv = { V = "${SYNTHETIC_V:-v}", NOTE = "see ${SYNTHETIC_C}" }', {}), stopped('asked', ['SYNTHETIC_V']));
+  assert.deepEqual(call('[environment.env]\nC = "see ${SYNTHETIC_C}"\nD = "${SYNTHETIC_D:?unset}"', {}), went([]));
+  // Any other form is the name of a variable without a default.
+  assert.deepEqual(call('[environment.env]\nD = "${SYNTHETIC_D-word}"', { SYNTHETIC_D: 'd' }, '--yes'), stopped('missing', ['SYNTHETIC_D-word']));
 });
 
 test('readyProject confirms each tier the way the CLI records it', (t) => {

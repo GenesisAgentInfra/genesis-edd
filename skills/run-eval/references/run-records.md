@@ -128,7 +128,8 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Snapshot | `checks_confirmation` | `{ id, at }` of the newest confirmation of this export whose packages are the ones this run ran, or `null`. |
 | Snapshot | `judge_gating` | The judge checks the run counted as gating, as `case:then`, from the confirmation it followed. |
 | Snapshot | `cost_approval` | `{ by, ref, at }` when the user approved a model-calling run before any confirmation. |
-| Snapshot | `host_env` | `mode` (`all` for `--yes`, `listed` for `--allow-env`, `none`), the variables passed, those declared and those withheld. |
+| Snapshot | `host_env` | `mode` (`all` for `--yes`, `listed` for `--allow-env`, `none`), the declared variables the user allowed (`names`), those declared and those withheld, and `declared_in`, which says for each declared name where a package names it, as paths from the package's folder: `task.toml` (Harbor resolves it, or writes the text that names it into a Compose file as it stands), `environment/docker-compose.yaml` (the package's own Compose file names it, or a file that one takes in or an env file it reads, and Compose would fill it from the environment Harbor runs it with), `environment/.env`, and the `docker-compose.yaml` or `.env` of the `tests/` folder a verifier with an environment of its own is built from. `names` says what was allowed, not what the machine held: an allowed variable with a default that is not set took its default and is still listed. A withheld one was left out of Harbor's environment, which Compose is run with, and took the default its declaration gives, or was empty or unset in the container where only the Compose file names it and gives none; a run that would withhold one a package cannot go on without, pass one of that kind that is not set, or withhold one Harbor and Docker themselves run with, is refused and leaves no record. A withheld `PYTHONPATH` left the user's entries out of the one Genesis gives Harbor. |
+| Snapshot | `live_withheld` | Only when a package with a live dependency ran without a host variable it declares: `[{ case, names }]`. Each of those variables took its default; whether the dependency needs it the CLI cannot tell. The run's `warnings` say the same. |
 | Snapshot | `map_ref` | The Map recorded with the Spec, or `null`: its committed copy, `openspec/changes/<change>/business-map.json`, its mode, freshness and coverage. |
 | Detail | `harbor_projects` | The compose projects Harbor ran each package's trials in, which `run cleanup` removes. |
 | Detail | `usage` | `minutes` from the run's start to its end, with the image builds made before it; `identity_seconds`, the time those builds took; `attempt_minutes`, `attempts`, `reported`, and the sums `cost_usd`, `n_input_tokens`, `n_cache_tokens` and `n_output_tokens`; see Usage. |
@@ -218,6 +219,15 @@ attempts whose adapter reported any usage. `cost_usd` and each token count sum
 only the attempts that reported them, and are `null` when none did: unknown is
 never 0. Fixtures make no model call, so `eval check` reports none.
 
+An attempt's `usage` is what its adapter set on the context Harbor gives its
+`run`: `n_input_tokens` (cached tokens included), `n_cache_tokens`,
+`n_output_tokens` and `cost_usd`, in US dollars. Harbor keeps them as the
+trial's `agent_result`, or one per step in a package with steps, which the
+CLI adds up. The CLI reads only numbers in these four fields and works out
+none of them: it has no prices, so a cost is there only when the adapter
+set one. Where usage is shown as `tokens`, that is input plus output. The
+write-eval module's `references/harbor.md` shows the adapter's side.
+
 A loop's budget adds up the full runs and the run minutes of its head runs,
 its trials and its lost or interrupted runs, and, with a cost cap, the cost
 their attempts reported; time between runs does not count. A partial run is
@@ -227,7 +237,15 @@ counts, and `loop.usage.runs` every run whose minutes and attempts are
 summed, with `full_runs` and `partial_runs` saying how many of them ran
 every package and how many only some (`runs` is their sum).
 `must_show.usage`, the `usage` of `accepted.json` and `pre_loop` (the runs
-made outside a loop before it) give the same three counts, and
+made outside a loop before it) give the same three counts. At acceptance
+`must_show.usage_of_change` stands beside `must_show.usage` with the same
+fields (`runs`, `full_runs`, `partial_runs`, `minutes`, `cost_usd`,
+`tokens`) for every run of this Spec export, the loop's included, and under
+`outside_loop` the same fields again for the runs the loop's usage leaves
+out, named as `base_records` (the baseline among them), `head_runs` and
+`trials`: those made outside a loop or in an earlier one. A base record
+that ran nothing is no run there, a run of an earlier export of the change
+is not in it, and neither is `eval check`, which calls no model.
 `unknown_attempts`, which counts attempts on the accepted code, gives
 `full_runs` and `partial_runs` for the runs those attempts are of; its
 `runs` is no count but the list of the runs that left an attempt unknown.
@@ -251,7 +269,29 @@ left. When the final run's estimate does not fit what is left, the loop
 stops on its budget (`stop_budget` with `budget_reason`
 `final_run_does_not_fit` and the estimate). `eval review` gives `run_plan.estimate` for 1, 3 and 5 attempts,
 from the recorded baseline's attempts as `loop start` does, else from
-`eval check`; `estimate_missing` names packages it could not estimate. The
+`eval check`; `estimate_missing` names packages it could not estimate.
+No fixture and no probe calls a live dependency, so while a package that
+declares one is estimated from `eval check` alone, `run_plan.live_unmeasured`
+names it (`packages`, `basis` `eval_check`, and a `message`): the estimate
+leaves out the time of every call to the dependency, which is known only
+after a run that makes them, such as the baseline. When the baseline the
+estimate rests on ran such a package without a host variable it declares,
+`run_plan.live_withheld` names it (`packages`, `variables` by package, the
+`baseline`, and a `message`): if the dependency needs that variable, the
+baseline did not reach it either. `run_plan.cost_basis`,
+in a plan whose runs call a model or a live dependency, says where a cost
+comes from: only from what the adapter reports for an attempt, which a run
+then shows; without that a run shows the tokens the adapter reports, if
+any, and no cost. The estimate's own `cost_usd` is `null` in every plan,
+whatever a run reported. `run_plan.open_network` names the packages that are not
+sealed, under `packages`, or under `allowlist` when their `task.toml` sets
+`network_mode = "allowlist"`, with a `message` that gives for each what the
+CLI read that leaves it open: during a trial such a package can reach any
+host the machine can reach, not only the live dependency it declares,
+through the program's own service, another service or something the CLI
+could not read; the CLI limits and records none of that, and
+it checks nothing of an allowlist. It is absent when every package is
+sealed. The
 budget charges each run its wall time, which is more than its attempts take.
 So an estimate from attempts adds to each run the baseline's per-run
 overhead: its `usage.minutes` less the time of its attempts, never below 0.

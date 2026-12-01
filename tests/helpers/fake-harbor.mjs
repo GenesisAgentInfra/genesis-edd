@@ -37,6 +37,29 @@
 // "$usage" in a case object, such as { "n_input_tokens": 10, "cost_usd": 0.01 },
 // is written as the trial's agent_result, as an adapter reports what it used.
 //
+// Before any trial the fake treats host variables as Harbor's `run` does. A
+// package's task.toml declares one with a value that is, as a whole,
+// ${NAME} or ${NAME:-default}, in [environment.env] or [verifier.env]
+// ([solution.env] too under -a oracle), or with ${NAME} or ${NAME:-default}
+// anywhere in a header of an MCP server of the environment (which the oracle
+// and nop agents do not read). A value with other text around the template
+// is literal text to Harbor, and so is ${NAME:?word}; ${NAME-word} it reads
+// as a variable named `NAME-word` that has no default.
+//
+//   nothing declared                    the run goes on, with or without --yes
+//   one without a default is not set    Harbor lists the missing variables and
+//                                       exits 1, with or without --yes
+//   otherwise, with --yes               the run goes on; a variable that is not
+//                                       set takes its default
+//   otherwise, without --yes            Harbor lists the variables and asks
+//                                       "Proceed? (Y/n)"; with no terminal to
+//                                       answer, as here, it aborts and exits 1
+//
+// Whether a declared variable is set matters only to the second row: Harbor
+// asks about one that has a default and is not set too. A call that stops
+// here writes no trial. The log line of a `run` call says what happened
+// under host: { declared, set, stopped (null, "missing" or "asked") }.
+//
 // Every trial's result.json has started_at and finished_at, as Harbor writes
 // them: trial-<i> starts one second after trial-<i-1> finished. A trial takes
 // one second, or n seconds with "$seconds": n in its case object; under eval
@@ -76,6 +99,8 @@ const VALUED = new Set(['-p', '-a', '-k', '-n', '-o', '--job-name', '-m', '--ext
 const FLAGS = new Set(['--quiet', '--yes']);
 
 const argv = process.argv.slice(2);
+// What a `run` call found of host variables, once it has looked.
+let host = null;
 
 function stop(message, status = 2) {
   process.stderr.write(`fake harbor: ${message}\n`);
@@ -113,7 +138,7 @@ if (ORDER) {
   process.on('exit', () => {
     const { beside } = company();
     appendFileSync(ORDER, `-${ID}\n`);
-    appendFileSync(process.env.FAKE_HARBOR_LOG, `${JSON.stringify({ argv, env, cwd, env_local: dotenv, started_ms: started, finished_ms: Date.now(), id: ID, beside })}\n`);
+    appendFileSync(process.env.FAKE_HARBOR_LOG, `${JSON.stringify({ argv, env, cwd, env_local: dotenv, started_ms: started, finished_ms: Date.now(), id: ID, beside, ...(host ? { host } : {}) })}\n`);
   });
 }
 
@@ -141,6 +166,68 @@ try { declared = JSON.parse(readFileSync(path.join(packageDirectory, 'tests/chec
   stop(`cannot read ${path.join(packageDirectory, 'tests/checks.json')}: ${cause.message}`);
 }
 const checks = Array.isArray(declared.checks) ? declared.checks : [];
+
+// The host variables the package's task.toml declares, as Harbor reads them:
+// [{ name, default (null when it has none) }]. The file is read line by
+// line: a table header, a dotted key and an inline table say where a value
+// is, and a string that starts and ends on its line is a value.
+function hostVariables() {
+  let text = '';
+  try { text = readFileSync(path.join(packageDirectory, 'task.toml'), 'utf8'); } catch { return []; }
+  const agent = options['-a'];
+  const whole = ['environment.env', 'verifier.env', ...(agent === 'oracle' ? ['solution.env'] : [])];
+  const headers = agent !== 'oracle' && agent !== 'nop';
+  const parts = (dotted) => dotted.split('.').map((part) => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+  const KEY = String.raw`(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*`;
+  const STRING = String.raw`"""(.*?)"""|'''(.*?)'''|"((?:[^"\\]|\\.)*)"|'([^']*)'`;
+  const found = [];
+  const add = (name, fallback) => { if (!found.some((entry) => entry.name === name && entry.default === fallback)) found.push({ name, default: fallback }); };
+  const read = (where, value) => {
+    const table = where.slice(0, -1);
+    if (whole.includes(table.join('.'))) {
+      const match = /^\$\{([^}:]+)(?::-(.*))?\}$/s.exec(value);
+      if (match) add(match[1], match[2] ?? null);
+    } else if (headers && table[0] === 'environment' && table[1] === 'mcp_servers' && table.at(-1) === 'headers') {
+      for (const match of value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g)) add(match[1], match[2] ?? null);
+    }
+  };
+  const text1 = (match) => match.slice(1).find((entry) => entry !== undefined);
+  let table = [];
+  for (const line of text.split('\n')) {
+    const header = /^\s*\[+([^\]]+)\]+\s*(?:#.*)?$/.exec(line);
+    if (header) { table = parts(header[1]); continue; }
+    const pair = new RegExp(`^\\s*(${KEY})\\s*=\\s*(.*)$`).exec(line);
+    if (!pair) continue;
+    const where = [...table, ...parts(pair[1])];
+    if (pair[2].startsWith('{')) {
+      for (const inner of pair[2].matchAll(new RegExp(`(${KEY})\\s*=\\s*(?:${STRING})`, 'g'))) read([...where, ...parts(inner[1])], text1(inner.slice(1)));
+    } else {
+      const value = new RegExp(`^(?:${STRING})`).exec(pair[2]);
+      if (value) read(where, text1(value));
+    }
+  }
+  return found;
+}
+
+// Stops the call as Harbor does before its first trial: for a declared
+// variable without a default that is not set, and, without --yes, to ask
+// whether the tasks may load the declared variables, which nobody answers.
+function stopForHostVariables() {
+  const declared = hostVariables();
+  const names = [...new Set(declared.map((entry) => entry.name))];
+  host = { declared: names, set: names.filter((name) => process.env[name] !== undefined), stopped: null };
+  if (!declared.length) return;
+  const missing = [...new Set(declared.filter((entry) => entry.default === null && process.env[entry.name] === undefined).map((entry) => entry.name))];
+  if (missing.length) {
+    host.stopped = 'missing';
+    process.stdout.write(`Missing Environment Variables\n${missing.map((name) => `  ${name}`).join('\n')}\n\nExport them in your shell or pass --env-file.\n`);
+    process.exit(1);
+  }
+  if (options.flags.has('--yes')) return;
+  host.stopped = 'asked';
+  process.stdout.write(`Environment Variables\n${names.map((name) => `  ${name}`).join('\n')}\n\nTasks in this run will load these from your environment. Proceed? (Y/n): \nAborted.\n`);
+  process.exit(1);
+}
 
 // What happens in one attempt: no trial at all, a trial that raised, or a
 // trial whose verifier recorded these values.
@@ -179,6 +266,8 @@ function applicationPlan(entry, attempt) {
   return { kind: 'results', values, ...(typeof given.$reward === 'number' ? { reward: given.$reward } : {}),
     ...(given.$usage !== null && typeof given.$usage === 'object' ? { usage: given.$usage } : {}), ...seconds(given), ...wait(given) };
 }
+
+stopForHostVariables();
 
 // Waits until as many calls as FAKE_HARBOR_MEET asks of this package were
 // running at one time.

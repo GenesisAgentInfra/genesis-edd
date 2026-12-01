@@ -673,6 +673,12 @@ test('a package that can reach outside networks and declares no live dependency 
   assert.deepEqual(item.packages, [FAILURE]);
   assert.ok(item.message.startsWith(`${FAILURE} (there is no environment/docker-compose.yaml and task.toml sets network_mode = "public", so the program can reach outside networks): this package can reach outside networks but declares no live dependency`), item.message);
   assert.equal(review.run_plan.tier.proposed, 'full');
+  // The plan the user is shown says which hosts a trial of it can reach, any,
+  // with what the CLI read that leaves the package open.
+  const ANY_HOST = 'A package that is not sealed can reach any host this machine can reach during a trial, not only a live dependency it declares: through what is named here, which is the program\'s own service, a service that can pass requests on for it, or something the CLI could not read. Genesis EDD neither limits nor records the hosts a run calls.';
+  const anyHost = { packages: [FAILURE],
+    message: `${FAILURE} is not sealed: there is no environment/docker-compose.yaml and task.toml sets network_mode = "public", so the program can reach outside networks. ${ANY_HOST}` };
+  assert.deepEqual([review.run_plan.open_network, review.must_show.run_plan[0].open_network], [anyHost, anyHost]);
   for (const tier of [undefined, 'full']) {
     assert.throws(() => confirmChecks(project, { reason: 'The package lost its compose file.', tier }), (error) => {
       refusedWith('network_undeclared')(error);
@@ -688,9 +694,62 @@ test('a package that can reach outside networks and declares no live dependency 
   writeFixtureScripts(repo, FAILURE, ['model-unreadable']);
   assert.equal(checkEval(repo, CHANGE).passed, true);
   assert.deepEqual(decided(reviewEval(repo, CHANGE), 'network_undeclared'), []);
+  // Declaring the dependency limits nothing: the plan still says the package reaches any host.
+  assert.deepEqual(reviewEval(repo, CHANGE).must_show.run_plan[0].open_network, anyHost);
   assert.throws(() => confirmChecks(project, { reason: 'It calls a model.' }), refusedWith('attempts_undecided'));
   const live = confirmChecks(project, { reason: 'It calls a model.', attempts: 3 });
   assert.deepEqual([live.confirmation.run_plan.tier, live.confirmation.run_plan.attempts], ['full', 3]);
+
+  // An allowlist in task.toml is named apart: its limit is Harbor's, and the CLI does not check it.
+  const listed = readyProject(t, { live: [FAILURE], check: false, confirm: false });
+  // A sealed package, live or not, has nothing to say here.
+  assert.equal(reviewEval(listed.repo, CHANGE).run_plan.open_network, undefined);
+  // Where the program's own service joins only an internal network and a
+  // second service stands between it and the outside, the message names that
+  // service, as tier.reasons does, and says of the program nothing the CLI did not read.
+  setNetwork(listed.root, FAILURE, { compose: 'services:\n  main:\n    networks: [inner]\n  gateway:\n    image: python:3.12-slim\n    networks: [inner, egress]\nnetworks:\n  inner:\n    internal: true\n  egress:\n    driver: bridge\n' });
+  const narrowed = reviewEval(listed.repo, CHANGE).run_plan;
+  const why = `${FAILURE} is not sealed: service gateway joins network egress, which is not declared internal: true.`;
+  assert.equal(narrowed.tier.reasons.find((entry) => entry.condition === 'sealed').message, why);
+  assert.deepEqual(narrowed.open_network, { packages: [FAILURE], message: `${why} ${ANY_HOST}` });
+  setNetwork(listed.root, FAILURE, { compose: 'services:\n  main:\n    network_mode: none\n' });
+  setNetwork(listed.root, FAILURE, { task: 'allowlist' });
+  assert.deepEqual(reviewEval(listed.repo, CHANGE).run_plan.open_network, { packages: [], allowlist: [FAILURE],
+    message: `${FAILURE} sets network_mode = "allowlist" in task.toml: which hosts it reaches is left to the hosts allowed there and to Harbor's egress sidecar, which the CLI does not check.` });
+});
+
+test('variability_signals names each hint once, with the packages and files that hold it, and says of each package what it is', (t) => {
+  // Both packages and the kit's notes name a key; the failed submission declares a live dependency.
+  const project = readyProject(t, { live: [FAILURE], check: false, confirm: false });
+  const { repo, root } = project;
+  const notes = path.join(repo, '.genesis/edd/harness/PROJECT.md');
+  writeFileSync(notes, 'The program reads SYNTHETIC_API_KEY.\n');
+  // Notes that lie beside the package folders belong to no package.
+  writeFileSync(path.join(root, 'evals', 'NOTES.md'), 'SYNTHETIC_API_KEY is set by the author.\n');
+  const beside = `.genesis/edd/${CHANGE}/evals/NOTES.md`;
+  for (const id of [FAILURE, SUCCESS]) {
+    for (const file of ['tests/test.sh', 'instruction.md']) {
+      const target = path.join(root, 'evals', id, file);
+      writeFileSync(target, `${readFileSync(target, 'utf8')}\n# SYNTHETIC_API_KEY is never needed here.\n`);
+    }
+  }
+  const [hints, ...more] = decided(reviewEval(repo, CHANGE), 'variability_signals');
+  assert.deepEqual(more, []);
+  // One entry, although six files name it.
+  assert.deepEqual(hints.signals, [{ kind: 'api_key', name: 'SYNTHETIC_API_KEY', files: ['.genesis/edd/harness/PROJECT.md', beside], packages: [FAILURE, SUCCESS] }]);
+  assert.deepEqual([hints.live, hints.not_live], [[FAILURE], [SUCCESS]]);
+  assert.equal(hints.message, `Hints that a scenario's result could depend on a model: SYNTHETIC_API_KEY (api_key; packages ${FAILURE}, ${SUCCESS}; .genesis/edd/harness/PROJECT.md; ${beside}). They decide no tier. `
+    + `${FAILURE} declares a live dependency: its runs call it, so its checks test what it answers as well as the code around it, and no stand-in is expected there. The user hears that these results can differ from one attempt to the next, which the number of attempts is for. `
+    + `${SUCCESS} declares no live dependency: the reviewer checks that each of its scenarios replaces the model with a stand-in where it should, and the user hears that the checks then test the code around the model, not its answers.`);
+  // The run plan's tier names the same hints, once each.
+  assert.deepEqual(reviewEval(repo, CHANGE).run_plan.tier.signals, hints.signals);
+
+  // With every package live nothing is said of a stand-in.
+  const live = readyProject(t, { live: [FAILURE, SUCCESS], check: false, confirm: false });
+  writeFileSync(path.join(live.repo, '.genesis/edd/harness/PROJECT.md'), 'The program calls api.openai.com.\n');
+  const [all] = decided(reviewEval(live.repo, CHANGE), 'variability_signals');
+  assert.deepEqual([all.signals, all.live, all.not_live], [[{ kind: 'api_host', name: 'api.openai.com', files: ['.genesis/edd/harness/PROJECT.md'], packages: [] }], [FAILURE, SUCCESS], []]);
+  assert.ok(all.message.includes(`${FAILURE}, ${SUCCESS} declare a live dependency: their runs call it`) && !all.message.includes('stand-in where it should'), all.message);
 });
 
 test('in the light tier each package runs once with the agent of harness.json: eval confirm refuses --agent and --model, and records no number of attempts', (t) => {

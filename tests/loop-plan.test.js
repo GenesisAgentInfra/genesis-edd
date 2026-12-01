@@ -686,7 +686,7 @@ test('loop status estimates a screen run and the final run from the baseline\'s 
   const timed = (results) => ({ [FAILURE]: { ...results[FAILURE], $seconds: 30, $usage: usage }, [SUCCESS]: { ...results[SUCCESS], $seconds: 6 } });
   const project = readyProject(t, { live: [FAILURE], attempts: 3, results: timed(BEFORE) });
   const { repo } = project;
-  startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
   startLoop(repo, CHANGE);
   let status = loopStatus(repo, CHANGE);
   // FAILURE's attempts took 30 seconds and cost $0.05 each, SUCCESS's 6 seconds.
@@ -727,6 +727,14 @@ test('loop status estimates a screen run and the final run from the baseline\'s 
   assert.ok(status.strength.sentence.startsWith(STRENGTH_3), status.strength.sentence);
   assert.deepEqual([status.loop.used.iterations, status.partial_runs], [2, 1]);
   assert.deepEqual(status.must_show.usage, [{ runs: 3, full_runs: 2, partial_runs: 1, minutes: used.minutes, cost_usd: 0.2, tokens: 480, trials: [], lost: [], interrupted: [] }]);
+  // And, beside it, what every run of this Spec export used, with the same
+  // fields: the baseline's 3 attempts of FAILURE, which no loop counts, are
+  // the cost and the tokens outside the loop.
+  const [whole] = status.must_show.usage_of_change;
+  assert.deepEqual({ ...whole, minutes: null, outside_loop: { ...whole.outside_loop, minutes: null } }, { runs: 4, full_runs: 3, partial_runs: 1, minutes: null, cost_usd: 0.35, tokens: 840,
+    spec: status.loop.spec, outside_loop: { runs: 1, full_runs: 1, partial_runs: 0, minutes: null, cost_usd: 0.15, tokens: 360, base_records: [base.run_id], head_runs: [], trials: [] } });
+  assert.equal(whole.outside_loop.minutes, base.usage.minutes);
+  assert.ok(Math.abs(whole.minutes - (used.minutes + base.usage.minutes)) < 0.11, JSON.stringify(whole));
   const { accepted } = acceptLoop(repo, CHANGE, { run: final.run_id, by: 'Dana', ref: 'thread 1' });
   assert.deepEqual(accepted.usage, used);
 });

@@ -6,7 +6,7 @@
 // the documented layout, their images built from the project, unless a
 // test says otherwise.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { readRuns, startRun } from '../src/run.js';
@@ -263,6 +263,16 @@ test('a package whose build identity does not decide runs in every run of the af
   assert.deepEqual(run.build_digest, base.build_digest);
   assert.deepEqual([run.cases.map((item) => item.id), run.affected, run.not_run.map((entry) => [entry.case, entry.reference, entry.same_code])],
     [[FAILURE], [{ case: FAILURE, reasons: ['live_dependency'] }], [[SUCCESS, base.run_id, true]]]);
+});
+
+test('when every package has a live dependency, --affected runs nothing, and its summary says that such a package is affected every time', (t) => {
+  const { repo, tools, runs } = liveLoop(t, 3, [FAILURE, SUCCESS], { layout: 'project' });
+  const before = [tools.runs().length, readdirSync(runs).length];
+  const run = startRun(repo, CHANGE, { affected: true });
+  assert.deepEqual([run.outcome, run.execution_status, run.affected], ['all_affected', 'not_run', [FAILURE, SUCCESS].map((id) => ({ case: id, reasons: ['live_dependency'] }))]);
+  assert.equal(run.summary, `Every package that is ready is affected (${FAILURE}: live_dependency, ${SUCCESS}: live_dependency), so --affected would run them all and nothing was run. \`run start\` runs the same packages as a full run. `
+    + 'Each of them declares a live dependency, and such a package is affected every time: what the dependency answers is part of no build, so no earlier result stands for a new run of it. --affected leaves out only packages without one; `--case` runs fewer.');
+  assert.deepEqual([tools.runs().length, readdirSync(runs).length], before);
 });
 
 test('a package whose build identity does not decide is judged by no selection check, though it has a build digest and a run that holds its results under it', (t) => {

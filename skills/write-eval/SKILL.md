@@ -166,7 +166,8 @@ whose rules decide which packages are ready. The user may confirm the full
 tier for an eligible change. The light tier is refused for one that is not
 (`tier_light_unfit`). Hints that a result may depend on a model are reported
 as `variability_signals` and decide nothing: SDKs in dependency manifests,
-`*_API_KEY` names, model API hosts.
+`*_API_KEY` names, model API hosts. Each is named once, with the packages
+and the kit or manifest files that hold it.
 
 In the light tier, the proof that a line's checks can fail is asked for when
 the user confirms (`line_unproven`). It is either the line's real failure at
@@ -224,6 +225,11 @@ has them. Replace the service or data behind an interface. A stand-in may
 replace a model when the scenario tests the code around it. When the result
 depends on the model's reply, a prompt or the model configuration, the model
 is `live`. [environment.md](references/environment.md) covers how to choose.
+A live package is on a public network and takes its key from the user's
+machine as a host variable; [harbor.md](references/harbor.md#network) says
+what the user is told about the first, and
+[harbor.md](references/harbor.md#host-variables) how to declare the second
+so that `eval check` needs no key.
 
 **Evidence.** Read final state from the service or the store the program
 wrote to. Never read the program's own account of what it did as evidence
@@ -311,7 +317,7 @@ proved.
   Harbor calls at the same time (by default the CPUs Docker reports, at most
   4):
   - it runs each fixture in the agent's place, then the real verifier;
-  - in the light tier, it also runs the probe with Harbor's nop agent;
+  - in both tiers it also runs the probe, with Harbor's nop agent;
   - a fixture `eval validate` lists in `code_patches` is applied to a copy
     of the code outside the project, and only such a fixture is.
 
@@ -327,8 +333,21 @@ proved.
   says what did not hold: `failed.probe_judged`, `probe_errored`,
   `fixture_failed` and `package_changed_during_check`. It needs Docker and
   Harbor (`docker_unavailable`, `harbor_missing`, layer machine). It exits 1 unless every checked package passed. Host variables
-  that a `task.toml` declares are passed only with `--yes`, which passes all
-  of them, or `--allow-env NAME[,NAME]`, which passes the named ones.
+  that a package declares, in `task.toml` or by naming them in a file
+  Compose fills ([harbor.md](references/harbor.md#host-variables)), are passed only with `--yes`, which passes all
+  of them, or `--allow-env NAME[,NAME]`, which passes the named ones. One
+  that is not passed takes the default its declaration gives
+  (`${NAME:-default}`, an empty one included), so a package whose fixtures
+  and probe stand in for a dependency is proved with no key. One declared
+  without a default and not passed is refused before any fixture runs
+  (`host_env_withheld`, which names the variables and their packages): the
+  user allows it, or the package gives it a default. One the user allowed
+  that has no default and is not set on the machine is refused as
+  `host_env_unset`. Harbor reads no other form there: `${NAME-word}` is
+  refused as `host_env_unread`, and a `task.toml` that cannot be read as
+  TOML and holds a `$` as `host_env_unparsed`. A declared variable that
+  Harbor and Docker run with themselves, such as `PATH`, is refused until
+  the user allows it (`host_env_in_use`).
 - `edd eval review <change>` is read-only. It gives the reviewer's brief and
   answer template, `must_decide` and `must_show`: the data the user must see
   before confirming. See [review.md](references/review.md).
@@ -453,7 +472,8 @@ front of them. It holds:
 - every line with the GIVEN and WHEN of its scenario, its checks, verdict
   and proof;
 - `must_decide`;
-- the run plan with the tier and its reasons;
+- the run plan with the tier and its reasons, and for each package that is
+  not sealed that it can reach any host (`open_network`);
 - dependencies and their stand-ins;
 - packages with their own adapter;
 - re-bound packages, code checks, judge checks and line groups;
@@ -466,6 +486,8 @@ say these as they come up:
 - a line you leave to the user, and why;
 - an expectation the Spec does not state;
 - a scenario whose result depends on a live dependency;
+- that a package with a live dependency can reach any host during a trial,
+  and which host variables its runs need the user to allow;
 - that a stand-in model tests the code around the model, not its answers;
 - whether a counterexample or a verdict comes from a self-review.
 
@@ -525,8 +547,9 @@ These hold whatever path you take.
   start the program, once for each command of the scenario's input. It never
   turns a crash of the program into an execution error.
 - Never copy the application, an expected result, `tests/` or `solution/`
-  into the program's image or workspace. Reference secrets as `${VAR}` and
-  never store their values. An eval never writes to production. Do not
+  into the program's image or workspace. Declare a secret as a host
+  variable with a default (`${NAME:-}` in `task.toml`) and never store its
+  value. An eval never writes to production. Do not
   invent services the Spec does not need.
 - Do not edit `tests/genesis.sh` or `tests/shared/` in a package. Edit the
   kit's `verifier/` and use `eval sync`.

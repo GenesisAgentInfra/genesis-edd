@@ -120,6 +120,32 @@ and `finished_ms`, which depend on how fast the machine is.
 `spec: 'three'` gives a project with three packages (`THREE_PACKAGES`), enough
 for a second wave at two jobs.
 
+The fake Harbor treats host variables as Harbor's `run` does, before any
+trial. A package's `task.toml` declares one where a value of
+`[environment.env]` or `[verifier.env]` is, as a whole, `${NAME}` or
+`${NAME:-default}`, or where a header of an MCP server holds one; a value
+with other text around the template is text. With nothing declared the
+call goes on. A declared variable without a default that is not set stops
+it (exit 1, no trial), with or without `--yes`. Otherwise it stops to ask,
+which nobody answers here (exit 1, no trial), unless it is given `--yes`.
+The log line of a `run` call says so under `host`: `declared`, `set` (the
+declared ones that were in its environment) and `stopped` (`null`,
+`"missing"` or `"asked"`). A test of what Harbor was given reads `host.set`;
+to declare a variable, append an env table to the package's `task.toml` and
+set the variable in `process.env` for the test. The fake reads `task.toml`
+line by line, while Harbor and the CLI read it as TOML: it does not see an
+env table written inside an inline table of its parent, a TOML escape, or
+a value that follows a multi-line string. A test of such a spelling looks
+at the environment the Harbor process was started with instead
+(`harborThen`), as the spelling tests of `loop-consent.test.js` do.
+The fake runs no Compose either and reads none of the files Compose fills
+(a package's Compose file, the `.env` beside it, a longer text of an env
+table), so a host variable only such a file names is in neither
+`host.declared` nor `host.set`: a test of one looks at the Harbor process's
+environment the same way (`composeProject` and `harborEnvironment` in that
+file; `harborEnvironment` gives each call's `held` names and their
+`values`).
+
 ## The user's decisions
 
 The CLI records a user's decision only with who made it and where they said

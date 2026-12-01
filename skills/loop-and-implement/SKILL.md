@@ -50,7 +50,20 @@ Every command prints JSON and takes `--repo <app>`. A refusal prints
 baseline, loop, ledger, machine or code), a `message` with the facts, and
 often a `path`, `digest` or `case`. A result states facts and carries at most
 one `suggestion`; the next step is yours to choose. A gap whose owner is the
-user is cleared by the user's decision, never by editing files.
+user is cleared by the user's decision, never by editing files. A suggested
+run has `host_env` when its packages declare host variables: the names, and
+the ones without a default. The command never carries `--allow-env` or
+`--yes`; add only the names the user allowed, on every run that should pass
+them, since no run keeps the allowance for the next. A run that would leave
+out a variable declared without a default is refused before it starts
+(`host_env_withheld`) and is no run of the loop. Inside a loop that gap is
+the user's: the way on is their allowance, because giving the variable a
+default changes a package the loop holds fixed and ends the loop. A
+variable the user allowed that has no default and is not set on the machine
+is refused the same way (`host_env_unset`). A run that leaves out a
+variable with a default runs with the default and counts like any run: when
+the variable is the key of a live dependency, the program could not call
+it, and the run warns with the package and the names (`live_withheld`).
 
 Runs need Docker with the Compose plugin and Harbor 0.27.0, on `PATH` or
 named as a JSON array in `GENESIS_EDD_HARBOR`, such as
@@ -195,7 +208,10 @@ refused (`run_plan_fixed`); the same value is accepted.
   full run of the loop, a full trial made in it included, recorded a miss
   (`affected_miss`), and for a head run when the final run is due
   (`affected_final_run`); when no package or every ready package is affected
-  it runs nothing and says so. The run-eval module says how to read its
+  it runs nothing and says so. A package with a live dependency is affected
+  every time, since what the dependency answers is part of no build: in a
+  change whose packages all call a model `--affected` runs nothing, and
+  `--case` is what runs fewer. The run-eval module says how to read its
   result.
 - **Trials** (`--trial`) made during a loop spend its budget, and are never
   one of its runs.
@@ -410,7 +426,11 @@ it as it is), `manual` (lines no check verifies), `self_review_lines`,
 their proofs), `reviews`, `map_scope` (a Genesis review from the Map of a
 change review, which covers only what that review analyzed),
 `review_findings`, `self_review`, `eval_literals`, `project_tests`,
-`disputes`, `usage`, `budget`, `pre_loop`, `worktree_moved`, `lost_runs`,
+`disputes`, `usage` (what the loop's runs used), `usage_of_change` (the same
+fields for every run of this Spec export, and under `outside_loop` for the
+runs the loop does not count: the baseline and other base records, and the
+runs made outside a loop or in an earlier one), `budget`, `pre_loop`,
+`worktree_moved`, `lost_runs`,
 `old_package_failures`, `same_build_failures` (a gating check that failed on
 other code with the same build identity), `selection_misses` (a result that
 changed in a full run although the build identity of its package did not),
