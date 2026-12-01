@@ -46,7 +46,8 @@ test('after the Spec is exported again in a loop the user has not accepted, ever
   // A base record of the working directory is refused; one rebuilt on the start code is allowed.
   assert.deepEqual(actionOf(workflow, 'run', 'start', '--baseline', '--expect').blocked_by, ['baseline_after_change']);
   assert.equal(actionOf(workflow, 'run', 'start', '--baseline', '--at-start').allowed, true);
-  assert.deepEqual(workflow.suggestion.command.slice(-2), ['--baseline', '--at-start']);
+  // The suggested baseline reads the expectations file that is there.
+  assert.deepEqual(workflow.suggestion.command.slice(-4), ['--baseline', '--at-start', '--expect', `.genesis/edd/${CHANGE}/baseline-expectations.json`]);
 
   // A base record on the changed code is refused, one that records that nothing could run too.
   for (const options of [{ expect: writeExpectations(repo, ANY) }, { unavailable: 'execution_blocked' }]) {

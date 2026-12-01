@@ -6,8 +6,8 @@ import path from 'node:path';
 import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
-  PROBE_FOLDER, casesDigests, checksConfirmation, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
-  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
+  PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
+  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
@@ -160,39 +160,69 @@ export const loopTrials = (runs, loop) => (runs ?? []).filter((run) => isTrial(r
 export const loopLostRuns = (runs, loop) => (runs ?? []).filter((run) => run.side === 'head' && !usableRun(run)
   && Boolean(loop?.started_at) && run.loop?.started_at === loop.started_at);
 
-// Host variables a package's task.toml asks Harbor for: each ${NAME} or
-// ${NAME:-default} in an env table, however TOML lets the table be written:
-// under its own header ([verifier.env]), inline (env = { ... }) or with
-// dotted keys (env.NAME = "..."). [{ name, default }], by name.
-function declaredHostVariables(directory) {
-  const files = [path.join(directory, 'task.toml')];
-  try {
-    for (const step of readdirSync(path.join(directory, 'steps'), { withFileTypes: true })) {
-      if (step.isDirectory()) files.push(path.join(directory, 'steps', step.name, 'task.toml'));
-    }
-  } catch { /* no steps */ }
+// What a package's task.toml asks Harbor for from the host, read the way
+// Harbor reads it: the file as TOML (parseToml), so every spelling of a
+// table, a key or a string counts the same and a comment says nothing, and
+// then only the values Harbor resolves:
+//
+// - a value of an env table of the environment, of the verifier, of the
+//   verifier's own environment, or of those of a step, that is a template
+//   and no more: `${NAME}` or `${NAME:-default}`. A template inside a
+//   longer text stays that text.
+// - each template in a header of an MCP server of the environment, unless
+//   the agent of the call is one of Harbor's utility agents (oracle, nop),
+//   which get no MCP server.
+// - a value of [solution.env], under Harbor's oracle agent alone: no other
+//   agent is handed that table.
+//
+// variables: [{ name, default, required }], by name. required says Harbor
+// cannot go on without the variable: it is declared without a default.
+//
+// unread: whole values Harbor reads as a variable of another name. It
+// takes the name up to `:-` or the closing brace, so `${NAME-word}` is to
+// Harbor a variable named `NAME-word`, which no allowance can name.
+// [{ text, name }], by text.
+//
+// unparsed: task.toml is there, cannot be read as TOML and holds a dollar
+// sign, written or as an escape, so what it asks for is not known. A file
+// without one can hold no template.
+const HOST_TEMPLATE = /^\$\{([^}:]+)(?::-([^\n]*))?\}$/;
+const HOST_EMBEDDED = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+const HOST_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function hostDeclarations(directory, agent = null) {
+  const none = { variables: [], unread: [], unparsed: false };
+  let text;
+  try { text = readFileSync(path.join(directory, 'task.toml'), 'utf8'); } catch { return none; }
+  let task;
+  try { task = parseToml(text); } catch { return { ...none, unparsed: /\$|\\u0024|\\U00000024/.test(text) }; }
+  const table = (value) => (value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {});
   const found = new Map();
-  for (const file of files) {
-    let text = '';
-    try { text = readFileSync(file, 'utf8'); } catch { continue; }
-    let table = '';
-    // Whether the key a line belongs to is in an env table: a line without
-    // a key of its own goes on with the value of the key before it.
-    let env = false;
-    const parts = (dotted) => dotted.split('.').map((part) => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
-    for (const line of text.split('\n')) {
-      const header = /^\s*\[+([^\]]+)\]+\s*(?:#.*)?$/.exec(line);
-      if (header) { table = header[1].trim(); env = parts(table).includes('env'); continue; }
-      const key = /^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*=/.exec(line);
-      if (key) env = [...parts(table), ...parts(key[1])].includes('env');
-      if (!env && !table.includes('mcp_servers')) continue;
-      for (const match of line.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g)) {
-        if (!found.has(match[1])) found.set(match[1], { name: match[1], default: match[2] ?? null });
-      }
+  const unread = new Map();
+  const add = (name, fallback) => {
+    const known = found.get(name) ?? { name, default: fallback ?? null, required: false };
+    if (fallback === undefined) known.required = true;
+    found.set(name, known);
+  };
+  const verifiers = [table(task.verifier), ...(Array.isArray(task.steps) ? task.steps : []).map((step) => table(table(step).verifier))];
+  const tables = [table(task.environment).env, ...verifiers.flatMap((verifier) => [verifier.env, table(verifier.environment).env]),
+    ...(agent === 'oracle' ? [table(task.solution).env] : [])];
+  for (const value of tables.flatMap((entry) => Object.values(table(entry)))) {
+    const whole = typeof value === 'string' ? HOST_TEMPLATE.exec(value) : null;
+    if (!whole) continue;
+    if (HOST_NAME.test(whole[1])) add(whole[1], whole[2]);
+    else unread.set(value, { text: value, name: whole[1] });
+  }
+  if (agent !== 'oracle' && agent !== 'nop') {
+    const servers = table(task.environment).mcp_servers;
+    // A later server replaces an earlier one of the same name.
+    const kept = new Map((Array.isArray(servers) ? servers : []).map((server, index) => [typeof table(server).name === 'string' ? server.name : index, table(server)]));
+    for (const value of [...kept.values()].flatMap((server) => Object.values(table(server.headers)))) {
+      if (typeof value === 'string') for (const match of value.matchAll(HOST_EMBEDDED)) add(match[1], match[2]);
     }
   }
-  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return { variables: [...found.values()].sort((a, b) => a.name.localeCompare(b.name)), unread: [...unread.values()].sort((a, b) => a.text.localeCompare(b.text)), unparsed: false };
 }
+const declaredHostVariables = (directory, agent = null) => hostDeclarations(directory, agent).variables;
 
 // The build identity of each of these packages, for a run that is about to
 // execute on tree: the project, or its start code rebuilt elsewhere
@@ -208,23 +238,233 @@ export function packageIdentities(repo, items, { tree = repo, timeout = 30 } = {
     host: declaredHostVariables(item.directory).map((entry) => entry.name) })), { tree, kit: kitDirectory(repo), timeout });
 }
 
+// Where a package declares a host variable: its task.toml, as Harbor
+// resolves it (hostDeclarations), and the files Compose fills from the
+// environment Harbor runs it with (composeDemands): task.toml again, for
+// what Harbor writes into a Compose file as it stands, the
+// docker-compose.yaml and the .env of environment/, and those of the
+// tests/ folder a verifier with an environment of its own is built from.
+// Each is named by its path from the package's folder.
+const IN_TASK = 'task.toml';
+// The places given, each once: task.toml first, then the others by name.
+const sourcesOf = (list) => [...new Set(list)].sort((a, b) => (a === IN_TASK ? -1 : b === IN_TASK ? 1 : a.localeCompare(b)));
+// Places as a message names them: "a", "a and b", "a, b and c".
+const listedPlaces = (list, word = 'and') => (list.length > 1 ? `${list.slice(0, -1).join(', ')} ${word} ${list.at(-1)}` : list.join(''));
+
+// Every host variable a package declares, in either way: what
+// hostDeclarations gives, with variables holding those Compose reads too.
+// Each variable says where it is declared (in) and where it is declared so
+// that the package cannot go on when no host variable is passed (needs):
+// in task.toml without a default, which bare says by itself, or where
+// Compose stops without it. required says needs names a place. stops says
+// what Compose stops for when the host is in a given state (composeDemands).
+// agent is the one the package is run with.
+function packageDeclarations(repo, directory, agent = null) {
+  const task = hostDeclarations(directory, agent);
+  const compose = composeDemands(repo, directory);
+  const found = new Map(task.variables.map((entry) => [entry.name, { ...entry, bare: entry.required, in: [IN_TASK], needs: entry.required ? [IN_TASK] : [] }]));
+  for (const entry of compose.variables) {
+    const known = found.get(entry.name) ?? { name: entry.name, default: null, required: false, bare: false, in: [], needs: [] };
+    found.set(entry.name, { ...known, required: known.required || entry.required, in: sourcesOf([...known.in, ...entry.in]), needs: sourcesOf([...known.needs, ...entry.needs]) });
+  }
+  return { ...task, variables: [...found.values()].sort((a, b) => a.name.localeCompare(b.name)), stops: compose.stops };
+}
+
+// Host variables Harbor, Docker and Compose themselves run with. Leaving
+// one of them out of Harbor's environment does more than keep it from a
+// container: without PATH Harbor finds neither Docker nor Compose, and
+// without one of the others they reach another Docker, lose the user's
+// registry credentials or their way through a proxy. So a package that
+// declares one the machine holds is not started without the user's
+// allowance for it (host_env_in_use).
+const TOOL_VARIABLES = ['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'SSH_AUTH_SOCK',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'];
+
+// A variable Compose reads for the files it takes variables from in place
+// of the .env of its project directory. Those files would hand Compose a
+// variable the user did not allow, so Harbor is started without it unless
+// the user allowed it by name: Compose then reads the .env of the package's
+// own folder, which is read here for what it takes from the host
+// (composeDemands).
+const COMPOSE_ENV_FILES = 'COMPOSE_ENV_FILES';
+
 // Which host variables a run passes to Harbor. --yes passes every variable a
 // package declares; --allow-env names the ones passed, and the others are
-// left out of Harbor's environment, so a declared one without a default
-// stops that package. Neither passes none. { mode: all, listed or none,
-// names (passed), declared, withheld, yes (Harbor's --yes) }.
-function hostEnvironment(directories, options) {
-  const declared = [...new Map(directories.flatMap((directory) => declaredHostVariables(directory)).map((entry) => [entry.name, entry])).values()]
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const names = declared.map((entry) => entry.name);
-  if (Array.isArray(options.allowEnv)) {
-    const allowed = new Set(options.allowEnv);
-    return { mode: 'listed', names: names.filter((entry) => allowed.has(entry)), allowed: [...allowed].sort(), declared: names,
-      withheld: names.filter((entry) => !allowed.has(entry)), yes: true };
-  }
-  if (options.yes === true) return { mode: 'all', names, declared: names, withheld: [], yes: true };
-  return { mode: 'none', names: [], declared: names, withheld: names, yes: false };
+// left out of Harbor's environment, which is the one Compose is run with.
+// Neither passes none. A variable that is left out takes the default its
+// declaration gives, and one a Compose file names without a default is
+// empty or unset there. Declared is what a package's task.toml declares and
+// what Compose reads from the host for it (packageDeclarations). packages
+// are the packages Harbor is started for, [{ directory, agent }], agent
+// being the one each is run with (hostDeclarations). { mode: all, listed or
+// none, names (the declared ones the user allowed), declared, withheld,
+// left_out, declared_in, required_in, unresolved, unset, in_use, unread,
+// unparsed, by_case }.
+//
+// left_out is what Harbor's environment goes without: the withheld names,
+// and COMPOSE_ENV_FILES unless the user allowed it by name. declared_in
+// says for each declared name where a package declares it, required_in
+// where one cannot go on without it as this command would start it.
+// unresolved are the withheld variables a package cannot go on without,
+// [{ name, cases }]: Harbor stops before any trial for one task.toml
+// declares without a default, and Compose for one it requires, in the
+// branches it takes with the other variables as they would be (a
+// `${NAME:?message}` it reaches, a secret or a config a service mounts).
+// unset are the allowed ones of that kind that this machine does not hold,
+// or holds empty where Compose asks for a value, [{ name, cases }]: both
+// stop for those the same way. in_use are the withheld ones the machine
+// holds that Harbor and Docker run with themselves (TOOL_VARIABLES),
+// [{ name, cases }]. unread are the declarations Harbor reads as a variable
+// of another name, [{ text, name, cases }] (hostDeclarations), and unparsed
+// the packages whose task.toml cannot be read for what it declares. Any of
+// the five is refused before anything starts (hostGaps). by_case gives the
+// names each package declares.
+const GENESIS_SET = ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS', 'PYTHONPATH'];
+function hostEnvironment(repo, packages, options) {
+  const read = packages.map(({ directory, agent }) => ({ id: path.basename(directory), ...packageDeclarations(repo, directory, agent ?? null) }));
+  const variables = read.flatMap((entry) => entry.variables);
+  const names = [...new Set(variables.map((entry) => entry.name))].sort((a, b) => a.localeCompare(b));
+  const allowed = Array.isArray(options.allowEnv) ? new Set(options.allowEnv) : null;
+  const withheld = allowed ? names.filter((entry) => !allowed.has(entry)) : options.yes === true ? [] : names;
+  const passed = names.filter((entry) => !withheld.includes(entry));
+  const casesOf = (holds) => read.filter(holds).map((entry) => entry.id).sort();
+  // Harbor is started with this process's environment and what the CLI sets over it.
+  const held = (name) => process.env[name] !== undefined || GENESIS_SET.includes(name);
+  // What Compose finds under a declared name: nothing for one that is left
+  // out or not set, and whether one that is passed holds anything.
+  const state = (name) => (GENESIS_SET.includes(name) ? null : withheld.includes(name) || process.env[name] === undefined ? undefined : process.env[name] === '' ? '' : null);
+  // What each package cannot go on without as this command would start
+  // it, and where it says so: in task.toml without a default, for one
+  // that is left out or not held, and where Compose stops.
+  const needs = read.map((entry) => {
+    const places = new Map(entry.stops(state).map((stop) => [stop.name, stop.in]));
+    for (const variable of entry.variables) {
+      if (variable.bare && (withheld.includes(variable.name) || !held(variable.name))) places.set(variable.name, sourcesOf([IN_TASK, ...(places.get(variable.name) ?? [])]));
+    }
+    return { id: entry.id, places };
+  });
+  const needing = (list) => list.map((name) => ({ name, cases: needs.filter((entry) => entry.places.has(name)).map((entry) => entry.id).sort() })).filter((entry) => entry.cases.length);
+  const facts = {
+    declared: names, withheld,
+    left_out: [...withheld, ...(names.includes(COMPOSE_ENV_FILES) || allowed?.has(COMPOSE_ENV_FILES) ? [] : [COMPOSE_ENV_FILES])],
+    // Where any of the packages declares each name, and where one cannot go on without it.
+    declared_in: Object.fromEntries(names.map((name) => [name, sourcesOf(variables.filter((variable) => variable.name === name).flatMap((variable) => variable.in))])),
+    required_in: Object.fromEntries(names.map((name) => [name, sourcesOf(needs.flatMap((entry) => entry.places.get(name) ?? []))])),
+    unresolved: needing(withheld),
+    unset: needing(passed),
+    in_use: withheld.filter((name) => TOOL_VARIABLES.includes(name) && process.env[name] !== undefined)
+      .map((name) => ({ name, cases: casesOf((entry) => entry.variables.some((variable) => variable.name === name)) })),
+    unread: [...new Map(read.flatMap((entry) => entry.unread).map((entry) => [entry.text, entry])).values()]
+      .map((entry) => ({ ...entry, cases: casesOf((item) => item.unread.some((other) => other.text === entry.text)) })),
+    unparsed: casesOf((entry) => entry.unparsed),
+    by_case: Object.fromEntries(read.map((entry) => [entry.id, entry.variables.map((variable) => variable.name)])),
+  };
+  if (allowed) return { mode: 'listed', names: passed, allowed: [...allowed].sort(), ...facts };
+  if (options.yes === true) return { mode: 'all', names, ...facts };
+  return { mode: 'none', names: [], ...facts };
 }
+
+// What a record says of the host variables of a run or a check: the mode,
+// the declared names the user allowed, those declared and those withheld,
+// and where each declared name is declared. Names only, never a value.
+const hostRecord = (host) => ({ mode: host.mode, names: host.names, declared: host.declared, withheld: host.withheld, declared_in: host.declared_in });
+
+// Why Harbor would stop before any trial of these packages, or would read
+// a host variable nobody saw declared, as gaps: a task.toml that cannot be
+// read for what it declares (host_env_unparsed), a declared host variable
+// the package cannot go on without that the user did not allow
+// (host_env_withheld), one the user allowed that this machine does not hold
+// (host_env_unset), a declaration Harbor reads as a variable of another
+// name (host_env_unread), and a declared variable the user did not allow
+// that Harbor and Docker themselves run with (host_env_in_use). A package
+// cannot go on without a variable its task.toml declares without a
+// default, which Harbor stops for, or one Compose stops without: named as
+// `${NAME:?message}` where Compose reads that form, or filling a secret or
+// a config a service mounts.
+// The second has two ways on, and which is taken is not the CLI's to
+// choose: the user allows the variable, or the package gives it a default.
+// Inside a loop the second way changes a package the loop holds fixed, so
+// it is named as what ends the loop, and the gap is the user's. The fifth
+// is the same: the user allows it, or the package stops naming it. what
+// names the command, for the message.
+function hostGaps(host, what, { inLoop = false } = {}) {
+  const gaps = [];
+  const listed = (entries, shown) => entries.map((entry) => `${shown(entry)} (${entry.cases.join(', ')})`).join('; ');
+  const record = hostRecord(host);
+  // Whether Compose is what stops for one of these, and each name with the
+  // places that say it cannot be left out when it is.
+  const composed = (entries) => entries.some((entry) => host.required_in[entry.name]?.some((source) => source !== IN_TASK));
+  const placed = (entries) => (composed(entries) ? (entry) => `${entry.name} in ${host.required_in[entry.name].join(' and ')}` : (entry) => entry.name);
+  if (host.unparsed.length) {
+    gaps.push({ code: 'host_env_unparsed', kind: 'artifact', owner: 'agent', layer: 'package', cases: host.unparsed,
+      message: `${what} would hand Harbor ${host.unparsed.length === 1 ? 'a package' : 'packages'} whose task.toml cannot be read as TOML here: ${host.unparsed.join(', ')}. The file holds a \`$\`, so it may ask the host for a variable, and which one is not known. Harbor is told not to ask before a run, so a variable nobody saw declared could reach it, and nothing was started. Write the file so that it reads as TOML.` });
+  }
+  if (host.unresolved.length) {
+    const cases = [...new Set(host.unresolved.flatMap((entry) => entry.cases))].sort();
+    const ways = inLoop
+      ? 'The way on inside this loop is the user\'s allowance: `--allow-env NAME[,NAME]` passes the variables named, `--yes` every declared one, and that consent is the user\'s to give. A default in the package\'s declaration (`${NAME:-default}`) would also let a run go on, but it changes a package this loop holds fixed: the loop ends (packages_changed), and the checks are proved and confirmed again before a new one.'
+      : 'There are two ways on. The user allows the variable: `--allow-env NAME[,NAME]` passes the ones named, `--yes` every declared one, and that consent is the user\'s to give. Or the package declares it with a default, `${NAME:-default}` or an empty `${NAME:-}`, which a variable that is left out takes: fixtures and the probe that stand in for the dependency then need no secret.';
+    const some = cases.length === 1 ? 'a package' : 'packages';
+    // The words for task.toml alone stay as they were.
+    const said = composed(host.unresolved)
+      ? `${what} would hand Harbor ${some} that cannot go on without a host variable the user has not allowed, declared without a default in task.toml, named as \`\${NAME:?message}\` in a file Compose fills, or filling a secret or a config a service mounts: ${listed(host.unresolved, placed(host.unresolved))}. A variable that is not allowed is left out of Harbor's environment, which is the one Compose is run with. Harbor stops before any trial when one it cannot resolve is declared in task.toml, and Compose stops when one it needs that way is unset, so nothing was started.`
+      : `${what} would hand Harbor ${some} whose task.toml declares a host variable without a default that the user has not allowed: ${listed(host.unresolved, (entry) => entry.name)}. A variable that is not allowed is left out of Harbor's environment, and Harbor stops before any trial when one it cannot resolve is declared, so nothing was started.`;
+    gaps.push({ code: 'host_env_withheld', kind: 'artifact', owner: inLoop ? 'user' : 'agent', layer: 'package', variables: host.unresolved, cases, host_env: record, message: `${said} ${ways}` });
+  }
+  if (host.unset.length) {
+    const cases = [...new Set(host.unset.flatMap((entry) => entry.cases))].sort();
+    const one = host.unset.length === 1;
+    const stops = composed(host.unset) ? `Harbor, or Compose for a variable its file names as \`\${NAME:?message}\`, which asks for a value that is not empty, or one that fills a secret or a config a service mounts, would stop before any trial` : 'Harbor would stop before any trial';
+    gaps.push({ code: 'host_env_unset', kind: 'technical', owner: 'user', layer: 'machine', variables: host.unset, cases, host_env: record,
+      message: `${what} would pass Harbor ${one ? 'a host variable' : 'host variables'} the user allowed that ${one ? 'is' : 'are'} not set: ${listed(host.unset, placed(host.unset))}. The environment the CLI was started in does not hold ${one ? 'it' : 'them'}, and ${one ? 'its declaration gives' : 'their declarations give'} no default, so ${stops}, and nothing was started. Set ${one ? 'it' : 'them'} in the shell the command runs in, which is the user's to do: the CLI reads no value and keeps none.` });
+  }
+  if (host.unread.length) {
+    gaps.push({ code: 'host_env_unread', kind: 'artifact', owner: 'agent', layer: 'package', declarations: host.unread, cases: [...new Set(host.unread.flatMap((entry) => entry.cases))].sort(),
+      message: `${what} would hand Harbor a task.toml value it cannot resolve: ${listed(host.unread, (entry) => `\`${entry.text}\`, which Harbor reads as a variable named \`${entry.name}\``)}. In an env table of task.toml Harbor reads \`\${NAME}\` and \`\${NAME:-default}\` only, takes any other form for the name of a variable without a default, and stops before any trial, whatever is allowed, so nothing was started. Write the default as \`\${NAME:-default}\`.` });
+  }
+  if (host.in_use.length) {
+    const cases = [...new Set(host.in_use.flatMap((entry) => entry.cases))].sort();
+    const one = host.in_use.length === 1;
+    const ways = inLoop
+      ? 'The way on inside this loop is the user\'s allowance: `--allow-env NAME[,NAME]` passes the variables named, `--yes` every declared one, and that consent is the user\'s to give. A package that no longer names the variable would also run, but that changes a package this loop holds fixed: the loop ends (packages_changed), and the checks are proved and confirmed again before a new one.'
+      : 'There are two ways on. The user allows the variable: `--allow-env NAME[,NAME]` passes the ones named, `--yes` every declared one, and that consent is the user\'s to give; its value then reaches the package\'s containers wherever a file names it. Or the package stops naming it: what a container finds under such a name is set in its image or written out in the package, not taken from the machine.';
+    gaps.push({ code: 'host_env_in_use', kind: 'artifact', owner: inLoop ? 'user' : 'agent', layer: 'package', variables: host.in_use, cases, host_env: record,
+      message: `${what} would hand Harbor ${cases.length === 1 ? 'a package' : 'packages'} that ${cases.length === 1 ? 'declares' : 'declare'} ${one ? 'a host variable' : 'host variables'} the user has not allowed that Harbor and Docker themselves run with on this machine: ${listed(host.in_use, (entry) => `${entry.name} in ${host.declared_in[entry.name].join(' and ')}`)}. A variable that is not allowed is left out of Harbor's whole environment, the one it starts Docker and Compose with: without PATH it finds neither, and without one of the others they would not run as they do for the rest of this command. Passing ${one ? 'it' : 'them'} unasked would hand the package's containers ${one ? 'its value' : 'their values'}, so nothing was started. ${ways}` });
+  }
+  return gaps;
+}
+
+// What is said with a suggested run when the packages it would start declare
+// host variables, in task.toml or in a file Compose fills
+// (packageDeclarations): the names, where each is declared, the ones a run
+// cannot leave out, and where the user's allowance goes. A suggested command
+// never carries an allowance: that is the user's to give, and the agent's
+// to pass on. ids names the packages the suggested run would start, so that
+// nothing is said of a variable only another package declares. null when
+// none of them declares a variable. Read-only.
+export function hostNote(repo, name, ids) {
+  const evals = path.join(eddDirectory(repo, name), 'evals');
+  const variables = (ids ?? []).flatMap((id) => packageDeclarations(repo, path.join(evals, id)).variables);
+  if (!variables.length) return null;
+  const names = [...new Set(variables.map((entry) => entry.name))].sort();
+  const bare = names.filter((entry) => variables.some((variable) => variable.name === entry && variable.required));
+  const where = Object.fromEntries(names.map((entry) => [entry, sourcesOf(variables.filter((variable) => variable.name === entry).flatMap((variable) => variable.in))]));
+  const named = (source) => names.filter((entry) => where[entry].includes(source));
+  const places = sourcesOf(Object.values(where).flat());
+  const composed = places.filter((source) => source !== IN_TASK);
+  // The words for task.toml alone stay as they were.
+  const declared = places.length === 1 ? `The packages declare host variables in ${places[0]}: ${names.join(', ')}.`
+    : `The packages declare host variables ${listedPlaces(places.map((source) => `in ${source} (${named(source).join(', ')})`))}.`;
+  return { declared: names, without_default: bare, declared_in: where,
+    message: `${declared} Harbor gets only the ones the user allowed, so the command is given \`--allow-env NAME[,NAME]\` with the names the user allowed, or \`--yes\` when the user allowed all of them, and neither otherwise. ${bare.length
+      ? `${bare.join(', ')} ${bare.length === 1 ? 'has' : 'have'} no default, so a run that leaves ${bare.length === 1 ? 'it' : 'one of them'} out is refused${bare.length < names.length ? '; the others take their default when left out' : ''}.`
+      : 'One that is left out takes the default its declaration gives.'}${composed.length ? ` One ${listedPlaces(composed, 'or')} names without a default (\`\${NAME}\`, or the name alone) is empty or unset in the container when left out.` : ''}` };
+}
+// The same as a field of a suggestion or an action, or nothing.
+export const withHostNote = (repo, name, ids) => {
+  const note = hostNote(repo, name, ids);
+  return note ? { host_env: note } : {};
+};
 
 // The names --allow-env gives: a list of variable names, or a refusal.
 function allowedNames(options) {
@@ -1447,16 +1687,24 @@ function harborCall(harbor, item, given, options) {
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay, log: path.join(logs, 'harbor.log'),
     command: [...harbor, 'run', '-p', directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
       '-o', logs, '--job-name', 'harbor', '--quiet',
-      ...(options.model ? ['-m', options.model] : []), ...(options.yes ? ['--yes'] : []),
+      // Harbor asks before a run whose packages declare host variables, and
+      // with no terminal to answer it stops. Every variable the user did not
+      // allow is left out of its environment below, so there is nothing
+      // left to ask about: --yes tells it not to.
+      ...(options.model ? ['-m', options.model] : []), '--yes',
       ...(overlay.file ? ['--extra-docker-compose', overlay.file] : [])],
     cwd: target,
     timeout_ms: options.timeout * attempts * 60_000,
-    // Host variables the user did not allow (--allow-env) are left out.
+    // Host variables the user did not allow (--allow-env, --yes) are left out
+    // (hostEnvironment's left_out).
     unset: options.withheld ?? [],
     // GENESIS_EDD_REPO lets a package build its image from the application as it
     // is now; GENESIS_EDD_HARNESS lets it use the kit's shared environment files.
+    // PYTHONPATH carries the modules Harbor loads for the run, and after them
+    // the entries the CLI was called with, unless PYTHONPATH is left out:
+    // Compose would fill them in wherever a package's file names it.
     env: { ...options.env, ...harborPath(), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
-      PYTHONPATH: [...modules, ...(process.env.PYTHONPATH ? [absoluteList(process.env.PYTHONPATH)] : [])].join(path.delimiter) } };
+      PYTHONPATH: [...modules, ...(process.env.PYTHONPATH && !(options.withheld ?? []).includes('PYTHONPATH') ? [absoluteList(process.env.PYTHONPATH)] : [])].join(path.delimiter) } };
 }
 
 // Runs Harbor calls, up to jobs of them at the same time, and waits for all
@@ -2071,7 +2319,7 @@ export function changeLock(repo, name, { spec } = {}) {
 // unexpected, ok, usage }. probe_digest is the run digest without harness.json
 // and the adapter modules, which the nop agent never runs.
 const probeCall = (repo, item, directory, target, options) => harborCall(harborCommand(), { id: item.id, directory }, target, {
-  agent: 'nop', yes: options.yes === true, withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo });
+  agent: 'nop', withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo });
 function probeRecord(item, checks, outcome) {
   const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
   const unexpected = checks.filter((check) => check.role === 'gating' && check.kind !== CODE_KIND && got[check.id] !== 'unknown').map((check) => ({ check: check.id, result: got[check.id] }));
@@ -2107,7 +2355,7 @@ function patchFixtureCall(repo, item, directory, checks, target, fixture, option
   }
   overlayCurrent(repo, copied.tree);
   return { scratch, call: harborCall(harborCommand(), { id: item.id, directory }, target, {
-    agent: 'nop', yes: options.yes === true, withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo: copied.tree }) };
+    agent: 'nop', withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo: copied.tree }) };
 }
 
 // Proves each finished package's verifier before any real run: every fixture
@@ -2173,7 +2421,14 @@ export function checkEval(repo, name, options = {}) {
   const skipped = chosen.filter((item) => !finished.includes(item) && !current.includes(item.id) && !mismatched.has(item.id))
     .map((item) => ({ case: item.id, ...(unfit.has(item.id) ? { reason: 'invalid', gaps: unfit.get(item.id) } : { reason: 'not_finished' }),
       missing: missingOf(item), detail: item.integration?.detail ?? [] }));
-  const host = hostEnvironment(finished.map((item) => path.join(root, 'evals', item.id)), options);
+  // Fixtures run under an agent of the CLI's own and the probe under
+  // Harbor's nop: neither is the oracle, and the first is handed the MCP
+  // servers a package declares.
+  const host = hostEnvironment(repo, finished.map((item) => ({ directory: path.join(root, 'evals', item.id) })), options);
+  // A declaration Harbor would stop for is refused before a fixture or a
+  // probe starts: no proof needs a host variable the package gives a default.
+  const hostStops = hostGaps(host, '`eval check`');
+  if (hostStops.length) throw blocked('Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
   // Docker and Harbor are needed once a fixture or a probe has to run. Docker
   // then says how many Harbor calls run at the same time, unless --jobs does.
   let toolsReady = false;
@@ -2191,7 +2446,7 @@ export function checkEval(repo, name, options = {}) {
   const kit = kitDirectory(repo);
   const before = finished.length ? evalSnapshot(repo, name) : null;
   const kitStamps = before ? stampsOf(kit, Object.keys(before.kit)) : {};
-  const run = { yes: host.yes, withheld: host.withheld, timeout: options.timeout };
+  const run = { withheld: host.left_out, timeout: options.timeout };
   // A judge check stays diagnostic in a proof unless a confirmation of this
   // export made it gating.
   const latest = evals.spec && finished.length ? checksConfirmation(repo, name, evals.spec).latest : null;
@@ -2241,7 +2496,7 @@ export function checkEval(repo, name, options = {}) {
       entry.tasks.push({ entry, name: fixture.name, open: () => (patchFixture(item, fixture)
         ? patchFixtureCall(repo, item, directory, checks, folder, fixture, run)
         : { call: harborCall(harborCommand(), { id: item.id, directory }, folder, {
-          agent: 'genesis_fixture:FixtureAgent', yes: host.yes, withheld: host.withheld, timeout: options.timeout ?? 30,
+          agent: 'genesis_fixture:FixtureAgent', withheld: host.left_out, timeout: options.timeout ?? 30,
           harness: kit, repo, modules: [path.join(ROOT, 'src/harbor')],
           // A package with steps gives the fixture agent every step and the
           // folder of the fixtures, where each step has a script of its own.
@@ -2343,7 +2598,7 @@ export function checkEval(repo, name, options = {}) {
     // result it expects (the verifier, the environment or the fixture is
     // wrong; never its expectation); a package changed while it was checked.
     failed: { probe_judged: probeJudged, probe_errored: probeErrored, fixture_failed: fixtureFailed, package_changed_during_check: changedDuring },
-    host_env: { mode: host.mode, names: host.names, withheld: host.withheld },
+    host_env: hostRecord(host),
     // How many Harbor calls could run at the same time, once any ran.
     ...(toolsReady ? { jobs: jobs.value } : {}),
     suggestion: null,
@@ -2684,9 +2939,12 @@ function recordRun(repo, name, options, held) {
   const base = side === 'base' ? null : loop ? pinned : outside.base;
   if (side === 'head' && !base) {
     const attempt = fullBaseRecords(earlier, spec.sha256).at(-1) ?? earlier.filter((run) => run.side === 'base').at(-1) ?? null;
+    // The baseline this points at reads its expected results only from
+    // --expect, so the file goes with the command when it is there.
+    const expectations = existsSync(path.join(root, 'baseline-expectations.json')) ? `.genesis/edd/${name}/baseline-expectations.json` : null;
     throw blocked('No baseline is recorded for this Spec.', repo, name, [{ code: 'baseline_missing', kind: 'artifact', owner: 'agent', layer: 'baseline',
       ...(attempt ? { last_attempt: { run_id: attempt.run_id, why: baseAttemptWhy(attempt) } } : {}),
-      message: `No baseline is recorded for this Spec export${attempt ? `: the last base attempt, ${attempt.run_id}, gives none because ${baseAttemptWhy(attempt)}` : ''}. A head run is compared with a baseline and is never promoted to one; \`run start --baseline\` records one, or \`--baseline --unavailable REASON\` that nothing could run yet. A trial (--trial) runs without one.` }]);
+      message: `No baseline is recorded for this Spec export${attempt ? `: the last base attempt, ${attempt.run_id}, gives none because ${baseAttemptWhy(attempt)}` : ''}. A head run is compared with a baseline and is never promoted to one; \`run start --baseline${expectations ? ` --expect ${expectations}` : ''}\` records one${expectations ? ', with the expected results that file declares' : ''}, or \`--baseline --unavailable REASON\` that nothing could run yet. A trial (--trial) runs without one.` }]);
   }
   if (!loop && side !== 'base' && base && outside.later.length) {
     planWarnings.push(`The latest base attempt${outside.later.length === 1 ? '' : 's'} ${outside.later.map((run) => `${run.run_id} (${baseAttemptWhy(run)})`).join(', ')} gave no baseline, so this run compares with the baseline ${base.run_id}.`);
@@ -2980,7 +3238,16 @@ function recordRun(repo, name, options, held) {
   const aloneOf = (items) => new Map(jobs?.value > 1 ? items.map((item) => [item.id, aloneReasons(item.directory, item.dependencies, jobs)]).filter(([, reasons]) => reasons.length) : []);
   let alone = aloneOf(order);
   // Which host variables Harbor may read for these packages.
-  let host = hostEnvironment(order.map((item) => item.directory), options);
+  // A package may name its own adapter in a harness.json at its root; it
+  // runs with that one whatever the plan's agent is, and its run_digest
+  // covers that file.
+  const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
+  const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item) })), options);
+  let host = hostOf(order);
+  // A declaration Harbor would stop for is refused before anything starts:
+  // no image is built, and no run is recorded or counted.
+  const hostStops = executes ? hostGaps(host, 'This run', { inLoop }) : [];
+  if (hostStops.length) throw blocked('Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
   // The start code rebuilt outside the project, before any run folder: a
   // rebuild that does not give the start code is refused, and so is an
   // environment that would read the working directory by a path of its own.
@@ -3035,10 +3302,6 @@ function recordRun(repo, name, options, held) {
   const digests = Object.fromEntries(cases.map((item) => [item.id, item.task_digest]));
   // What the run executes of each package, which leaves the fixtures out.
   const runDigests = casesDigests(cases).run_digest;
-  // A package may name its own adapter in a harness.json at its root; it
-  // runs with that one whatever the plan's agent is, and its run_digest
-  // covers that file.
-  const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
   // The reference of a package among the runs before this one, as the
   // package, the plan, Harbor and its build identity are in this run.
   const asNow = (item) => ({ task: digests[item.id] ?? null, run: runDigests[item.id] ?? null, agent: agentOf(item), model,
@@ -3163,7 +3426,8 @@ function recordRun(repo, name, options, held) {
             ? `${listed(elsewhere.map((entry) => entry.case))} ${elsewhere.length === 1 ? 'has' : 'have'} no result on ${rebuilt ? 'the start code' : 'this code'}: ${listed([...new Set(elsewhere.map((entry) => entry.reference))])} ran other code.${rebuilt ? '' : ' Acceptance needs a full run on this code.'}`
             : rebuilt ? 'Those runs ran the start code, so the results they hold are results of the start code, and of no change made since.'
               : `Those runs ran the code as it is now, so the results they hold are results of this code. ${acceptance}`}`
-          : `Every package ${trial ? 'this trial would run' : 'that is ready'} is affected (${listed(affected.map((entry) => `${entry.item.id}: ${entry.reasons.join(', ')}`))}), so --affected would run them all and nothing was run. \`${whole.join(' ')}\` runs the same packages${trial ? '' : ' as a full run'}.`,
+          : `Every package ${trial ? 'this trial would run' : 'that is ready'} is affected (${listed(affected.map((entry) => `${entry.item.id}: ${entry.reasons.join(', ')}`))}), so --affected would run them all and nothing was run. \`${whole.join(' ')}\` runs the same packages${trial ? '' : ' as a full run'}.${affected.every((entry) => entry.reasons.includes('live_dependency'))
+            ? ` Each of them declares a live dependency, and such a package is affected every time: what the dependency answers is part of no build, so no earlier result stands for a new run of it. --affected leaves out only packages without one; \`--case\` runs fewer.` : ''}`,
         cases: [], not_run: notRun, affected: affected.map(affectedEntry), skipped: [...skipped, ...notRun],
         warnings: [...evals.warnings, ...planWarnings,
           ...(movedNow ? ['The code or the eval packages changed while the images were built, so the build identities do not describe one version of them: run it again.'] : [])],
@@ -3174,7 +3438,10 @@ function recordRun(repo, name, options, held) {
         // never passes, nor does a full run that leaves a package out.
         suggestion: none ? null : { command: ['run', 'start', name, '--repo', repo, ...whole.slice(2)],
           why: trial ? 'every package the trial would run is affected, so the trial without --affected runs the same packages; a trial never passes'
-            : `every ready package is affected, so a full run runs the same packages${waiting ? `; ${waiting} other ${waiting === 1 ? 'package does' : 'packages do'} not run yet, so it cannot pass` : ''}` },
+            : `every ready package is affected, so a full run runs the same packages${waiting ? `; ${waiting} other ${waiting === 1 ? 'package does' : 'packages do'} not run yet, so it cannot pass` : ''}`,
+          // The suggested run starts the same packages, which may ask the
+          // host for variables: what this command was given is not carried over.
+          ...withHostNote(repo, name, affected.map((entry) => entry.item.id)) },
       };
     }
     // The packages that run, in the order that shows a failure soonest:
@@ -3191,7 +3458,7 @@ function recordRun(repo, name, options, held) {
     order = ready;
     affectedNow = ready.map((item) => affectedEntry(affected.find((entry) => entry.item === item)));
     alone = aloneOf(order);
-    host = hostEnvironment(order.map((item) => item.directory), options);
+    host = hostOf(order);
     skipped.push(...notRun);
     undeclaredNote(ready);
     costGate(ready);
@@ -3290,7 +3557,7 @@ function recordRun(repo, name, options, held) {
       progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${running.indexOf(item) + 1}/${running.length}, ${times(perCase[item.id])})`);
       // A baseline on the rebuilt start code builds every image from that folder.
       return harborCall(harborCommand(), item, path.join(directory, item.id),
-        { agent: agentOf(item), model, yes: host.yes, withheld: host.withheld, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+        { agent: agentOf(item), model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');
@@ -3309,6 +3576,17 @@ function recordRun(repo, name, options, held) {
   const ranIds = new Set(outcomes.map((outcome) => outcome.id));
   const ran = ready.filter((item) => ranIds.has(item.id));
   warnings.push(...outcomes.flatMap((outcome) => outcome.warnings));
+  // A package with a live dependency that ran without a host variable it
+  // declares took the default in its place. Whether the dependency needs
+  // that variable the CLI cannot tell, so the run says which ones were left
+  // out, and the record keeps them for the plan that later rests on it.
+  const liveWithheld = ran.filter(liveCase).map((item) => ({ case: item.id, names: (host.by_case[item.id] ?? []).filter((entry) => host.withheld.includes(entry)) }))
+    .filter((entry) => entry.names.length);
+  if (liveWithheld.length) {
+    // The words for task.toml alone stay as they were.
+    const composed = liveWithheld.some((entry) => entry.names.some((variable) => host.declared_in[variable]?.some((source) => source !== IN_TASK)));
+    warnings.push(`Packages with a live dependency ran without host variables ${composed ? 'they declare, in task.toml or in a file Compose fills' : 'their task.toml declares'}, which the user did not allow: ${liveWithheld.map((entry) => `${entry.case} (${entry.names.join(', ')})`).join('; ')}. Each variable took its default${composed ? ', and one such a file names without a default was empty or unset' : ''}. If a dependency needs one of them, this run did not reach that dependency, and the results and minutes of its package are those of a program without it. \`--allow-env\` passes the variables the user allows.`);
+  }
   // Code that changed during the run gives results that belong to no single
   // version of it: such a run neither passes nor counts as a baseline.
   const moved = codeMoves.length > 0;
@@ -3438,7 +3716,10 @@ function recordRun(repo, name, options, held) {
     ...(approval ? { cost_approval: approval } : {}),
     // The host variables Harbor could read: every declared one (--yes), the
     // ones --allow-env names, or none.
-    host_env: { mode: host.mode, names: host.names, declared: host.declared, withheld: host.withheld },
+    host_env: hostRecord(host),
+    // The packages with a live dependency that ran without a host variable
+    // they declare, each with those names.
+    ...(liveWithheld.length ? { live_withheld: liveWithheld } : {}),
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
@@ -3608,7 +3889,7 @@ function recordRun(repo, name, options, held) {
     is_baseline: record.is_baseline, baseline: record.baseline, base_run: record.base_run ?? null, baseline_unavailable_reason: record.baseline_unavailable_reason,
     cases: record.cases, skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
     ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
-    host_env: record.host_env, ...(approval ? { cost_approval: approval } : {}),
+    host_env: record.host_env, ...(record.live_withheld ? { live_withheld: record.live_withheld } : {}), ...(approval ? { cost_approval: approval } : {}),
     ...(identity ? { build_digest: buildDigest, identity: identityFacts(identity.identities) } : {}),
     ...(checked ? { selection_check: checked } : {}),
     ...(side !== 'base' ? { tier } : {}), ...(tripped.length ? { tier_changed: record.tier_changed } : {}), ...(report ? { report } : {}),

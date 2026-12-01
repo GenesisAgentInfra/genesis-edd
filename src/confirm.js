@@ -8,9 +8,9 @@ import {
   variabilitySignals,
 } from './eval.js';
 import {
-  CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
-  ledgerState, ledgerText, lineProofs, loopRecordOf, ofLoop, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults,
-  sharedMismatches, usableRun, usageOfRuns,
+  CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, declare, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
+  ledgerState, ledgerText, lineProofs, liveCase, loopRecordOf, ofLoop, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults,
+  sharedMismatches, usableRun, usageOfRuns, withHostNote,
 } from './run.js';
 import { baselinePackagesDiffer, baselinePlanDiffers, changedFiles, loopPhase, loopStatus } from './loop.js';
 
@@ -412,6 +412,9 @@ const NOT_COUNTED = [
   'model calls, which fixtures do not make; the baseline shows their cost',
 ];
 
+// Where a cost comes from. The CLI prices nothing itself.
+const COST_BASIS = 'Genesis EDD has a cost only when the agent adapter reports one for an attempt (cost_usd): a run then shows it, and otherwise the tokens the adapter reports, if any, and no cost. This estimate never holds a cost, whatever a run reported: its cost_usd is null.';
+
 // What the loops this change already had used, as `loop start` counts each
 // loop: its head runs from its start until the next loop started, the trials
 // made in it, and its runs whose record is lost or that never finished.
@@ -439,6 +442,26 @@ function earlierLoops(state) {
     run_minutes: usage.minutes ?? null, cost_usd: usage.cost_usd ?? null };
 }
 
+// Which hosts a trial can reach, for the packages that are not sealed, or
+// null when every package is sealed. A package that is not sealed is not
+// limited to the live dependency it declares. The message gives for each
+// what the CLI read that leaves it open (the reason sealedOf gives, as
+// tier.reasons words it) and says nothing beyond that of the program's own
+// service: the open one may be another service, or something not read.
+// One whose task.toml sets network_mode = "allowlist" is listed apart
+// (allowlist): its limit is Harbor's to keep, and the CLI does not check
+// it. { packages, allowlist?, message }.
+function openNetwork(cases) {
+  const unsealed = cases.filter((item) => item.sealed?.value === false);
+  if (!unsealed.length) return null;
+  const any = unsealed.filter((item) => item.sealed.allowlist !== true);
+  const listed = unsealed.filter((item) => item.sealed.allowlist === true).map((item) => item.id);
+  return { packages: any.map((item) => item.id), ...(listed.length ? { allowlist: listed } : {}),
+    message: [...any.map((item) => `${item.id} is not sealed: ${item.sealed.reason}.`),
+      ...(any.length ? ['A package that is not sealed can reach any host this machine can reach during a trial, not only a live dependency it declares: through what is named here, which is the program\'s own service, a service that can pass requests on for it, or something the CLI could not read. Genesis EDD neither limits nor records the hosts a run calls.'] : []),
+      ...(listed.length ? [`${listed.join(', ')} ${listed.length === 1 ? 'sets' : 'set'} network_mode = "allowlist" in task.toml: which hosts ${listed.length === 1 ? 'it reaches' : 'they reach'} is left to the hosts allowed there and to Harbor's egress sidecar, which the CLI does not check.`] : [])].join(' ') };
+}
+
 // The proposed run plan: its tier, which packages vary, the agent and the
 // model, whether the user must fix a number of attempts and, only then, what
 // 1, 3 and 5 attempts rule out, and how long the baseline, a screen run and
@@ -448,7 +471,12 @@ function earlierLoops(state) {
 // estimate_missing names the others. The budget is the one eval confirm
 // records without budget flags. After earlier loops of the change it is the
 // next loop's own (budget_scope new_loop), and earlier_loops says what those
-// loops used.
+// loops used. live_unmeasured names the packages with a live dependency
+// whose minutes come from eval check alone, which never calls the
+// dependency, and says that the estimate leaves its time out. cost_basis
+// says where a cost comes from, in a plan whose runs call a model or a live
+// dependency. open_network names the packages that are not sealed and says
+// which hosts a trial of them can reach.
 function runPlan(repo, name, state) {
   const confirmed = state.latest?.run_plan ?? null;
   const settings = planSettings(state);
@@ -460,6 +488,15 @@ function runPlan(repo, name, state) {
   const estimates = counts.map((attempts) => ({ attempts, ...estimateRuns(repo, name, { base: state.base, plan: { attempts }, cases: state.evals.cases }) }));
   const missing = state.evals.cases.filter((item) => item.integration?.state !== 'ready').map((item) => item.id);
   const earlier = earlierLoops(state);
+  // The packages with a live dependency whose minutes rest on proofs alone:
+  // no fixture and no probe calls the dependency, so its time is not in them.
+  const unmeasured = needs.live.filter((id) => estimates[0].per_attempt?.[id]?.basis === 'eval_check');
+  // The packages with a live dependency whose minutes rest on a baseline
+  // that ran them without a host variable they declare: if the dependency
+  // needs it, that baseline did not reach the dependency either.
+  const withheld = (state.base?.is_baseline && Array.isArray(state.base.live_withheld) ? state.base.live_withheld : [])
+    .filter((entry) => needs.live.includes(entry?.case) && Array.isArray(entry.names) && estimates[0].per_attempt?.[entry.case]?.basis === 'baseline_attempts');
+  const open = openNetwork(state.evals.cases);
   return {
     tier, live: needs.live, undeclared: needs.undeclared, agent: light ? state.kit.agent : settings.agent, model, attempts_needed: needs.needed,
     // Without a package that varies, the number of attempts changes nothing,
@@ -472,6 +509,13 @@ function runPlan(repo, name, state) {
     basis: estimates[0].basis, ...(estimates[0].run_overhead ? { run_overhead: estimates[0].run_overhead } : {}),
     // How many packages the estimate takes to run at the same time, when more than one.
     ...(estimates[0].jobs ? { jobs: estimates[0].jobs } : {}), estimate_missing: missing, not_counted: NOT_COUNTED,
+    ...(unmeasured.length ? { live_unmeasured: { packages: unmeasured, basis: 'eval_check',
+      message: `The minutes of ${unmeasured.join(', ')} come from \`eval check\` alone, whose fixtures and probe never call the live dependency ${unmeasured.length === 1 ? 'it declares' : 'they declare'}. The estimate leaves out the time of every call to it, which is known only after a run that makes them, such as the baseline: a run takes these minutes and what the dependency takes on top.` } } : {}),
+    ...(withheld.length ? { live_withheld: { packages: withheld.map((entry) => entry.case), variables: Object.fromEntries(withheld.map((entry) => [entry.case, entry.names])), baseline: state.base.run_id,
+      message: `The baseline ${state.base.run_id} ran ${withheld.map((entry) => `${entry.case} without ${entry.names.join(', ')}`).join('; ')}: host variables the package declares, which the user did not allow for that run, so each took its default. If the live dependency needs one of them, the baseline did not reach it, and its minutes and results, which this estimate and a loop rest on, are those of a program without the dependency. A baseline given the user's allowance (\`--allow-env\`) measures it.` } } : {}),
+    // What a cost in this plan and in a run is, where a run can have one.
+    ...(needs.live.length || model ? { cost_basis: COST_BASIS } : {}),
+    ...(open ? { open_network: open } : {}),
     budget: budgetFor(confirmed, tier.proposed),
     ...(earlier ? { budget_scope: 'new_loop', earlier_loops: earlier } : {}),
     confirmed,
@@ -864,10 +908,19 @@ function mustDecideOf(state, lines) {
     mustDecide.push({ code: 'then_group', ...group,
       message: `${group.package}/${group.check} checks ${group.lines.length} lines together: ${group.lines.map((line) => `"${line}"`).join(', ')}. Each line keeps a verdict of its own and needs a counterexample that breaks it alone; a failure of the group at a baseline proves none of them. The user decides whether these lines can only fail together.` });
   }
-  // Hints that a result could depend on a model, which decide nothing.
+  // Hints that a result could depend on a model, which decide nothing. Each
+  // is named once, with the packages and files that name it, and what
+  // follows is said of each package as what it is: one that declares a live
+  // dependency calls it in its runs, and only for the others is a stand-in
+  // the reviewer's question.
   if (state.signals.length) {
-    mustDecide.push({ code: 'variability_signals', signals: state.signals,
-      message: `Hints that a scenario's result could depend on a model: ${state.signals.map((entry) => `${entry.name} (${entry.kind}, ${entry.file})`).join(', ')}. They decide no tier. The reviewer checks that each scenario replaces the model with a stand-in where it should, and the user hears that the checks then test the code around the model, not its answers.` });
+    const live = evals.cases.filter(liveCase).map((item) => item.id);
+    const sealed = evals.cases.filter((item) => !liveCase(item)).map((item) => item.id);
+    const found = (entry) => [...(entry.packages.length ? [`${entry.packages.length === 1 ? 'package' : 'packages'} ${entry.packages.join(', ')}`] : []), ...entry.files].join('; ');
+    mustDecide.push({ code: 'variability_signals', signals: state.signals, live, not_live: sealed,
+      message: [`Hints that a scenario's result could depend on a model: ${state.signals.map((entry) => `${entry.name} (${entry.kind}; ${found(entry)})`).join(', ')}. They decide no tier.`,
+        ...(live.length ? [`${declare(live)} a live dependency: ${live.length === 1 ? 'its' : 'their'} runs call it, so ${live.length === 1 ? 'its' : 'their'} checks test what it answers as well as the code around it, and no stand-in is expected there. The user hears that these results can differ from one attempt to the next, which the number of attempts is for.`] : []),
+        ...(sealed.length ? [`${declare(sealed)} no live dependency: the reviewer checks that each of ${sealed.length === 1 ? 'its scenarios' : 'their scenarios'} replaces the model with a stand-in where it should, and the user hears that the checks then test the code around the model, not its answers.`] : [])].join(' ') });
   }
   return mustDecide;
 }
@@ -896,6 +949,9 @@ function mustShowOf(state, lines, mustDecide, plan) {
       attempts: { needed: plan.attempts_needed, live: plan.live, undeclared: plan.undeclared, ...(plan.proposal ? { proposal: plan.proposal, strength: plan.strength } : {}) },
       estimate: plan.estimate, basis: plan.basis, ...(plan.run_overhead ? { run_overhead: plan.run_overhead } : {}), ...(plan.jobs ? { jobs: plan.jobs } : {}),
       estimate_missing: plan.estimate_missing, not_counted: plan.not_counted,
+      ...(plan.live_unmeasured ? { live_unmeasured: plan.live_unmeasured } : {}), ...(plan.live_withheld ? { live_withheld: plan.live_withheld } : {}),
+      ...(plan.cost_basis ? { cost_basis: plan.cost_basis } : {}),
+      ...(plan.open_network ? { open_network: plan.open_network } : {}),
       budget: plan.budget, cost_cap: typeof plan.budget?.max_cost_usd === 'number' ? plan.budget.max_cost_usd : null,
       ...(plan.earlier_loops ? { budget_scope: plan.budget_scope, earlier_loops: plan.earlier_loops } : {}) }],
     adapters: ownAdapters(state),
@@ -1497,6 +1553,7 @@ export function confirmEval(repo, name, options = {}) {
   const unavailable = recorded && !recorded.is_baseline ? recorded.baseline_unavailable_reason ?? 'no_implementation' : null;
   const atStart = Boolean(pin) && sameCode(codeNow, pin.start, repo) !== true && !unavailable;
   const connectFirst = !recorded && !state.ready.length && requireProject(repo).mode === 'new';
+  const expectations = existsSync(path.join(eddDirectory(repo, name), 'baseline-expectations.json')) ? `.genesis/edd/${name}/baseline-expectations.json` : null;
   return { ...result,
     loop: status ? { started_at: state.loop.started_at, phase, ended: true, reason: status.ended?.reason ?? null } : null,
     // The baseline a loop on these checks would start on: the one recorded,
@@ -1511,6 +1568,9 @@ export function confirmEval(repo, name, options = {}) {
     new_loop_needs: { baseline: !kept, user_consent: !entry.start_loop },
     suggestion: kept ? { command: ['loop', 'start', name, '--repo', repo], why: 'the recorded baseline keeps these checks and this plan' }
       : connectFirst ? null
-        : { command: ['run', 'start', name, '--baseline', ...(atStart ? ['--at-start'] : []), ...(unavailable ? ['--unavailable', unavailable] : []), '--repo', repo],
-          why: 'records a baseline of this plan, which a loop on these checks starts from' } };
+        // The expected results the baseline is compared with go with it,
+        // when the file is there: a baseline reads them only from --expect.
+        : { command: ['run', 'start', name, '--baseline', ...(atStart ? ['--at-start'] : []), ...(unavailable ? ['--unavailable', unavailable] : expectations ? ['--expect', expectations] : []), '--repo', repo],
+          why: `records a baseline of this plan, which a loop on these checks starts from${!unavailable && expectations ? ', with the expected results the file declares' : ''}`,
+          ...(unavailable ? {} : withHostNote(repo, name, state.ready.map((item) => item.id))) } };
 }

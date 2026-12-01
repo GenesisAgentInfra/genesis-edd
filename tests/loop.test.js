@@ -540,12 +540,12 @@ test('loop accept needs who accepted and where, and refuses unknown and failing 
   // refusal carries what the user must be shown.
   assert.throws(() => accept(passing.run_id), (error) => {
     assert.deepEqual(codes(error.gaps), ['review_missing']);
-    assert.deepEqual(Object.keys(error.must_show), ['checks', 'strength', 'usage']);
+    assert.deepEqual(Object.keys(error.must_show), ['checks', 'strength', 'usage', 'usage_of_change']);
     return true;
   });
   const unreviewed = cli(['loop', 'accept', CHANGE, '--repo', repo, '--run', passing.run_id, '--by', 'Dana', '--ref', 'review thread 12']);
   assert.equal(unreviewed.status, 1, unreviewed.stdout);
-  assert.deepEqual([codes(unreviewed.json.gaps), Object.keys(unreviewed.json.must_show)], [['review_missing'], ['checks', 'strength', 'usage']]);
+  assert.deepEqual([codes(unreviewed.json.gaps), Object.keys(unreviewed.json.must_show)], [['review_missing'], ['checks', 'strength', 'usage', 'usage_of_change']]);
   reviewRun(project, passing.run_id);
 
   // Code that changed after the run is not the code that was accepted.

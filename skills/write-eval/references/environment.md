@@ -34,7 +34,7 @@ mode and its stand-in.
 
 | Mode | Use when | Examples | In the package |
 | --- | --- | --- | --- |
-| `live` | Read-only, safe, hard to reproduce, and it can be pinned or recorded | model calls, a read-only MCP server | `network_mode = "allowlist"` with the host in `allowed_hosts`; reference secrets as `${VAR}` and never store their values |
+| `live` | Read-only, safe, hard to reproduce, and it can be pinned or recorded | model calls, a read-only MCP server | no network settings on the service that calls it, which leaves that service on a public network ([harbor.md](harbor.md#network)); what it needs from the machine, such as a key, declared as a host variable with a default, its value never stored; any host variable the compose file names counts as declared and reaches Compose only when the user allowed it ([harbor.md](harbor.md#host-variables)) |
 | `frozen` | Content must be identical in every run | a document corpus, web search results, a repository revision | bake the data into the image or ship it as fixed files; serve search results from a local service |
 | `simulated` | The scenario writes, fails, checks permissions or time, or state must reset | placing an order, filing a ticket, sending a notification | a stateful service in `docker-compose.yaml` on an internal network, reached by its service name |
 
@@ -53,6 +53,15 @@ Every other package is sealed: neither the program nor a stand-in reaches the
 outside during the trial. [harbor.md](harbor.md#network) gives the two ways:
 `network_mode: none` for a package without stand-ins, and an internal network
 for one with them.
+
+A live package is on a public network: during a trial it can reach
+any host the machine can reach, not only the dependency it declares. Nothing
+in Genesis EDD narrows that to one host or records which hosts a run called,
+and `eval review` says so to the user before they confirm (`open_network` in
+the run plan). So declare a dependency `live` only where the scenario needs
+its real answer. The key such a dependency needs comes from the user's
+machine, with their consent for each command that passes it;
+[harbor.md](harbor.md#host-variables) shows the declaration.
 
 How to weigh a model dependency:
 
@@ -101,9 +110,9 @@ These should hold before a baseline is recorded:
 
 - every operation the scenario needs answers as intended and has its effect;
 - valid actions succeed, and invalid ones fail for the intended reason;
-- `eval check` proved the package: with the fixtures of
-  [verifier.md](verifier.md) in the full tier, and with its probe in the
-  light tier.
+- `eval check` proved the package: with its probe in both tiers, and with
+  every fixture it has, among them the counterexamples and the fixtures the
+  full tier asks for ([verifier.md](verifier.md#fixtures)).
 
 They show that the scenario is reachable and that the verifier decides
 correctly. They do not show that the scenario is realistic or hard enough.

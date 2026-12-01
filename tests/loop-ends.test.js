@@ -303,7 +303,8 @@ test('an ended loop gives the facts and every action allowed now, each with whos
   assertNoRoutes(flow, 'workflow status');
   assert.equal(flow.layers.loop.phase, 'ended');
   const allowed = allowedActions(flow);
-  for (const entry of ['loop start --by --ref', 'loop budget --max-iterations --by --ref', 'change abandon --by --ref --reason', 'run start --baseline --at-start']) {
+  // The baseline on the start code carries the expectations file that is there.
+  for (const entry of ['loop start --by --ref', 'loop budget --max-iterations --by --ref', 'change abandon --by --ref --reason', 'run start --baseline --at-start --expect']) {
     assert.ok(allowed.includes(entry), `${entry} in ${JSON.stringify(allowed)}`);
   }
   for (const words of [['loop', 'start'], ['loop', 'budget'], ['change', 'abandon']]) assert.equal(actionOf(flow, ...words).by, 'user', words.join(' '));

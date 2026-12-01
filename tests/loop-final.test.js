@@ -161,7 +161,11 @@ test('the final run follows the plan on the code of the screen run, its report s
   assert.deepEqual([status.strength.attempts, status.strength.pass_all_chance, status.strength.single_sample, status.strength.sentence],
     [3, { fails_half: 0.125, fails_one_in_ten: 0.729 }, false, STRENGTH_FIRST_FINAL]);
   // What the user is shown before deciding.
-  assert.deepEqual(Object.keys(status.must_show), ['checks', 'strength', 'reviews', 'usage', 'final_runs_of_change']);
+  assert.deepEqual(Object.keys(status.must_show), ['checks', 'strength', 'reviews', 'usage', 'usage_of_change', 'final_runs_of_change']);
+  // Beside what the loop used, what every run of this export used: the baseline is the one outside the loop.
+  const [whole] = status.must_show.usage_of_change;
+  assert.deepEqual([whole.runs, whole.full_runs, whole.outside_loop.runs, whole.outside_loop.base_records.length, whole.outside_loop.head_runs, whole.outside_loop.trials],
+    [status.must_show.usage[0].runs + 1, status.must_show.usage[0].full_runs + 1, 1, 1, [], []]);
   assert.equal(status.must_show.strength[0].sentence, STRENGTH_FIRST_FINAL);
   assert.deepEqual(status.must_show.reviews.map((review) => review.run_id), [screen.run_id]);
   assert.deepEqual(status.must_show.checks.map((entry) => [entry.case, entry.check, entry.label]), [[FAILURE, 'c1', 'holds (fixed)'], [SUCCESS, 'c1', 'holds (kept)'], [SUCCESS, 'c2', 'holds (kept)']]);

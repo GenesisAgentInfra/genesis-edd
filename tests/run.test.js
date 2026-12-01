@@ -642,11 +642,14 @@ test('a run hands Harbor the package, agent, model and attempts, and the applica
   // --yes passed every host variable the packages declare.
   assert.equal(readRecord(base).run.host_env.mode, 'all');
 
-  // Without options the agent comes from the kit's harness.json, with no model and no --yes.
+  // Without options the agent comes from the kit's harness.json, with no
+  // model. Harbor is still told not to ask about host variables: the ones
+  // the user did not allow are left out of its environment.
   const head = startRun(repo, CHANGE);
   const last = tools.runs().at(-1);
   assert.equal(valueOf(last.argv, '-a'), AGENT);
-  assert.ok(!last.argv.includes('-m') && !last.argv.includes('--yes'), last.argv.join(' '));
+  assert.ok(!last.argv.includes('-m') && last.argv.includes('--yes'), last.argv.join(' '));
+  assert.equal(readRecord(head).run.host_env.mode, 'none');
   const environment = readRecord(head).run.environment_ref;
   assert.deepEqual([environment.harbor, environment.agent, environment.model], [FAKE_HARBOR_VERSION, AGENT, null]);
 });

@@ -14,7 +14,7 @@ import {
   acceptanceHolds, acceptedIn, activeLoop, agentIn, attemptsFor, budgetLimits, budgetRemaining, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
   estimateRuns, failuresOf, finalsNeeded, ignoreRecords, isInterrupted, isLost, isTrial, judgeKey, ledgerState, ledgerText, lineProofs, liveCase, loopAccepted, loopStartCode, loopTrials, ofLoop, pinnedBase,
   pinnedStart, planOf, proofKey, readRuns, recordedBaseline, recordedLoop, sameCode, sameCodeResults, shownCost, shownMinutes, startCode, undecidedLive, unfinishedRuns,
-  unfinishedWarning, unstableChecks, usableRun, usageOfRuns,
+  unfinishedWarning, unstableChecks, usableRun, usageOfRuns, withHostNote,
 } from './run.js';
 
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -1030,7 +1030,8 @@ export function startLoop(repo, name, options = {}) {
     ...(by ? { by, ref } : { via: 'confirmation', confirmation: confirmation.id }), budget, ...(over ? { budget_over_confirmed: true } : {}), worktree_moved: moved });
   return { loop, run_plan: plan, tier: loop.tier, start_code: startFacts(name, start), worktree_moved: moved, moved_files: movedFiles, pre_loop: preLoop,
     earlier_loops: earlier, consent, budget_fit: fit, warnings,
-    suggestion: { command: ['run', 'start', name, '--repo', repo], why: 'The loop has no run yet; its first full run is compared with the baseline.' } };
+    suggestion: { command: ['run', 'start', name, '--repo', repo], why: 'The loop has no run yet; its first full run is compared with the baseline.',
+      ...withHostNote(repo, name, evals.cases.filter((item) => item.integration?.state === 'ready').map((item) => item.id)) } };
 }
 
 const compareOf = (runs, run) => {
@@ -1914,6 +1915,21 @@ export function loopStatus(repo, name) {
   const usageFacts = { runs: usage.runs, full_runs: usage.full_runs, partial_runs: usage.partial_runs, minutes: usage.minutes, cost_usd: usage.cost_usd,
     tokens: usage.n_input_tokens === null && usage.n_output_tokens === null ? null : (usage.n_input_tokens ?? 0) + (usage.n_output_tokens ?? 0),
     trials: trials.map((run) => run.run_id), lost: lostRuns.map((run) => run.run_id), interrupted: interrupted.map((run) => run.run_id) };
+  // What every run of this Spec export took and used, with the same fields:
+  // the loop's runs, which usage counts, and beside them the base records,
+  // the runs and trials made outside a loop and those of an earlier loop,
+  // which it leaves out. A base record that ran nothing is no run here.
+  const usageOf = (runs) => {
+    const sum = spendUsage(runsDirectory, runs);
+    return { runs: sum.runs, full_runs: sum.full_runs, partial_runs: sum.partial_runs, minutes: sum.minutes, cost_usd: sum.cost_usd,
+      tokens: sum.n_input_tokens === null && sum.n_output_tokens === null ? null : (sum.n_input_tokens ?? 0) + (sum.n_output_tokens ?? 0) };
+  };
+  const inLoopIds = new Set(spent.map((run) => run.run_id));
+  const ofExport = all.filter((run) => run.spec_snapshot?.sha256 === loop.spec && run.execution_status !== 'not_run');
+  const outside = ofExport.filter((run) => !inLoopIds.has(run.run_id));
+  const changeUsage = { ...usageOf(ofExport), spec: loop.spec ?? null,
+    outside_loop: { ...usageOf(outside), base_records: outside.filter((run) => run.side === 'base').map((run) => run.run_id),
+      head_runs: outside.filter((run) => run.side === 'head').map((run) => run.run_id), trials: outside.filter(isTrial).map((run) => run.run_id) } };
   const budgetFacts = { original: loop.budget_original ?? records.revisions[0]?.from ?? budget, revisions: records.revisions, current: budget, used };
   const must = {};
   const add = (key, entries) => { if (entries?.length) must[key] = entries; };
@@ -1945,6 +1961,7 @@ export function loopStatus(repo, name) {
     add('project_tests', testsOf(identityOf(accepting)).map((entry) => ({ ...entry, recorded_by: 'agent' })));
     add('disputes', records.disputes.map(disputeSummary));
     add('usage', [usageFacts]);
+    add('usage_of_change', [changeUsage]);
     if (records.revisions.length || (budget && exhausted)) add('budget', [budgetFacts]);
     add('pre_loop', loop.pre_loop?.runs ? [loop.pre_loop] : []);
     add('worktree_moved', loop.worktree_moved ? [{ files: loop.moved_files ?? [] }] : []);
@@ -2000,8 +2017,11 @@ export function loopStatus(repo, name) {
     if (exhausted) return null;
     // With no package connected, a run has nothing to run: run start refuses it.
     if (situation.no_package_connected) return null;
-    if (situation.code === 'final_run_due') return { command: runCommand, why: `The final run of screen run ${candidate.run_id} is due.` };
-    if (['open', 'code_moved', 'run_not_settled', 'final_failed', 'screen_burned', 'execution_incomplete'].includes(situation.code)) return { command: runCommand, why: unchecked.length ? `A run skips ${unchecked.join(', ')} until it is proved.` : 'A full run compares the code as it is now with the baseline.' };
+    // A suggested run says which host variables its packages declare; the
+    // user's allowance is never part of the command.
+    const hosts = unchecked.length ? {} : withHostNote(repo, name, readyCases.map((item) => item.id));
+    if (situation.code === 'final_run_due') return { command: runCommand, why: `The final run of screen run ${candidate.run_id} is due.`, ...hosts };
+    if (['open', 'code_moved', 'run_not_settled', 'final_failed', 'screen_burned', 'execution_incomplete'].includes(situation.code)) return { command: runCommand, why: unchecked.length ? `A run skips ${unchecked.join(', ')} until it is proved.` : 'A full run compares the code as it is now with the baseline.', ...hosts };
     return null;
   })();
 

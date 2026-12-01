@@ -147,7 +147,7 @@ dependency `live`.
 
 ## The probe
 
-In the light tier, `eval check` runs each package once with Harbor's nop
+In both tiers, `eval check` runs each package once with Harbor's nop
 agent, which does nothing. Every gating check must come out `unknown`, apart
 from code tests, which read the code rather than what the program did. A
 verifier that judges a result when nothing was done reads no evidence of the
@@ -177,9 +177,22 @@ outside the project. The nop agent then stands in for the program, and the
 package's verifier runs against that copy. The counterexample of a line a
 code test checks is a code patch; a script never counts for that line.
 
-In the light tier the author writes no fixtures; any you write still run. In
-the full tier, every gating check other than a code test needs at least one
-fixture for each result:
+Author fixtures are optional in both tiers, with one exception in the full
+tier. The probe proves that every gating check but a code test is `unknown`
+when nothing happens, a reviewer's counterexample proves that a line's
+checks can fail, and the accepted run proves that they can pass. Any fixture
+you write is still run, and has to get the results it expects.
+
+The exception: in the full tier, a gating check that asserts absence
+(`"absence": true`), and every gating check of a package with a live
+dependency, needs a fixture that expects `unknown` with the scenario run and
+its evidence missing. A code test needs none. The probe never runs the
+scenario, so it cannot show what such a check does when its evidence cannot
+be read. Until the fixture is there, `eval validate` lists the package as
+missing `fixtures`. A package in checks.json 1.0 keeps the earlier rule: a
+fixture for each of the three results of every gating check but a code test.
+
+What a fixture of each result leaves:
 
 | Expect | The script leaves |
 | --- | --- |
@@ -187,7 +200,7 @@ fixture for each result:
 | `fail` | a realistic wrong result, with the scenario triggered |
 | `unknown` | no trigger, or evidence that is missing or belongs to another run |
 
-Add more where the risk is real:
+Write one where the risk is real:
 
 - a different result that is also correct (`pass`);
 - a shortcut that claims success while the outcome is wrong (`fail`);

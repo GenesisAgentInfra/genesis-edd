@@ -8,7 +8,7 @@ import {
 import { reviewEval } from './confirm.js';
 import {
   acceptedBudgetFacts, acceptedHolding, budgetLimits, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
-  referenceCandidate, restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun,
+  referenceCandidate, restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun, withHostNote,
 } from './run.js';
 import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
 import { readDecisions } from './records.js';
@@ -345,6 +345,10 @@ export function workflowStatus(repo, name) {
   const noReady = evals && !ready.length ? ['no_runnable_case'] : [];
   const needs = evals ? planNeeds(cases, ready, latest?.run_plan?.model ?? kitModel) : { needed: false };
   const undecided = needs.needed && (latest?.run_plan?.attempts ?? null) === null ? ['attempts_undecided'] : [];
+  // Said with every action that runs packages: the host variables the
+  // packages a run would start declare, and that the user's allowance, never
+  // part of a command listed here, goes in --allow-env.
+  const hosts = evals ? withHostNote(repo, name, ready.map((item) => item.id)) : {};
   if (handoff && evals && !running) {
     const offCode = Boolean(pin) && sameCode(code, pin.start, repo) !== true;
     const lightExisting = evals.tier?.readiness === 'light' && project.mode === 'existing';
@@ -356,11 +360,13 @@ export function workflowStatus(repo, name) {
     // on it would describe the change, not the code before it. `run start`
     // refuses it the same way, outside --at-start.
     const holdsAccepted = Boolean(acceptedHolding(repo, name, handoff.id));
-    action([...cmd('run', 'start'), '--baseline', ...(baseline?.expectations_file ? ['--expect', `.genesis/edd/${name}/baseline-expectations.json`] : [])], {
-      satisfies: ['baseline_on_start_code', 'expectations_before_results'], needs: costNeeds,
+    // A baseline that runs reads the expected results only from --expect.
+    const expects = baseline?.expectations_file ? ['--expect', `.genesis/edd/${name}/baseline-expectations.json`] : [];
+    action([...cmd('run', 'start'), '--baseline', ...expects], {
+      satisfies: ['baseline_on_start_code', 'expectations_before_results'], needs: costNeeds, ...hosts,
       blocked_by: [...runGaps, ...noReady, ...toolCodes, ...undecided, ...(offCode ? ['baseline_after_change'] : []), ...(holdsAccepted ? ['code_holds_accepted_change'] : [])], needed });
     if (pin && offCode) {
-      action([...cmd('run', 'start'), '--baseline', '--at-start'], { satisfies: ['baseline_on_start_code', 'expectations_before_results'], needs: costNeeds,
+      action([...cmd('run', 'start'), '--baseline', '--at-start', ...expects], { satisfies: ['baseline_on_start_code', 'expectations_before_results'], needs: costNeeds, ...hosts,
         blocked_by: [...runGaps, ...noReady, ...toolCodes, ...undecided], needed });
     }
     if (!ready.length || project.mode === 'new') {
@@ -381,12 +387,14 @@ export function workflowStatus(repo, name) {
     const budgetNote = (what, partial = false) => `the user accepted this loop, and ${what} still counts in its budget (${budgetLimits(status.loop.budget)})${partial
       ? `: it is no full run${typeof status.loop.budget.run_minutes === 'number' ? ', and its run minutes count' : ''}` : ''}. The loop has used ${budgetFacts.used}${budgetFacts.reached
       ? ', so the budget is used up' : `, which leaves ${budgetFacts.left}`}. ${budgetFacts.end}`;
-    action([...cmd('run', 'start'), '--trial'], { satisfies: ['failures_count_on_same_code'], needs: costNeeds,
+    // A trial runs every structurally valid package, ready or not.
+    const trialHosts = withHostNote(repo, name, fit.map((item) => item.id));
+    action([...cmd('run', 'start'), '--trial'], { satisfies: ['failures_count_on_same_code'], needs: costNeeds, ...trialHosts,
       blocked_by: [...trialGaps, ...(fit.length ? [] : ['no_trial_case']), ...toolCodes, ...(lock ? ['change_locked'] : []),
         ...(running && ofExport && status.gates?.head_run ? [status.gates.head_run.code] : [])],
       ...((running && ofExport) || acceptedLoop ? { spends: 'loop_budget' } : {}), never: ['baseline', 'loop run', 'accepted run', 'proof'],
       ...(acceptedLoop ? { note: budgetNote('a trial made now') } : {}) });
-    if (pin && lock) action([...cmd('run', 'start'), '--trial', '--at-start'], { satisfies: ['failures_count_on_same_code'], needs: costNeeds, blocked_by: [...trialGaps, ...toolCodes] });
+    if (pin && lock) action([...cmd('run', 'start'), '--trial', '--at-start'], { satisfies: ['failures_count_on_same_code'], needs: costNeeds, ...trialHosts, blocked_by: [...trialGaps, ...toolCodes] });
     const inLoop = running && ofExport;
     const headBlocked = inLoop
       ? [...(status.gates?.head_run ? [status.gates.head_run.code] : []), ...runGaps, ...noReady, ...toolCodes]
@@ -396,7 +404,7 @@ export function workflowStatus(repo, name) {
     // full run passed on this code and the review and the acceptance are
     // what is left: another run of that code would only add to its count.
     action(cmd('run', 'start'), { satisfies: inLoop ? ['failures_count_on_same_code', 'budget_stops_loop', 'final_run_when_results_vary'] : ['failures_count_on_same_code'],
-      needs: inLoop ? [] : costNeeds, blocked_by: headBlocked, in_loop: inLoop, needed: inLoop && HEAD_RUN_SITUATIONS.includes(status.situation?.code),
+      needs: inLoop ? [] : costNeeds, ...hosts, blocked_by: headBlocked, in_loop: inLoop, needed: inLoop && HEAD_RUN_SITUATIONS.includes(status.situation?.code),
       ...(inLoop ? { spends: 'loop_budget', role: status.situation?.code === 'final_run_due' ? 'final' : null }
         : acceptedLoop ? { acceptance: false, spends: 'loop_budget', note: budgetNote('a run made now') }
           : { acceptance: false, note: 'a pass outside a loop is a comparison, not acceptance' }) });
@@ -411,7 +419,7 @@ export function workflowStatus(repo, name) {
     // says: it builds the images, and this status builds nothing.
     const ofExportRuns = runs.filter((run) => run.spec_snapshot?.sha256 === handoff.id);
     const selecting = ofExport && !status.abandoned ? status : null;
-    action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds,
+    action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds, ...hosts,
       blocked_by: [...headBlocked, ...(ofExportRuns.some(referenceCandidate) ? [] : ['no_reference']), ...(selecting?.selection?.blocked_by ?? []),
         ...(selecting?.final?.needed && selecting.final.pending ? ['affected_final_run'] : [])],
       in_loop: inLoop, needed: false, ...(inLoop ? { spends: 'loop_budget' } : { acceptance: false, ...(acceptedLoop ? { spends: 'loop_budget' } : {}) }), never: ['pass', 'accepted run', 'iteration'],
@@ -519,7 +527,8 @@ export function workflowStatus(repo, name) {
   const suggestion = loopSuggestion ?? (!preferred ? null
     : preferred.command[0] === 'eval' && preferred.command[1] === 'confirm'
       ? { command: cmd('eval', 'review'), why: 'The user\'s confirmation of the checks is pending; eval review gives what they decide on (must_show).' }
-      : { command: preferred.command, why: `${preferred.by === 'user' ? 'The user\'s decision, allowed now' : 'Allowed now'}${preferred.satisfies.length ? `; about ${preferred.satisfies.join(', ')}` : ''}.` });
+      : { command: preferred.command, why: `${preferred.by === 'user' ? 'The user\'s decision, allowed now' : 'Allowed now'}${preferred.satisfies.length ? `; about ${preferred.satisfies.join(', ')}` : ''}.`,
+        ...(preferred.host_env ? { host_env: preferred.host_env } : {}) });
 
   const layers = { spec, packages, confirmation, baseline, loop, ledger, machine };
   const seen = new Set();

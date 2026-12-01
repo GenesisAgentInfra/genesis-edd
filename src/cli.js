@@ -94,8 +94,29 @@ Eval packages
       with Harbor's nop agent under which every gating check must come out
       unknown. Up to --jobs Harbor calls run at the same time, as in run
       start. A package that changed while it was checked keeps no proof; a
-      package whose shared code differs from the kit is refused. Exits 1
-      unless every checked package passed.
+      package whose shared code differs from the kit is refused. A host
+      variable a package declares reaches Harbor, and the Compose it runs,
+      only with --yes (every declared one) or --allow-env (the ones named).
+      One that is left out takes the default its declaration gives
+      (\${NAME:-default}), so fixtures and a probe that stand in for a
+      dependency need no secret; one declared without a default and left
+      out is refused before anything runs (host_env_withheld), and so is
+      one the user allowed that has no default and is not set
+      (host_env_unset). Declared is what Harbor resolves, read from
+      task.toml as TOML, and every host variable Compose reads for the
+      package: what its environment/docker-compose.yaml and the .env
+      beside it name, what a longer text of [environment.env] names, and
+      the same for the tests/ folder of a verifier with an environment of
+      its own; but not a name the environment table of that Compose call
+      gives a value for. A name only such a file declares is empty or
+      unset when left out, and refused only where Compose would stop: as
+      \${NAME:?message}, or filling a secret or a config a service
+      mounts. A declared variable Harbor and Docker run with themselves,
+      such as PATH, is refused until it is allowed (host_env_in_use).
+      Harbor is started without COMPOSE_ENV_FILES unless --allow-env names
+      it. A task.toml that does not read as TOML and holds a $ is refused
+      (host_env_unparsed).
+      Exits 1 unless every checked package passed.
 
 Confirmation
   eval review NAME
@@ -103,7 +124,8 @@ Confirmation
       the proof that its checks can fail; must_decide (the user's decisions);
       must_show (what the user sees before confirming, with shown, its digest);
       the reviewer's brief and answer template; and the proposed run plan
-      with its tier and the reasons.
+      with its tier and the reasons. The plan names each package that is not
+      sealed (open_network): it can reach any host during a trial.
   eval confirm NAME --verdicts FILE --by NAME --ref REF [--reason TEXT]
                [--tier light|full] [--attempts N] [--agent NAME|module:Class]
                [--model MODEL] [--max-iterations N] [--max-minutes M] [--max-cost USD]
@@ -150,7 +172,9 @@ Runs
       result from it: the run named as its reference holds results of the
       code that run ran (same_code says whether that is this code). With no
       package affected, or every ready one, it runs nothing and writes no
-      record. Every full run checks that choice
+      record. A package with a live dependency is affected every time: what
+      the dependency answers is part of no build, so --affected leaves out
+      only packages without one. Every full run checks that choice
       against its own results (selection_check). --all-packages lets a final
       run go on after a failing package. Up to --jobs packages run at the same
       time: by default the CPUs Docker reports, at most 4, and 1 when Docker
@@ -161,8 +185,16 @@ Runs
       writable; the record lists them. A failure counts whatever else ran
       beside it. Harbor stops every container without a grace period, except
       a service that sets its own stop_grace_period. Progress goes to stderr
-      (GENESIS_EDD_PROGRESS=0 turns it off). Exits 1 when execution did not
-      complete.
+      (GENESIS_EDD_PROGRESS=0 turns it off). Host variables reach Harbor as
+      in eval check: only with --yes or --allow-env, a variable left out
+      takes its default, and a run that would leave out one declared without
+      a default is refused before anything starts and counts as no run
+      (host_env_withheld), as is one that would pass an allowed variable
+      without a default that is not set (host_env_unset). The run records
+      which were declared, where (task.toml, a file Compose fills), and
+      which were allowed and withheld (host_env), and warns when
+      a package with a live dependency ran without a variable it declares
+      (live_withheld). Exits 1 when execution did not complete.
   run list NAME [--side base|head|trial] | run show NAME --run ID
   run compare NAME --run ID [--against ID]
       Read-only views of the runs; compare uses the latest valid baseline

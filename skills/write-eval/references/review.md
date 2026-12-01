@@ -222,13 +222,28 @@ export. It returns these:
     `cost_approved_runs`, `failed_with_old_package`;
   - the ledger and the network: `ledger_runs_lost`, `ledger_incomplete`,
     `network_undeclared`;
-  - hints that decide nothing: `variability_signals`.
+  - hints that decide nothing: `variability_signals`, each named once with
+    the packages and files that hold it. Its message says of the packages
+    that declare a live dependency (`live`) that their runs call it, and of
+    the others (`not_live`) that the reviewer looks for a stand-in.
 - `must_show`: what the user must see before confirming:
   - `lines`, each with the GIVEN and WHEN of its scenario, and `must_decide`;
   - `run_plan`: the tier with its reasons, the agent and model, whether
     attempts are needed (with the proposal and what 1, 3 and 5 attempts rule
     out), the minute estimates, what the CLI does not count, the budget and
-    the cost cap. After earlier loops of the change it says that the budget
+    the cost cap. `live_unmeasured` says that the minutes of a package with
+    a live dependency come from `eval check` alone, which never calls the
+    dependency, so its time is not in the estimate; `live_withheld` says
+    that the baseline the estimate rests on ran such a package without a
+    host variable it declares, so it may not have reached the dependency;
+    `cost_basis` says that a cost is only what the adapter reports for a
+    run, and that the estimate holds none; `open_network` names the packages
+    that are not sealed (`packages`, and `allowlist` for those whose
+    `task.toml` sets `network_mode = "allowlist"`), gives what the CLI read
+    that leaves each open, and says that during a trial they can reach any
+    host the machine can reach, not only the live dependency they declare,
+    and that the CLI does not check an allowlist. Tell the user each of
+    these in your own words before they approve the plan. After earlier loops of the change it says that the budget
     is the next loop's own (`budget_scope` `new_loop`) and what those loops
     used (`earlier_loops`);
   - `adapters`, `rebound`, `dependencies`, `code_checks`, `judge_checks`,

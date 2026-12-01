@@ -311,7 +311,7 @@ class Other { constructor(text) { this.text = text; } }
 // key or a table reads the same: bare or quoted, with an escape, dotted, as
 // a table header or in an inline table. Throws for a text it cannot read
 // as TOML: nothing is guessed from one.
-function parseToml(given) {
+export function parseToml(given) {
   // Harbor reads the file with every line break as a line feed.
   const text = given.replace(/\r\n/g, '\n');
   const root = {};
@@ -506,6 +506,20 @@ function parseToml(given) {
 // docker-compose.yaml.
 const separateVerifier = (verifier) => record(verifier) && ((verifier.environment_mode !== undefined && verifier.environment_mode !== 'shared') || verifier.environment !== undefined);
 
+// The Compose variables Harbor sets for a Compose call because the
+// environment table the call is made with gives it the value
+// (taskContainers): CPUS, MEMORY and PREBUILT_IMAGE_NAME. image is the image
+// the call runs in place of a build, or null.
+function harborSets(environment, image) {
+  // Harbor reads the older memory = "2G" as megabytes, rounded down.
+  const megabytes = (value) => {
+    const [, amount, unit] = (typeof value === 'string' ? value.trim().toUpperCase().match(/^(.*)([GMK])$/) : null) ?? [];
+    return unit ? Math.trunc(Number(amount) * { G: 1024, M: 1, K: 1 / 1024 }[unit]) : null;
+  };
+  const memory = typeof environment.memory_mb === 'number' ? environment.memory_mb : megabytes(environment.memory);
+  return [...(typeof environment.cpus === 'number' ? ['CPUS'] : []), ...(memory > 0 ? ['MEMORY'] : []), ...(image ? ['PREBUILT_IMAGE_NAME'] : [])];
+}
+
 // What task.toml says of the containers of a package, for its build
 // identity and for whether it is sealed: { image, unread, verifier, sets,
 // env }. The file is read as TOML (parseToml), so a text that only mentions
@@ -545,18 +559,12 @@ export function taskContainers(directory) {
   const environment = record(task?.environment) ? task.environment : {};
   const named = environment.docker_image;
   const image = typeof named === 'string' ? named.trim() || null : null;
-  // Harbor reads the older memory = "2G" as megabytes, rounded down.
-  const megabytes = (value) => {
-    const [, amount, unit] = (typeof value === 'string' ? value.trim().toUpperCase().match(/^(.*)([GMK])$/) : null) ?? [];
-    return unit ? Math.trunc(Number(amount) * { G: 1024, M: 1, K: 1 / 1024 }[unit]) : null;
-  };
-  const memory = typeof environment.memory_mb === 'number' ? environment.memory_mb : megabytes(environment.memory);
   const steps = Array.isArray(task?.steps) ? task.steps : [];
   return {
     image, unread: task === null || (named !== undefined && typeof named !== 'string'),
     verifier: separateVerifier(task?.verifier) || steps.some((step) => separateVerifier(step?.verifier))
       || stepFolders(directory).some((step) => separateVerifier(read(path.join(directory, 'steps', step, 'task.toml'))?.verifier)),
-    sets: [...(typeof environment.cpus === 'number' ? ['CPUS'] : []), ...(memory > 0 ? ['MEMORY'] : []), ...(image ? ['PREBUILT_IMAGE_NAME'] : [])],
+    sets: harborSets(environment, image),
     env: record(environment.env) ? Object.keys(environment.env) : [],
   };
 }
@@ -640,7 +648,8 @@ function readCompose(file) {
 
 // Whether a package is sealed: the evaluated program and every stand-in
 // service run without access to outside networks, as Harbor 0.27 runs them.
-// { value, reason, warning? }. Harbor merges the package's
+// { value, reason, warning?, allowlist? }; allowlist is true when task.toml
+// leaves the hosts to Harbor's allowlist. Harbor merges the package's
 // environment/docker-compose.yaml over its own and keeps the network settings
 // written there. With network_mode no-network or allowlist in task.toml it
 // puts every service that sets no network of its own behind its egress
@@ -658,7 +667,7 @@ export function sealedOf(directory) {
   if (task.verifier) {
     return open('the verifier has an environment of its own (environment_mode other than "shared", or a [verifier.environment] table, in task.toml or in a step\'s), whose containers and network settings are not read here');
   }
-  if (mode === 'allowlist') return open('task.toml sets network_mode = "allowlist", so the package reaches the hosts it allows');
+  if (mode === 'allowlist') return { ...open('task.toml sets network_mode = "allowlist", so the package reaches the hosts it allows'), allowlist: true };
   const sidecar = mode === 'no-network';
   const file = path.join(directory, 'environment/docker-compose.yaml');
   if (!existsSync(file)) {
@@ -997,14 +1006,19 @@ function manifestSdks(file, text) {
 // Hints that a scenario's result could depend on a model, which never decide
 // a tier or refuse anything: model SDKs in the project's dependency
 // manifests, *_API_KEY names and model API hosts in the packages and the
-// kit, and model SDKs the kit's Python files import. [{ kind (dependency,
-// api_key, api_host or import), file, name }]. Read-only.
+// kit, and model SDKs the kit's Python files import. Each thing is named
+// once, with where it was found: [{ kind (dependency, api_key, api_host or
+// import), name, files, packages }]. files are the manifests and the kit
+// files that name it, packages the eval packages with a file that does.
+// Read-only.
 export function variabilitySignals(repo, name) {
-  const signals = [];
-  const seen = new Set();
-  const add = (kind, file, value) => {
-    const key = `${kind}\n${file}\n${value}`;
-    if (!seen.has(key)) { seen.add(key); signals.push({ kind, file, name: value }); }
+  const signals = new Map();
+  const add = (kind, value, where) => {
+    const key = `${kind}\n${value}`;
+    if (!signals.has(key)) signals.set(key, { kind, name: value, files: [], packages: [] });
+    const list = signals.get(key)[where.package ? 'packages' : 'files'];
+    const entry = where.package ?? where.file;
+    if (!list.includes(entry)) list.push(entry);
   };
   const shown = (file) => path.relative(repo, file).split(path.sep).join('/');
   let entries = [];
@@ -1012,20 +1026,25 @@ export function variabilitySignals(repo, name) {
   for (const entry of entries) {
     let text = '';
     try { text = readFileSync(path.join(repo, entry), 'utf8'); } catch { continue; }
-    for (const sdk of manifestSdks(entry, text)) add('dependency', entry, sdk);
+    for (const sdk of manifestSdks(entry, text)) add('dependency', sdk, { file: entry });
   }
   const kit = kitDirectory(repo);
-  for (const file of [...ownFiles(kit), ...ownFiles(path.join(eddDirectory(repo, name), 'evals'))]) {
+  const evals = path.join(eddDirectory(repo, name), 'evals');
+  for (const file of [...ownFiles(kit), ...ownFiles(evals)]) {
     if (file.split(path.sep).includes('__pycache__')) continue;
     let content;
     try { content = readFileSync(file); } catch { continue; }
     if (content.length > 512 * 1024 || content.includes(0)) continue;
     const text = content.toString('utf8');
-    for (const match of text.matchAll(/\b([A-Z][A-Z0-9_]*_API_KEY)\b/g)) add('api_key', shown(file), match[1]);
-    for (const host of MODEL_HOSTS.filter((entry) => text.includes(entry))) add('api_host', shown(file), host);
-    if (file.endsWith('.py') && within(kit, file)) for (const module of importsOf(text).filter((entry) => importsName(entry, MODEL_SDKS))) add('import', shown(file), module);
+    // A file of a package is named by its package, any other by its path:
+    // a file that lies beside the package folders belongs to none.
+    const inside = within(evals, file) ? path.relative(evals, file).split(path.sep) : [];
+    const where = inside.length > 1 ? { package: inside[0] } : { file: shown(file) };
+    for (const match of text.matchAll(/\b([A-Z][A-Z0-9_]*_API_KEY)\b/g)) add('api_key', match[1], where);
+    for (const host of MODEL_HOSTS.filter((entry) => text.includes(entry))) add('api_host', host, where);
+    if (file.endsWith('.py') && within(kit, file)) for (const module of importsOf(text).filter((entry) => importsName(entry, MODEL_SDKS))) add('import', module, where);
   }
-  return signals;
+  return [...signals.values()];
 }
 
 // The evaluated agent and model the project kit names: { agent, model }, each
@@ -2291,6 +2310,349 @@ export function packageCompose(repo, directory, tree = repo) {
   const read = (text) => composeOf(file, text, tree, kitDirectory(repo), path.dirname(file), taskContainers(directory).env);
   try { return read(readFileSync(file, 'utf8')); } catch (error) { return error.code === 'ENOENT' ? null : { ...read(''), error: 'it cannot be read' }; }
 }
+
+// A text with its variables filled in as Compose fills them, for the user's
+// consent to a run, where what matters is what Compose finds under each
+// name. lookup says it: a text is the value, undefined says the name is not
+// set, and null that it is set to a value not known here, which is taken
+// not to be empty. Read as Compose reads them: `$NAME` and `${NAME}` give
+// the value, or nothing when the name is not set; `${NAME:-word}` gives
+// word when the name is not set or empty and `${NAME-word}` when it is not
+// set; `${NAME:+word}` gives word when the name is set and not empty and
+// `${NAME+word}` when it is set; `${NAME:?word}` and `${NAME?word}` give the
+// value, and Compose stops when the name is not set, or for the first form
+// empty. A word is filled in the same way, and only where Compose takes
+// it, so a variable inside a branch that is not taken is not read. `$$` is
+// a dollar sign. { value, stops }: value is the text filled in, or null
+// when it rests on a value not known here or holds a form Compose cannot
+// read; stops are the names Compose stops for. This is not the reading of
+// the build identity (interpolate), which knows no unset name.
+function composeFill(text, lookup) {
+  const stops = new Set();
+  let known = true;
+  const fill = (part) => {
+    let out = '';
+    let index = 0;
+    while (index < part.length) {
+      if (part[index] !== '$') { out += part[index]; index += 1; continue; }
+      const next = part[index + 1];
+      if (next === '$') { out += '$'; index += 2; continue; }
+      let name;
+      let operator = null;
+      let word = '';
+      let end;
+      if (next === '{') {
+        // The brace that closes this variable: those inside its word count.
+        let depth = 1;
+        end = index + 2;
+        for (; end < part.length && depth > 0; end += 1) depth += part[end] === '{' ? 1 : part[end] === '}' ? -1 : 0;
+        const parts = depth === 0 ? part.slice(index + 2, end - 1).match(/^([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([\s\S]*))?$/) : null;
+        if (!parts) { known = false; out += '$'; index += 1; continue; }
+        [, name, operator = null, word = ''] = parts;
+      } else {
+        const bare = part.slice(index + 1).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+        if (!bare) { out += '$'; index += 1; continue; }
+        [name] = bare;
+        end = index + 1 + name.length;
+      }
+      const value = lookup(name);
+      const set = value !== undefined;
+      const filled = set && value !== '';
+      // With a colon the form asks whether the name holds something, without one whether it is set.
+      const holds = operator?.startsWith(':') ? filled : set;
+      const own = () => {
+        if (value === null) known = false;
+        return value ?? '';
+      };
+      if (operator === null) out += own();
+      else if (operator.endsWith('-')) out += holds ? own() : fill(word);
+      else if (operator.endsWith('+')) out += holds ? fill(word) : '';
+      else if (holds) out += own();
+      else stops.add(name);
+      index = end;
+    }
+    return out;
+  };
+  const value = fill(text);
+  return { value: known && !stops.size ? value : null, stops: [...stops] };
+}
+
+// The lines of an env file that give a name a value, as Compose reads such
+// a file: [{ key, text, plain }], text the value as written, without its
+// quotes or a comment after it, and plain for a value in single quotes,
+// which Compose takes as it stands. A comment, a blank line and a name
+// alone are no such line.
+function envAssignments(body) {
+  const lines = [];
+  for (const line of body.split(/\r?\n/)) {
+    const match = line.match(/^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*[=:][ \t]*(.*)$/);
+    if (!match) continue;
+    const [, key, raw] = match;
+    const quote = raw[0] === '\'' || raw[0] === '"' ? raw[0] : null;
+    const close = quote ? raw.indexOf(quote, 1) : -1;
+    if (quote) lines.push({ key, text: close < 0 ? raw.slice(1) : raw.slice(1, close), plain: quote === '\'' });
+    else lines.push({ key, text: raw.replace(/(?:^|[ \t]+)#.*$/, '').trim(), plain: false });
+  }
+  return lines;
+}
+
+// The Compose calls Harbor makes in a trial of a package, by what each is
+// given: [{ folder, env, sets }]. folder is the project directory of the
+// call, whose docker-compose.yaml and .env Compose reads; env is the env
+// table of the environment table the call is made with, whose values
+// Harbor hands Compose as variables and writes into a Compose file of its
+// own; sets are the variables Harbor sets from that table (harborSets).
+//
+// The first is the call of the containers the evaluated agent runs in:
+// environment/ and task.toml's [environment]. A verifier with an
+// environment of its own (separateVerifier), the task's or a step's, has a
+// call of its own: its folder is the tests/ folder of the step or of the
+// task when that folder holds a Dockerfile or a docker-compose.yaml or its
+// verifier's environment table names an image, and environment/ otherwise;
+// its table is the environment table of the step's verifier, else of the
+// task's verifier, else the task's [environment]. So a name [environment.env]
+// gives a value for is not given to a verifier whose own table leaves it out.
+// Where a verifier of its own is declared in a way that is not read here,
+// every folder it could be built from counts, with a table that gives
+// nothing.
+function composeCalls(directory) {
+  let task = {};
+  try { task = parseToml(readFileSync(path.join(directory, 'task.toml'), 'utf8')); } catch { /* nothing is given */ }
+  const table = (value) => (record(value) ? value : {});
+  const imageOf = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  const environment = table(table(task).environment);
+  const main = path.join(directory, 'environment');
+  const call = (folder, config, image) => ({ folder, env: table(config.env), sets: harborSets(config, image) });
+  const calls = [call(main, environment, imageOf(environment.docker_image))];
+  const top = table(table(task).verifier);
+  const modeOf = (verifier) => (verifier.environment_mode !== undefined ? verifier.environment_mode : verifier.environment !== undefined ? 'separate' : null);
+  const defined = (folder) => ['Dockerfile', 'docker-compose.yaml'].some((name) => isFile(path.join(folder, name)));
+  const steps = Array.isArray(table(task).steps) ? task.steps.map(table) : [];
+  for (const step of steps.length ? steps : [null]) {
+    const own = step ? table(step.verifier) : {};
+    if ((modeOf(own) ?? modeOf(top) ?? 'shared') === 'shared') continue;
+    const config = record(own.environment) ? own.environment : record(top.environment) ? top.environment : environment;
+    const places = [...(step && typeof step.name === 'string' ? [[own.environment, path.join(directory, 'steps', step.name, 'tests')]] : []), [top.environment, path.join(directory, 'tests')]];
+    const place = places.map(([given, folder]) => ({ folder, image: imageOf(table(given).docker_image) })).find((entry) => entry.image || defined(entry.folder));
+    calls.push(place ? call(place.folder, config, place.image) : call(main, config, imageOf(environment.docker_image)));
+  }
+  if (calls.length === 1 && taskContainers(directory).verifier) {
+    for (const folder of [main, path.join(directory, 'tests'), ...stepFolders(directory).map((step) => path.join(directory, 'steps', step, 'tests'))]) calls.push(call(folder, {}, null));
+  }
+  return calls;
+}
+
+// What Compose sets itself for every call Harbor makes: the project name
+// Harbor passes it, over whatever the host holds under that name.
+const COMPOSE_VARIABLES = ['COMPOSE_PROJECT_NAME'];
+const TASK_FILE = 'task.toml';
+
+// What a package asks the host for through Compose, for the user's consent
+// to a run. Harbor starts Compose with its own environment, and Compose
+// fills from it every variable a file it reads names, whatever task.toml
+// declares for Harbor to resolve, so such a name is declared by the package
+// as one of task.toml is. { variables, stops }.
+//
+// variables are the host variables Compose reads in any call Harbor makes
+// for the package (composeCalls), [{ name, required, in, needs }] by name:
+//
+// - those the docker-compose.yaml of the call's folder names, as the build
+//   identity reads them (composeOf): `$NAME`, `${NAME}` and its forms, also
+//   inside the braces of another variable, a name alone in a service's
+//   `environment`, and a config or a secret filled from the environment;
+// - a value passed by name alone in two more places: a build argument
+//   without a value, and a line of an env file that holds a name and no
+//   `=`. Compose takes both from the host;
+// - those the values of an env file a service reads name, wherever that
+//   file is, when it can be read. A path that names a host variable is
+//   read as Compose reads it when that variable is left out: with its
+//   default;
+// - those the values of the folder's .env name: Compose reads that file
+//   for the variables the host does not hold, and fills its values from
+//   the host;
+// - the same for every Compose file that one takes in with `include` or
+//   `extends`, and those they take in, where the path can be resolved
+//   here, with the .env beside an included file or the env files its
+//   include names;
+// - those a value of the call's env table names in a text Harbor does not
+//   resolve itself: a template inside a longer text, and the default of a
+//   whole-value template. Harbor writes each value of that table into a
+//   Compose file of its own, under the environment of main, and Compose
+//   fills that file like any other.
+//
+// A Compose file that cannot be parsed here is read as text for its `$`
+// forms, so that a file Compose itself reads is not taken to name nothing.
+//
+// Left out, for each call by itself: the variables Genesis sets and HOME,
+// those Harbor and Compose set for every call, those Harbor sets from the
+// call's table (harborSets), and every name that table gives Compose a
+// value for: Harbor hands Compose that value over the host's, so the
+// host's is not what Compose reads, and what that value takes from the
+// host is declared in task.toml. A name one call is given and another
+// reads from the host is a host variable.
+//
+// in says where the package names the variable, as paths from its folder:
+// task.toml, the docker-compose.yaml or the .env of a call's folder; what a
+// Compose file takes in and the env files it reads count under that file.
+//
+// stops(state) says what Compose would stop for, [{ name, in }] by name,
+// when the host variables are as state says of each (composeFill's lookup:
+// undefined for one that is left out or not set, '' for one set and
+// empty, null for one set): a variable named as `${NAME:?message}` or
+// `${NAME?message}` where Compose takes that form, and one that fills a
+// secret or a config a service mounts, which Compose stops for when it
+// makes the container. A name the folder's .env gives a value is set by it
+// where the host does not hold it. required says stops names the variable
+// when every host variable is left out, and needs where. Read-only.
+export function composeDemands(repo, directory) {
+  const kit = kitDirectory(repo);
+  const shown = (file) => path.relative(directory, file).split(path.sep).join('/');
+  const readText = (file) => { try { return statSync(file).isFile() ? readFileSync(file, 'utf8') : null; } catch { return null; } };
+  const names = new Map();
+  const add = (name, source) => { if (name) names.set(name, (names.get(name) ?? new Set()).add(source)); };
+  const calls = composeCalls(directory).map((call) => {
+    const replaced = Object.keys(call.env);
+    const given = new Set([...SET_VARIABLES, ...HARBOR_VARIABLES, ...COMPOSE_VARIABLES, ...call.sets, ...replaced]);
+    const known = knownVariables(repo, kit, call.folder, replaced);
+    const named = (list, source) => { for (const name of list) if (!given.has(name)) add(name, source); };
+    // What Compose fills: texts, the defaults of whole-value templates of
+    // the table, which it fills when Harbor did not find the variable, and
+    // the variables a mounted secret or config is filled from.
+    const texts = [];
+    const defaults = [];
+    const mounted = [];
+    for (const value of Object.values(call.env)) {
+      if (typeof value !== 'string') continue;
+      // A whole-value template, as Harbor reads one.
+      const whole = /^\$\{([^}:]+)(?::-(.*))?\}$/.exec(value);
+      if (!whole) texts.push({ text: value, source: TASK_FILE });
+      else if (whole[2] !== undefined) defaults.push({ name: whole[1], text: whole[2] });
+      named(hostVariablesOf(whole ? whole[2] ?? '' : value, { replaced }), TASK_FILE);
+    }
+    // An env file: the names its values and its bare lines take from the host.
+    const envFile = (body, source) => {
+      named(hostVariablesOf(body, { literal: false, replaced }), source);
+      named([...body.matchAll(/^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*$/gm)].map((match) => match[1]), source);
+      return envAssignments(body);
+    };
+    const dotenv = path.join(call.folder, '.env');
+    const own = readText(dotenv);
+    const lines = own === null ? [] : envFile(own, shown(dotenv));
+    // What Compose finds under a name in this call, the host being as state says.
+    const found = (state) => {
+      const file = new Map();
+      const stops = [];
+      const lookup = (name) => {
+        if (Object.hasOwn(known, name)) return known[name];
+        if (given.has(name)) return null;
+        const held = state(name);
+        return held !== undefined ? held : file.get(name);
+      };
+      // A line of .env may name the lines before it.
+      for (const line of lines) {
+        const filled = line.plain ? { value: line.text, stops: [] } : composeFill(line.text, lookup);
+        for (const name of filled.stops) stops.push({ name, source: shown(dotenv) });
+        file.set(line.key, filled.value);
+      }
+      return { lookup, stops };
+    };
+    const unset = found(() => undefined).lookup;
+    // A path a Compose file gives, from the folder of that file, as Compose
+    // reads it when every host variable is left out, or null.
+    const pathOf = (value, file) => {
+      if (typeof value !== 'string' || remoteSource(value)) return null;
+      const filled = composeFill(value, unset).value;
+      if (filled === null || (/^~(?=\/|$)/.test(filled) && !Object.hasOwn(known, 'HOME'))) return null;
+      return path.resolve(path.dirname(file), filled.replace(/^~(?=\/|$)/, () => known.HOME));
+    };
+    const seen = new Set();
+    const visit = (file, source) => {
+      // A file takes in another at most a few times over; a ring of them ends here.
+      if (seen.has(file) || seen.size >= 32) return;
+      seen.add(file);
+      const text = readText(file);
+      if (text === null) return;
+      const compose = composeOf(file, text, repo, kit, call.folder, replaced);
+      let parsed = null;
+      try { parsed = parse(text, { merge: true, logLevel: 'error' }); } catch { /* read as text below */ }
+      if (compose.error || !compose.mapping || !record(parsed)) {
+        named(hostVariablesOf(text, { replaced }), source);
+        texts.push({ text, source });
+        return;
+      }
+      named(compose.variables, source);
+      const walk = (value) => {
+        if (typeof value === 'string') texts.push({ text: value, source });
+        else if (Array.isArray(value)) value.forEach(walk);
+        else if (record(value)) for (const [key, entry] of Object.entries(value)) { texts.push({ text: key, source }); walk(entry); }
+      };
+      walk(parsed);
+      for (const service of Object.values(record(parsed.services) ? parsed.services : {})) {
+        if (!record(service)) continue;
+        const args = record(service.build) ? service.build.args : null;
+        // A build argument with no value takes the value the variable has on the host.
+        if (Array.isArray(args)) named(args.filter((entry) => typeof entry === 'string' && !entry.includes('=')).map((entry) => entry.trim()), source);
+        else if (record(args)) named(Object.entries(args).filter(([, value]) => value === null).map(([key]) => key), source);
+        // A secret or a config the service mounts that is filled from the environment.
+        for (const key of ['secrets', 'configs']) {
+          for (const entry of Array.isArray(service[key]) ? service[key] : []) {
+            const id = record(entry) ? entry.source : entry;
+            const from = record(parsed[key]) && typeof id === 'string' && record(parsed[key][id]) ? parsed[key][id].environment : null;
+            if (typeof from === 'string') mounted.push({ name: from, source });
+          }
+        }
+      }
+      const read = (target) => {
+        const body = target === null ? null : readText(target);
+        if (body !== null) for (const line of envFile(body, source)) if (!line.plain) texts.push({ text: line.text, source });
+      };
+      for (const entry of compose.env_files) read(pathOf(entry.value, file));
+      // The files this one takes in, each read from its own folder.
+      for (const entry of [parsed.include ?? []].flat()) {
+        const paths = [record(entry) ? entry.path ?? [] : entry].flat().map((value) => pathOf(value, file)).filter((target) => target !== null);
+        for (const target of paths) visit(target, source);
+        // An included file is read with the env files its include names, or the .env of its folder.
+        const folder = record(entry) && entry.project_directory !== undefined ? pathOf(entry.project_directory, file) : paths.length ? path.dirname(paths[0]) : null;
+        if (record(entry) && entry.env_file !== undefined) for (const value of [entry.env_file].flat()) read(pathOf(value, file));
+        else if (folder !== null) read(path.join(folder, '.env'));
+      }
+      for (const entry of compose.extended) {
+        const target = pathOf(entry.file, file);
+        if (target !== null) visit(target, source);
+      }
+    };
+    const top = path.join(call.folder, 'docker-compose.yaml');
+    visit(top, shown(top));
+    return { found, texts, defaults, mounted };
+  });
+  // task.toml first, then the other files by name.
+  const ordered = (sources) => [...new Set(sources)].sort((a, b) => (a === TASK_FILE ? -1 : b === TASK_FILE ? 1 : a.localeCompare(b)));
+  const stops = (state) => {
+    const stopped = new Map();
+    const stop = (name, source) => stopped.set(name, [...(stopped.get(name) ?? []), source]);
+    for (const call of calls) {
+      const { lookup, stops: early } = call.found(state);
+      for (const entry of early) stop(entry.name, entry.source);
+      for (const { text, source } of call.texts) for (const name of composeFill(text, lookup).stops) stop(name, source);
+      // Harbor looks for the variable of a whole-value template in its own environment alone.
+      for (const { name, text } of call.defaults) if (state(name) === undefined) for (const inner of composeFill(text, lookup).stops) stop(inner, TASK_FILE);
+      for (const { name, source } of call.mounted) if (lookup(name) === undefined) stop(name, source);
+    }
+    return [...stopped].sort(([a], [b]) => a.localeCompare(b)).map(([name, sources]) => ({ name, in: ordered(sources) }));
+  };
+  const bare = stops(() => undefined);
+  for (const entry of bare) for (const source of entry.in) add(entry.name, source);
+  const variables = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, sources]) => {
+    const needs = bare.find((entry) => entry.name === name)?.in ?? [];
+    return { name, required: needs.length > 0, in: ordered([...sources]), needs };
+  });
+  return { variables, stops };
+}
+
+// The host variables Compose reads in a trial of a package, and whether
+// Compose stops for each when none is passed (composeDemands):
+// [{ name, required }], by name. Read-only.
+export const composeHostVariables = (repo, directory) => composeDemands(repo, directory).variables.map(({ name, required }) => ({ name, required }));
 
 // The ignore file BuildKit reads for a Dockerfile in place of the
 // .dockerignore of its build context: <the Dockerfile's name>.dockerignore

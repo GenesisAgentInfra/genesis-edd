@@ -1146,10 +1146,14 @@ test('a host variable task.toml asks for is a reason however its env table is wr
   assert.deepEqual(reasons('dotted', `${TASK}\n[verifier]\nenv.SYNTHETIC = "\${SYNTHETIC_HOST_VALUE}"\n`), ['host_env']);
   assert.deepEqual(reasons('environment-inline', `${TASK}env = { SYNTHETIC = "\${SYNTHETIC_HOST_VALUE:-none}" }\n`), ['host_env']);
   assert.deepEqual(reasons('top-dotted', `verifier.env.SYNTHETIC = "\${SYNTHETIC_HOST_VALUE}"\n${TASK}`), ['host_env']);
-  // A value that goes on over more lines belongs to its key.
-  assert.deepEqual(reasons('lines', `${TASK}\n[verifier]\nenv.SYNTHETIC = \"\"\"\nvalue \${SYNTHETIC_HOST_VALUE}\"\"\"\n`), ['host_env']);
-  // Outside an env table the same text asks for nothing.
-  assert.deepEqual(reasons('elsewhere', `${TASK}\n[metadata]\nnote = "\${SYNTHETIC_HOST_VALUE}"\n`), []);
+  // A value that goes on over more lines belongs to its key, and is the
+  // template alone when the line break after the opening quotes is all that surrounds it.
+  assert.deepEqual(reasons('lines', `${TASK}\n[verifier]\nenv.SYNTHETIC = \"\"\"\n\${SYNTHETIC_HOST_VALUE}\"\"\"\n`), ['host_env']);
+  // Harbor resolves a value only when the template is all of it: with text around it, it stays that text.
+  assert.deepEqual(reasons('text', `${TASK}\n[verifier]\nenv.SYNTHETIC = \"\"\"\nvalue \${SYNTHETIC_HOST_VALUE}\"\"\"\n`), []);
+  // Outside an env table Harbor resolves, and in a comment, the same text asks for nothing.
+  assert.deepEqual(reasons('elsewhere', `${TASK}\n[metadata]\nnote = "\${SYNTHETIC_HOST_VALUE}"\n\n[solution.env]\nSYNTHETIC = "\${SYNTHETIC_HOST_VALUE}"\n`), []);
+  assert.deepEqual(reasons('comment', `${TASK}\n[verifier.env]\n# SYNTHETIC = "\${SYNTHETIC_HOST_VALUE}"\n`), []);
 });
 
 test('a build that passes its timeout, prints no image ID or cannot be started gives no image, and the time all builds took is reported', (t) => {
