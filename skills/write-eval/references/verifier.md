@@ -200,7 +200,10 @@ What a fixture of each result leaves:
 | `fail` | a realistic wrong result, with the scenario triggered |
 | `unknown` | no trigger, or evidence that is missing or belongs to another run |
 
-Write one where the risk is real:
+In the light tier, write one only for a reason you state, such as proving
+that the verifier reads its evidence: the probes, the baseline and the
+reviewer's counterexamples prove what the tier needs. Write one where the
+risk is real:
 
 - a different result that is also correct (`pass`);
 - a shortcut that claims success while the outcome is wrong (`fail`);

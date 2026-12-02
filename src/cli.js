@@ -10,6 +10,7 @@ import {
   abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
 } from './loop.js';
 import { checkWorkflow, workflowStatus } from './workflow.js';
+import { shortAccept, shortCheck, shortConfirm, shortLoopStatus, shortReview, shortStatus, writeTemplate } from './output.js';
 
 // The version is read from package.json, so the CLI and the plugin manifests
 // that carry the same number cannot drift apart.
@@ -18,7 +19,11 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 const help = `Genesis EDD ${VERSION} — requirements and evals for evaluation-driven development
 
 Every command prints JSON and takes --repo PATH (default: the current folder).
-Refusals print { error, code, gaps[, must_show] } and exit 1. A gap names its
+The JSON is indented on a terminal and on one line otherwise. eval review, eval
+confirm, eval check, loop status, loop accept and workflow status print a
+short shape by default, which leaves out what they repeat or echo but nothing
+of must_show, must_decide, gaps or warnings; --full prints the whole result,
+the shape of 0.6.3. Refusals print { error, code, gaps[, must_show] } and exit 1. A gap names its
 layer (spec, package, kit, confirmation, baseline, loop, ledger, machine or
 code), its owner (agent or user), the file or digest involved and the facts.
 Results state facts and carry at most one suggestion; which command comes
@@ -78,23 +83,32 @@ Eval packages
       its scenario (a gating check, or scenario.manual), whether each package
       is sealed or declares a live dependency, shared code against the kit,
       exposure of expected results to the program, readiness and the tier.
-      Exits 1 when the packages, or the Spec they are read against, are
-      invalid.
+      Warns when a package's tests use a module of the kit's verifier/ that
+      its shared list leaves out. Exits 1 when the packages, or the Spec
+      they are read against, are invalid.
   eval rebind NAME
       Binds packages to the current export when their requirement and
       scenario read the same, and lists the stale ones. Exits 1 when one is
       stale.
   eval sync NAME [--case ID]...
       Writes the shipped helper and the kit's verifier code into packages
-      where they differ. This changes the packages.
-  eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N]
-                  [--yes | --allow-env NAME[,NAME]]
+      where they differ. This changes the packages. A package whose
+      checks.json lists shared (files or folders of the kit's verifier/)
+      gets only those, and its digests count only those of the verifier;
+      one without the field gets the whole folder.
+  eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N] [--keep-logs]
+                  [--yes | --allow-env NAME[,NAME]] [--full]
       Proves finished packages, each by itself: their fixtures through Harbor
       with the real verifier, and, for checks.json 1.1 in both tiers, a probe
       with Harbor's nop agent under which every gating check must come out
       unknown. Up to --jobs Harbor calls run at the same time, as in run
-      start. A package that changed while it was checked keeps no proof; a
-      package whose shared code differs from the kit is refused. A host
+      start: by default the CPUs Docker reports, at most 4, and a package
+      with a live dependency alone. stdout holds only the final JSON; the
+      progress of each package goes to stderr. A fixture or a probe that got
+      what it expects keeps its results beside check.json under checks/ and
+      drops Harbor's logs, unless --keep-logs; one that failed or did not
+      complete keeps them. A package that changed while it was checked keeps
+      no proof; a package whose shared code differs from the kit is refused. A host
       variable a package declares reaches Harbor, and the Compose it runs,
       only with --yes (every declared one) or --allow-env (the ones named).
       One that is left out takes the default its declaration gives
@@ -116,29 +130,56 @@ Eval packages
       Harbor is started without COMPOSE_ENV_FILES unless --allow-env names
       it. A task.toml that does not read as TOML and holds a $ is refused
       (host_env_unparsed).
+      By default each package is one entry: whether it passed and was
+      recorded, the fixtures that ran (ran) and were kept (kept), only the
+      fixtures that did not get what they expect (failed), the probe as
+      { ok } unless it did not, and usage without the fields nothing
+      reported; the digests and times are in check.json. --full prints each
+      package as check.json records it.
       Exits 1 unless every checked package passed.
 
 Confirmation
-  eval review NAME
-      Read-only. Every THEN line with its checks, verdict, baseline result and
+  eval review NAME [--template FILE] [--full]
+      Read-only, but for --template. Every THEN line with its checks, verdict, baseline result and
       the proof that its checks can fail; must_decide (the user's decisions);
       must_show (what the user sees before confirming, with shown, its digest);
       the reviewer's brief and answer template; and the proposed run plan
       with its tier and the reasons. The plan names each package that is not
-      sealed (open_network): it can reach any host during a trial.
+      sealed (open_network): it can reach any host during a trial. A package
+      eval rebind bound to this export whose scenario reads the same in
+      both exports, and whose THEN lines and content, fixtures included,
+      are as the confirmation of an earlier export recorded them, is
+      carried over with its verdicts and the proofs of its fixtures and
+      probe (a baseline proves its lines again for this export):
+      must_show.carried lists it with where it came from (carried_from),
+      and it is no package_rebound decision; the user's confirmation still
+      covers it.
+      By default each line is shown once, in must_show.lines; lines keeps,
+      in the same order, only what that does not hold (the counterexamples
+      written for the line and the reviewer's note), fixtures lists the
+      fixtures of each package, and must_decide is in must_show only. The
+      reviewer's give and withhold name packages, each_package (paths in
+      which * is each of those packages) and files. review_template gives
+      its file and its number of lines: --template FILE writes it there,
+      outside the project (in a temporary folder). --full prints
+      the whole result, with lines, must_decide and review_template.
   eval confirm NAME --verdicts FILE --by NAME --ref REF [--reason TEXT]
                [--tier light|full] [--attempts N] [--agent NAME|module:Class]
                [--model MODEL] [--max-iterations N] [--max-minutes M] [--max-cost USD]
                [--start-loop] [--stop-on-stuck] [--judge-gating CASE:THEN]...
-               [--accept-verdict CASE:THEN --accept-reason TEXT]...
+               [--accept-verdict CASE:THEN --accept-reason TEXT]... [--full]
       Records the user's confirmation of the checks and the run plan in
       confirmed.json, with the must_decide items and the digest of must_show
-      at that moment. --start-loop records that the same words start a loop;
+      at that moment, and the packages carried over from an earlier
+      confirmation (carried, each with carried_from). --start-loop records that the same words start a loop;
       --stop-on-stuck that a stuck loop stops; --judge-gating makes a judge
       check's line gating; --accept-verdict accepts, with the user's reason,
       a line whose checks the reviewer found weaker or stronger than it. The light tier refuses --agent and --model, and
       lines with no proof that their checks can fail. A package that can reach
       outside networks without declaring a live dependency is refused.
+      Prints the file and a summary of the record (id, spec, shown, who
+      confirmed, packages, lines, verdicts, run plan, carried), and the
+      rest of the result; --full echoes the whole record (confirmation).
 
 Runs
   run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
@@ -185,7 +226,8 @@ Runs
       writable; the record lists them. A failure counts whatever else ran
       beside it. Harbor stops every container without a grace period, except
       a service that sets its own stop_grace_period. Progress goes to stderr
-      (GENESIS_EDD_PROGRESS=0 turns it off). Host variables reach Harbor as
+      (GENESIS_EDD_PROGRESS=0 turns it off), and stdout holds only the final
+      JSON. Host variables reach Harbor as
       in eval check: only with --yes or --allow-env, a variable left out
       takes its default, and a run that would leave out one declared without
       a default is refused before anything starts and counts as no run
@@ -211,11 +253,13 @@ Loop
       --start-loop and no loop started since; a budget above the confirmed one
       needs it too. The working tree may already hold the change: what moved
       and the runs made before the loop are recorded.
-  loop status NAME
+  loop status NAME [--all | --full]
       Read-only. The phase (live, closing, ended, done), the situation, the
       runs, the budget, regressions, stops, the gates the CLI holds, the
       obligations it cannot check, must_show when a user decision is pending,
-      and at most one suggestion.
+      and at most one suggestion. checks lists by default only the checks
+      that did not pass in a run of the loop or at the baseline, and
+      checks_omitted counts the others; --all or --full lists every check.
   loop review NAME --run ID --answers FILE --reviewer subagent|human|genesis|self [--by NAME]
       Records the final review of a passing run: which change explains each
       check that went from not passing to passing, whether the change
@@ -224,10 +268,12 @@ Loop
       Acceptance needs one for the accepted code.
   loop report NAME [--run ID]
       Writes a run's report (Result and Changes from the records, free Notes).
-  loop accept NAME --run ID --by NAME --ref REF
+  loop accept NAME --run ID --by NAME --ref REF [--full]
       Records the user's acceptance of a passing run of the loop. Refusals
       carry must_show. The result lists the files still to commit, as code
-      and as records, and warns when the final review recorded findings.
+      and as records, and warns when the final review recorded findings. It
+      gives the file and a summary of accepted.json; --full echoes the
+      whole record (accepted).
   loop decline NAME --by NAME --ref REF [--reason TEXT]
       Records that the user declined, with the run they refused; ends the
       loop when it still runs.
@@ -248,12 +294,13 @@ Loop
       releases the pinned start code and the change lock.
 
 Status
-  workflow status NAME
+  workflow status NAME [--full]
       Read-only. The facts of every layer (spec, packages, confirmation,
       baseline, loop, ledger, machine), every gap, must_show for the decisions
       pending now, and every action the CLI would take now, each with who
       takes it, the rules it is about, the consent it needs, whether it ends
-      a running loop, and the gaps that refuse it (blocked_by).
+      a running loop, and the gaps that refuse it (blocked_by). The text of
+      each rule an action names in satisfies is in rules, with --full only.
   workflow check [STAGE] NAME
       The same as workflow status; STAGE is ignored.
 
@@ -276,13 +323,15 @@ const OPTIONS = {
   },
   eval: {
     new: { draft: { type: 'boolean' } },
-    validate: {}, review: {}, rebind: {},
+    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' } }, rebind: {},
     sync: { case: { type: 'string', multiple: true } },
-    check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true } },
+    check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+      'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
       verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
       attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' },
       'max-cost': { type: 'string' }, 'start-loop': { type: 'boolean' }, 'stop-on-stuck': { type: 'boolean' }, 'judge-gating': { type: 'string', multiple: true }, 'accept-verdict': { type: 'string', multiple: true }, 'accept-reason': { type: 'string', multiple: true },
+      full: { type: 'boolean' },
     },
   },
   run: {
@@ -299,10 +348,10 @@ const OPTIONS = {
   },
   loop: {
     start: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
-    status: {},
+    status: { full: { type: 'boolean' }, all: { type: 'boolean' } },
     report: { run: { type: 'string' } },
     review: { run: { type: 'string' }, answers: { type: 'string' }, reviewer: { type: 'string' }, by: { type: 'string' } },
-    accept: { run: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
+    accept: { run: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, full: { type: 'boolean' } },
     decline: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' } },
     end: { reason: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
     budget: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
@@ -348,9 +397,10 @@ function phaseBefore(repo, name) {
 
 // Read-only status of a change; it exits 0 whatever the change lacks.
 function status(argv, stage, name) {
-  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' } }, strict: true, allowPositionals: false });
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
-  return stage ? checkWorkflow(repo, stage, name) : workflowStatus(repo, name);
+  const result = stage ? checkWorkflow(repo, stage, name) : workflowStatus(repo, name);
+  return values.full ? result : shortStatus(result);
 }
 
 export function main(argv) {
@@ -398,12 +448,17 @@ export function main(argv) {
   if (command === 'eval') {
     if (action === 'new') return newEval(repo, name, { draft: values.draft === true });
     // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
-    if (action === 'review') return reviewEval(repo, name);
+    if (action === 'review') {
+      const result = reviewEval(repo, name);
+      const template = values.template === undefined ? null : writeTemplate(repo, values.template, result);
+      return values.full ? result : shortReview(result, { template });
+    }
     if (action === 'confirm') {
-      return confirmEval(repo, name, { verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
+      const result = confirmEval(repo, name, { verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
         model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
         maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
         judgeGating: values['judge-gating'] ?? [], acceptVerdict: values['accept-verdict'] ?? [], acceptReason: values['accept-reason'] ?? [] });
+      return values.full ? result : shortConfirm(result);
     }
     if (action === 'rebind') {
       const result = rebindEval(repo, name);
@@ -412,9 +467,10 @@ export function main(argv) {
     }
     if (action === 'sync') return syncEval(repo, name, { cases: values.case });
     if (action === 'check') {
-      const result = checkEval(repo, name, { case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'] });
+      const result = checkEval(repo, name, { case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
+        keepLogs: values['keep-logs'] === true });
       if (!result.passed) process.exitCode = 1;
-      return result;
+      return values.full ? result : shortCheck(result);
     }
     const result = validateEval(repo, name);
     if (!result.valid) process.exitCode = 1;
@@ -444,7 +500,10 @@ export function main(argv) {
     }
     if (action === 'report') return writeReport(repo, name, { run: values.run });
     if (action === 'review') return reviewLoop(repo, name, { run: values.run, answers: values.answers, reviewer: values.reviewer, by: values.by });
-    if (action === 'accept') return acceptLoop(repo, name, { run: values.run, by: values.by, ref: values.ref });
+    if (action === 'accept') {
+      const result = acceptLoop(repo, name, { run: values.run, by: values.by, ref: values.ref });
+      return values.full ? result : shortAccept(result);
+    }
     if (action === 'decline') return declineLoop(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
     if (action === 'end') return endLoop(repo, name, { reason: values.reason, by: values.by, ref: values.ref });
     if (action === 'budget') return budgetLoop(repo, name, { ...budget, by: values.by, ref: values.ref });
@@ -452,7 +511,8 @@ export function main(argv) {
       return disputeLoop(repo, name, { check: values.check, evidence: values.evidence, resolve: values.resolve, ruling: values.ruling, by: values.by, ref: values.ref });
     }
     if (action === 'tests') return recordTests(repo, name, { command: values.command, exitCode: number(values['exit-code']), summary: values.summary });
-    return loopStatus(repo, name);
+    const result = loopStatus(repo, name);
+    return values.full || values.all ? result : shortLoopStatus(result);
   }
 
   return abandonChange(repo, name, { by: values.by, ref: values.ref, reason: values.reason });

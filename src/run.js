@@ -2547,6 +2547,16 @@ export function checkEval(repo, name, options = {}) {
     // version of it.
     rmSync(path.join(target, 'check.json'), { force: true });
     if (changedDuring) return { ...summary, passed: false, package_changed_during_check: true, changed_files: moved, probe_needed: probeNeeded, recorded: false };
+    // A fixture or a probe that ran now and got what it expects keeps its
+    // results (attempts.json, check-results.json, reward.json) beside
+    // check.json, which is all a proof, a review or an estimate reads; its
+    // Harbor logs go, unless --keep-logs. A trial that failed or did not
+    // complete keeps them, to find out why.
+    if (!options.keepLogs) {
+      const proved = [...[...ran.values()].filter((fixture) => fixture.ok).map((fixture) => fixture.name),
+        ...(probeNeeded && !keepProbe && probe?.ok === true ? [PROBE_FOLDER] : [])];
+      for (const folder of proved) rmSync(path.join(target, folder, 'logs'), { recursive: true, force: true });
+    }
     writeJSON(path.join(target, 'check.json'), summary);
     return { ...summary, probe_needed: probeNeeded, recorded: true, kept_fixtures: [...kept.keys()], ran_fixtures: toRun.map((fixture) => fixture.name) };
   };

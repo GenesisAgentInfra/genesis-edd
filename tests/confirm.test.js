@@ -444,7 +444,7 @@ test('must_decide ranks what the user decides: a reworded expect, a manual line,
   const { repo } = project;
   const first = readJSON(confirmationFile(repo, CHANGE));
   // What the reviewer brief says of verdicts kept from the last confirmation, and of the diff of a changed package.
-  const KEPT = (count) => `${count} line${count === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (lines[].review.carried), since what ${count === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.`;
+  const KEPT = (count) => `${count} line${count === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (must_show.lines[].carried), since what ${count === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.`;
   const DIFF = (count) => ` For ${count === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.`;
   // Right after the confirmation review.json still answers every line: no
   // line is carried, and the brief does not say that any is.
@@ -553,7 +553,7 @@ test('eval confirm on the command line exits 1 with its gaps, and a .gitignore r
   const done = cli(['eval', 'confirm', CHANGE, '--repo', repo, '--verdicts', reviewFile(repo, CHANGE), '--by', 'Dana', '--ref', 'thread 1', '--max-iterations', '3', '--max-minutes', '20']);
   assert.equal(done.status, 0, done.stderr);
   // --max-minutes counts run minutes: the Docker time of the runs.
-  assert.deepEqual(done.json.confirmation.run_plan.budget, { iterations: 3, minutes: null, run_minutes: 20 });
+  assert.deepEqual(done.json.summary.run_plan.budget, { iterations: 3, minutes: null, run_minutes: 20 });
   assertNoRoutes(refused.json.gaps, 'gaps');
   writeFileSync(path.join(repo, '.gitignore'), 'confirmed.json\nreview.json\n');
   const { paths, warning } = ignoredArtifacts(repo, CHANGE);
@@ -680,7 +680,7 @@ test('the documented review order: counterexamples written without the verifier 
   writeFileSync(notes, notesText);
   // The questions and the template come after the counterexamples: both parts of the brief say so.
   assert.ok(first.reviewer_brief.first.includes('The questions and the review_template of this review are not given to the reviewer before `eval check` has proved the counterexamples'), first.reviewer_brief.first);
-  assert.ok(first.reviewer_brief.then.startsWith('Then read the verifier and answer each question into review.json, from the review_template of this review, which the reviewer gets with the questions once the counterexamples are proved:'), first.reviewer_brief.then);
+  assert.ok(first.reviewer_brief.then.startsWith('Then read the verifier and answer each question into review.json, from the review_template of this review (`eval review --template FILE` writes it to FILE, outside the project), which the reviewer gets with the questions once the counterexamples are proved:'), first.reviewer_brief.then);
   // No package changed since a confirmation, so no diff is asked about; no review is recorded yet.
   assert.ok(!first.reviewer_brief.then.includes('changed package') && !first.reviewer_brief.first.includes('A review of this change is recorded'), JSON.stringify(first.reviewer_brief));
   // A review.json that holds no verdict, such as the template saved as it came, is no review.

@@ -219,6 +219,40 @@ function readKit(repo) {
 // package's environment reaches.
 const kitProofLines = (kit, kept) => kit.entries.filter(({ relative }) => !adapterOnly(relative) || kept.has(relative)).map(({ line }) => line);
 
+// A path checks.json may give in shared: a file or a folder of the kit's
+// verifier/, relative to it, with no `.` or `..` part.
+const sharedPath = (entry) => nonempty(entry) && !entry.startsWith('/') && !entry.includes('\\')
+  && entry.replace(/\/+$/, '').split('/').every((part) => part && part !== '.' && part !== '..');
+
+// The shared verifier modules a package uses, as its checks.json lists them
+// in shared: files or folders of the kit's verifier/, each by its path
+// there. null when checks.json has no such list, or one that is not a list of
+// such paths: the package then uses the whole verifier/ folder, as every
+// package did before the field. [] uses none.
+export function sharedOf(checks) {
+  const list = record(checks) ? checks.shared : undefined;
+  if (!Array.isArray(list) || !list.every(sharedPath)) return null;
+  return [...new Set(list.map((entry) => entry.replace(/\/+$/, '')))].sort();
+}
+const sharedIn = (directory) => {
+  try { return sharedOf(readJSON(path.join(directory, 'tests/checks.json'))); } catch { return null; }
+};
+// Whether a file of verifier/, by its path there, is one a package uses.
+const sharedCovers = (shared, relative) => shared === null || shared.some((entry) => relative === entry || relative.startsWith(`${entry}/`));
+
+// The kit as one package's digests count it: the whole kit for a package
+// that lists no shared modules; for one that does, the kit without the files
+// of verifier/ it does not list. A module it does not list is not copied
+// into the package (writeShared), so the package cannot run it, and an edit
+// to it changes nothing the package rests on.
+function kitOf(kit, directory) {
+  const shared = sharedIn(directory);
+  if (shared === null) return kit;
+  const entries = kit.entries.filter(({ relative }) => !relative.startsWith('verifier/') || sharedCovers(shared, relative.slice('verifier/'.length)));
+  return { ...kit, lines: entries.map(({ line }) => line), entries,
+    verifier: kit.verifier.filter((line) => sharedCovers(shared, line.slice(0, line.lastIndexOf('\n')))) };
+}
+
 // Model SDKs, by the names Python imports them under.
 const MODEL_SDKS = ['openai', 'anthropic', 'google.generativeai', 'google.genai', 'vertexai', 'mistralai', 'cohere', 'ollama', 'litellm', 'langchain',
   'langchain_core', 'langchain_openai', 'langchain_anthropic', 'langchain_community', 'llama_index', 'groq', 'together', 'replicate', 'huggingface_hub',
@@ -1137,6 +1171,25 @@ function boundHandoff(repo, name, sha, draft) {
   return null;
 }
 
+// The digest of a scenario (scenarioDigest) as the Spec export with this
+// digest gives it, or null when that export cannot be read here or has no
+// such scenario.
+export function exportScenarioDigest(repo, name, sha, requirementId, scenarioName) {
+  const found = findScenario(boundHandoff(repo, name, sha, false), requirementId, scenarioName);
+  return found ? scenarioDigest(found.requirement, found.scenario) : null;
+}
+
+// A package's tests/checks.json without its binding to a Spec export
+// (boundFree, fixtures kept), by its digest, or null when it cannot be read.
+// A confirmation records it, so a later export can tell whether the package
+// is the one confirmed but for that binding.
+export function unboundDigest(directory) {
+  let text;
+  try { text = readFileSync(path.join(directory, 'tests/checks.json'), 'utf8'); } catch { return null; }
+  const shaped = boundFree(text);
+  return shaped === null ? null : digest(shaped);
+}
+
 // The error a command throws when the Spec it needs is not there: the gaps
 // of the Spec, passed on without fields that named a skill or a command.
 function specBlocked(gaps, needs = 'the current exported Spec') {
@@ -1278,7 +1331,8 @@ finish
 `;
 
 // Writes the shipped helper and a copy of the kit's verifier/ folder into a
-// package's tests/.
+// package's tests/: of the modules its checks.json lists in shared, when it
+// lists them (sharedOf), else of the whole folder.
 function writeShared(directory, kit) {
   const tests = path.join(directory, 'tests');
   mkdirSync(tests, { recursive: true });
@@ -1286,7 +1340,15 @@ function writeShared(directory, kit) {
   const target = path.join(tests, 'shared');
   rmSync(target, { recursive: true, force: true });
   const shared = path.join(kit, 'verifier');
-  if (existsSync(shared)) cpSync(shared, target, { recursive: true });
+  if (!existsSync(shared)) return;
+  const listed = sharedIn(directory);
+  if (listed === null) { cpSync(shared, target, { recursive: true }); return; }
+  for (const file of ownFiles(shared)) {
+    const relative = relativeOf(shared, file);
+    if (!sharedCovers(listed, relative)) continue;
+    mkdirSync(path.dirname(path.join(target, relative)), { recursive: true });
+    cpSync(file, path.join(target, relative));
+  }
 }
 
 // One package per scenario of the Spec that has none yet. What an existing
@@ -1382,7 +1444,8 @@ function readCases(root) {
 
 // Where the code a package shares with every other one differs from the
 // shipped copies: tests/genesis.sh against the helper this release ships,
-// tests/shared/ against the kit's verifier/ folder, and any genesis.sh or
+// tests/shared/ against the kit's verifier/ folder, or against the modules
+// of it the package lists in shared (sharedOf), and any genesis.sh or
 // shared/ under a step's tests/, which Harbor lays over tests/ for that step.
 // [{ case, file, expected, actual }]: file relative to the package, expected
 // and actual its digests, null where there should be no file or is none.
@@ -1400,8 +1463,10 @@ export function sharedCodeMismatches(repo, name, ids) {
     const helper = read(path.join(directory, 'tests/genesis.sh'));
     if (helper !== shipped) found.push({ case: id, file: 'tests/genesis.sh', expected: shipped, actual: helper });
     const own = byFile(path.join(directory, 'tests/shared'));
-    for (const file of [...new Set([...Object.keys(kit), ...Object.keys(own)])].sort()) {
-      if (kit[file] !== own[file]) found.push({ case: id, file: `tests/shared/${file}`, expected: kit[file] ?? null, actual: own[file] ?? null });
+    const listed = sharedIn(directory);
+    const wanted = listed === null ? kit : Object.fromEntries(Object.entries(kit).filter(([file]) => sharedCovers(listed, file)));
+    for (const file of [...new Set([...Object.keys(wanted), ...Object.keys(own)])].sort()) {
+      if (wanted[file] !== own[file]) found.push({ case: id, file: `tests/shared/${file}`, expected: wanted[file] ?? null, actual: own[file] ?? null });
     }
     for (const step of stepFolders(directory)) {
       const tests = path.join(directory, 'steps', step, 'tests');
@@ -1414,9 +1479,57 @@ export function sharedCodeMismatches(repo, name, ids) {
   return found;
 }
 
+// The files of the kit's verifier/ a package's tests use that its shared list
+// leaves out: those its files under tests/ and each step's tests/ (but
+// shared/ and fixtures/) name by a path under shared/, or import as a Python
+// module, and those the listed modules import in turn. files are the
+// verifier's files by their path there. Only a hint: a name inside a string
+// can match too. [] when nothing is left out.
+function unlistedShared(directory, verifier, files, listed) {
+  const own = executed(directory, 'Task.md').map((file) => relativeOf(directory, file))
+    .filter((relative) => /^(?:steps\/[^/]+\/)?tests\//.test(relative) && !/^(?:steps\/[^/]+\/)?tests\/(?:shared|fixtures)\//.test(relative))
+    .map((relative) => path.join(directory, relative));
+  // The verifier's files under a path, and those a Python module name names.
+  const under = (relative) => files.filter((file) => file === relative || file.startsWith(`${relative}/`));
+  const moduleFiles = (name) => [...under(`${name}.py`), ...under(name)];
+  // A module imported by its own name, as from tests/shared/ on the path, is
+  // matched by its first part. One imported through the shared package, as
+  // from tests/ (`from shared import x`, `import shared.x`, `from shared.x
+  // import y`), is matched by the rest of its name, the longest part of it
+  // that names a file or a folder of the verifier.
+  const importedFiles = (name) => {
+    const parts = name.split('.');
+    if (parts[0] !== 'shared') return moduleFiles(parts[0]);
+    for (let count = parts.length - 1; count > 0; count -= 1) {
+      const found = moduleFiles(parts.slice(1, count + 1).join('/'));
+      if (found.length) return found;
+    }
+    return [];
+  };
+  const found = new Set();
+  const seen = new Set();
+  const queue = [...own, ...files.filter((file) => sharedCovers(listed, file)).map((file) => path.join(verifier, file))];
+  while (queue.length) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    const used = [...[...text.matchAll(/(?:^|[^A-Za-z0-9_.-])shared\/([A-Za-z0-9_.\-/]+)/g)].flatMap((match) => under(match[1].replace(/\/+$/, ''))),
+      ...(file.endsWith('.py') ? importsOf(text).flatMap(importedFiles) : [])];
+    for (const relative of used) {
+      if (sharedCovers(listed, relative)) continue;
+      if (!found.has(relative)) queue.push(path.join(verifier, relative));
+      found.add(relative);
+    }
+  }
+  return [...found].filter((file) => !file.split('/').includes('__pycache__')).sort();
+}
+
 // Brings the code packages share in line, explicitly: for each package, or
 // those cases names, writes the shipped helper to tests/genesis.sh and the
-// kit's verifier/ folder to tests/shared/ where they differ, and removes a
+// kit's verifier/ folder to tests/shared/ where they differ (only the modules
+// a package lists in shared, when it lists them), and removes a
 // genesis.sh or shared/ under a step's tests/, which would stand in for them
 // in that step. Each package written changes, its run digest included, so a
 // confirmation or a loop sees a changed package, unless the copies were only
@@ -1539,21 +1652,23 @@ export function rebindEval(repo, name) {
   }
   return {
     change: name, spec: current.id, ...result,
-    note: 'A re-bound package keeps its proofs and its reviewer\'s verdicts, which do not rest on the export it is bound to. Its task and run digests change, and the user confirms the checks of this export as of any other.',
+    note: 'A re-bound package keeps the proofs of its fixtures and probe and its reviewer\'s verdicts, which do not rest on the export it is bound to; a proof by the baseline is of one export, and the baseline of this export proves its lines again. Its task and run digests change, and the user confirms the checks of this export as of any other.',
     suggestion: result.stale.length || result.rebound.length ? { command: ['eval', 'validate', name, '--repo', repo], why: 'shows each package against the current export' } : null,
   };
 }
 
 // Content identity of a package: runs compare results only between equal
 // packages. The kit is part of it, because a changed adapter or stand-in
-// changes what a run measures. Task.md is prose and is left out.
-const taskDigest = (directory, kit) => digest([...lines(directory, executed(directory, 'Task.md')), ...kit.lines].join('\n'));
+// changes what a run measures. Task.md is prose and is left out. A package
+// that lists its shared verifier modules (shared in checks.json) counts only
+// those of the kit's verifier/ (kitOf), here and in every digest below.
+const taskDigest = (directory, kit) => digest([...lines(directory, executed(directory, 'Task.md')), ...kitOf(kit, directory).lines].join('\n'));
 
 // What a run executes of a package: the task digest without the fixtures
 // (runLines). Two runs, a loop and its packages, and the failures counted for
 // the same code compare this, so a reviewer's counterexample added to a
 // package keeps it the same package.
-const runDigest = (directory, kit) => digest([...runLines(directory), ...kit.lines].join('\n'));
+const runDigest = (directory, kit) => digest([...runLines(directory), ...kitOf(kit, directory).lines].join('\n'));
 
 // What the fixtures of `eval check` are proved for: every file of the package
 // and the kit, checks.json without its binding to a Spec (boundFree), but
@@ -1561,18 +1676,19 @@ const runDigest = (directory, kit) => digest([...runLines(directory), ...kit.lin
 // package's own harness.json, which no fixture runs; a module an environment
 // file reaches stays (kept). An edit to the adapter alone, or a re-binding,
 // keeps the proof.
-const proofDigest = (directory, kit, kept) => digest([...packageLines(directory, { fixtures: true, form: 'proof' }), ...kitProofLines(kit, kept)].join('\n'));
+const proofDigest = (directory, kit, kept) => digest([...packageLines(directory, { fixtures: true, form: 'proof' }), ...kitProofLines(kitOf(kit, directory), kept)].join('\n'));
 
 // What the probe of `eval check` is proved for besides the run digest: the
 // proof digest without the fixtures, which the probe's nop agent never runs
 // either. A fixture's own proof rests on it and on the fixture
 // (fixtureDigest).
-const probeDigest = (directory, kit, kept) => digest([...packageLines(directory, { fixtures: false, form: 'proof' }), ...kitProofLines(kit, kept)].join('\n'));
+const probeDigest = (directory, kit, kept) => digest([...packageLines(directory, { fixtures: false, form: 'proof' }), ...kitProofLines(kitOf(kit, directory), kept)].join('\n'));
 
 // What a package checks: checks.json without its fixtures and its binding to
 // a Spec, every other file of tests/ and of each step's tests/ but the
 // fixtures (test.sh, the shipped helper, tests/shared/, code tests and judges),
-// and the kit's verifier/ folder. A reviewer's verdict on a line rests on
+// and the kit's verifier/ folder, or the modules of it the package lists
+// (kitOf). A reviewer's verdict on a line rests on
 // these, so `eval review` keeps it while they stay as they were, also when the
 // adapter, the environment, the input or the export the package is bound to
 // changed.
@@ -1585,7 +1701,7 @@ function checkDigest(directory, kit) {
     const form = /(?:^|\/)tests\/checks\.json$/.test(relative) ? boundFree(content.toString('utf8'), { fixtures: false }) : null;
     return [`${relative}\n${digest(form ?? content)}`];
   });
-  return digest([...own, ...kit.verifier.map((line) => `kit/verifier/${line}`)].join('\n'));
+  return digest([...own, ...kitOf(kit, directory).verifier.map((line) => `kit/verifier/${line}`)].join('\n'));
 }
 
 // The code patch of a fixture, which a code test must fail on: the path
@@ -2978,6 +3094,23 @@ function validateCase(context, item, fail, warn, issue) {
   if (checks.rebound !== undefined && (!Array.isArray(checks.rebound)
     || checks.rebound.some((entry) => !record(entry) || !record(entry.from) || !nonempty(entry.to) || !nonempty(entry.at)))) {
     fail('rebound lists the package\'s earlier bindings, each { from, to, at }, as `eval rebind` writes them.');
+  }
+  // shared lists the modules of the kit's verifier/ the package uses: only
+  // those are copied into it and count in its digests.
+  if (checks.shared !== undefined) {
+    const listed = sharedOf(checks);
+    if (listed === null) {
+      fail('shared lists the modules of the kit\'s verifier/ folder the package uses, each a file or a folder by its path there, such as "scenario.py"; use [] when it uses none, or leave shared out to use the whole folder.');
+    } else {
+      const verifier = path.join(kit.directory, 'verifier');
+      const files = ownFiles(verifier).map((file) => relativeOf(verifier, file));
+      const absent = listed.filter((entry) => !files.some((file) => sharedCovers([entry], file)));
+      if (absent.length) fail(`shared names ${absent.join(', ')}, which the kit's verifier/ folder does not hold.`);
+      const unlisted = unlistedShared(directory, verifier, files, listed);
+      if (unlisted.length) {
+        warn(`${item.id}: its tests use ${unlisted.join(', ')} of the kit's verifier/, which shared in tests/checks.json does not list, so \`eval sync\` does not copy ${unlisted.length === 1 ? 'it' : 'them'} into the package and the verifier cannot load ${unlisted.length === 1 ? 'it' : 'them'} there. Add ${unlisted.length === 1 ? 'it' : 'them'} to shared.`);
+      }
+    }
   }
   const requirements = new Map(handoff.requirements.map((requirement) => [requirement.id, requirement]));
   const scenario = checks.scenario;

@@ -516,11 +516,17 @@ test('the CLI takes --jobs for run start and eval check, and reports each packag
   // Both packages of the first wave start before either is reported finished; the third starts after.
   assert.ok(at(SUCCESS, 'started (2/3') < at(FAILURE, 'finished') && at(FAILURE, 'finished') < at(SUCCESS, 'finished'), run.stderr);
   assert.ok(at(SUCCESS, 'finished') < at(TIMEOUT, 'started (3/3') && at(TIMEOUT, 'started') < at(TIMEOUT, 'finished'), run.stderr);
-  tools.progress(false);
 
   const check = cli(['eval', 'check', CHANGE, '--repo', repo, '--case', FAILURE, '--jobs', '2']);
   assert.equal(check.status, 0, check.stderr);
   assert.equal(check.json.jobs, 2);
+  // stdout holds the final JSON alone, for run start and eval check; the
+  // progress is on stderr, so a caller waits for the command once and reads
+  // one value.
+  for (const done of [run, check]) assert.deepEqual(JSON.parse(done.stdout), done.json);
+  assert.deepEqual(check.stderr.split('\n').filter((line) => line.startsWith('genesis-edd: eval check ')).map((line) => line.split(':')[2].trim()),
+    [`started (1/1, ${checkCalls(path.join(repo, '.genesis/edd', CHANGE), FAILURE).length - 1} fixtures to run)`, 'finished, proved']);
+  tools.progress(false);
   for (const args of [['run', 'start', CHANGE, '--repo', repo, '--trial', '--jobs', '0'], ['eval', 'check', CHANGE, '--repo', repo, '--jobs', 'many']]) {
     const refused = cli(args);
     assert.equal(refused.status, 1);

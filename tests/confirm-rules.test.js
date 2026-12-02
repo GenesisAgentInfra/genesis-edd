@@ -243,7 +243,9 @@ test('eval confirm takes a weaker or stronger line only when the user accepts it
     '--accept-verdict', one, '--accept-reason', 'Counted by hand.', '--accept-verdict', none, '--accept-reason', 'Stricter is fine here.']);
   assert.equal(shown.status, 0, shown.stderr);
   assert.deepEqual(shown.json.accepted_verdicts.map((entry) => [entry.then, entry.reason]), [[LINE_ONE, 'Counted by hand.'], [LINE_NONE, 'Stricter is fine here.']]);
-  assert.equal(shown.json.confirmation.confirmed.kind, 'revision');
+  // The CLI prints a summary of the record (--full echoes it).
+  assert.equal(shown.json.summary.confirmed.kind, 'revision');
+  assert.equal(shown.json.confirmation, undefined);
 });
 
 test('eval confirm never accepts a line whose checks verify something else, or nothing', (t) => {
@@ -551,8 +553,15 @@ test('eval rebind binds to a new export the packages whose scenario reads the sa
   const evals = validateEval(repo, CHANGE);
   assert.equal(evals.cases.find((item) => item.id === FAILURE).integration.state, 'ready');
   assert.deepEqual(evals.gaps.filter((gap) => gap.code === 'case_stale').map((gap) => gap.case), [SUCCESS]);
-  const review = reviewEval(repo, CHANGE);
+  let review = reviewEval(repo, CHANGE);
   assert.deepEqual(review.lines.filter((line) => line.package === FAILURE).map((line) => line.proof.sources), [['counterexample']]);
+  // Unchanged since the user confirmed it, it is carried over: no decision of its own.
+  assert.deepEqual(decided(review, 'package_rebound'), []);
+  assert.deepEqual(review.must_show.carried.map((entry) => entry.package), [FAILURE]);
+  // Changed since, its re-binding is the user's decision.
+  touchPackage(root, FAILURE);
+  review = reviewEval(repo, CHANGE);
+  assert.equal(review.must_show.carried, undefined);
   const [item] = decided(review, 'package_rebound');
   assert.deepEqual(item.packages.map((entry) => entry.package), [FAILURE]);
   assert.match(item.message, /^`eval rebind` bound submit-failure-s1 \(from another export \w{12}, against the export it was written for\) to this Spec export/);
@@ -572,15 +581,109 @@ test('a package eval rebind binds to a new export keeps its reviewer\'s verdict 
   assert.deepEqual(review.lines.filter((line) => line.package === FAILURE).map((line) => line.review?.carried ?? null), [true]);
 });
 
+test('a package rebound unchanged to a new export is carried over with its proofs and verdicts: listed with where it came from, asked nothing, and recorded as carried', (t) => {
+  const project = readyProject(t);
+  const { repo, root } = project;
+  const first = project.confirmation.confirmation;
+  writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2').replace(LINE_ONE, '本次提交只发送一条成功通知'));
+  const exported = exportSpec(repo, CHANGE);
+  assert.deepEqual(rebindEval(repo, CHANGE).rebound.map((entry) => entry.case), [FAILURE]);
+  // review.json answers for the earlier export only: the verdicts come from the confirmation.
+  rmSync(reviewFile(repo, CHANGE));
+  const review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.must_show.carried, [{ package: FAILURE,
+    carried_from: { confirmation: first.id, spec: first.spec.sha256, at: first.confirmed.at, by: first.confirmed.by, ref: first.confirmed.ref },
+    rebound: { from: { sha256: first.spec.sha256 }, to: exported.id, at: review.must_show.rebound[0].at, basis: 'export' } }]);
+  assert.deepEqual(decided(review, 'package_rebound'), []);
+  // Its lines keep their verdicts and proofs; no question is asked of them.
+  const own = review.lines.filter((line) => line.package === FAILURE);
+  assert.deepEqual(own.map((line) => [line.review?.verdict, line.review?.carried, line.proof.sources]), [['faithful', true, ['counterexample']]]);
+  assert.deepEqual(review.must_show.lines.filter((line) => line.package === FAILURE).map((line) => [line.verdict, line.carried]), [['faithful', true]]);
+  assert.ok(!review.questions.some((question) => question.package === FAILURE), JSON.stringify(review.questions));
+  // A changed THEN line of SUCCESS keeps it stale: carried over is only what reads the same and is the same.
+  assert.ok(!review.must_show.carried.some((entry) => entry.package === SUCCESS));
+  // The user still confirms the export, and the record says what was carried and from where.
+  const shown = cli(['eval', 'review', CHANGE, '--repo', repo]);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.deepEqual(shown.json.must_show.carried.map((entry) => [entry.package, entry.carried_from.confirmation]), [[FAILURE, first.id]]);
+});
+
+test('a package is carried over only while its scenario reads the same in both exports, whatever its rebound entries say', (t) => {
+  const project = readyProject(t);
+  const { repo } = project;
+  const first = project.confirmation.confirmation;
+  // The WHEN of the failure scenario changes; its THEN line reads the same.
+  writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2').replace('- **WHEN** 报告提交返回失败', '- **WHEN** 报告提交超时'));
+  const exported = exportSpec(repo, CHANGE);
+  assert.deepEqual(rebindEval(repo, CHANGE).stale.map((entry) => entry.case), [FAILURE]);
+  // Bound by hand, with a rebound entry in the form eval rebind writes: the
+  // package's checks still verify the old WHEN.
+  editChecks(repo, FAILURE, (declared) => {
+    declared.spec_ref = { ...declared.spec_ref, sha256: exported.id };
+    declared.rebound = [...(declared.rebound ?? []), { from: { sha256: first.spec.sha256 }, to: exported.id, at: new Date().toISOString(), basis: 'export' }];
+  });
+  const review = reviewEval(repo, CHANGE);
+  assert.ok(!(review.must_show.carried ?? []).some((entry) => entry.package === FAILURE), JSON.stringify(review.must_show.carried));
+  assert.deepEqual(decided(review, 'package_rebound').flatMap((item) => item.packages.map((entry) => entry.package)), [FAILURE]);
+});
+
+test('a package whose fixtures changed since the confirmation is not carried over: a rewritten counterexample, or an edited fixture entry', (t) => {
+  for (const edit of ['script', 'entry']) {
+    const { repo, root } = readyProject(t);
+    writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2'));
+    exportSpec(repo, CHANGE);
+    assert.deepEqual(rebindEval(repo, CHANGE).rebound.map((entry) => entry.case), [FAILURE, SUCCESS]);
+    assert.deepEqual(reviewEval(repo, CHANGE).must_show.carried.map((entry) => entry.package), [FAILURE, SUCCESS]);
+    if (edit === 'script') {
+      const fixture = path.join(root, 'evals', FAILURE, 'tests/fixtures/review-c1.sh');
+      writeFileSync(fixture, `${readFileSync(fixture, 'utf8')}echo rewritten after the confirmation\n`);
+    } else {
+      editChecks(repo, FAILURE, (declared) => { declared.fixtures = declared.fixtures.map((fixture) => (fixture.name === 'review-c1' ? { ...fixture, origin: 'author' } : fixture)); });
+    }
+    const review = reviewEval(repo, CHANGE);
+    assert.deepEqual(review.must_show.carried.map((entry) => entry.package), [SUCCESS], edit);
+    assert.deepEqual(decided(review, 'package_rebound').flatMap((item) => item.packages.map((entry) => entry.package)), [FAILURE], edit);
+  }
+});
+
+test('a carried package keeps the proofs of its fixtures; a line proved by the earlier baseline is proved again by the baseline of the new export', (t) => {
+  // Light tier: FAILURE's line is proved by its failure at the baseline alone.
+  const project = readyProject(t, { proof: 'baseline' });
+  const { repo } = project;
+  assert.equal(project.confirmation.confirmation.run_plan.tier, 'light');
+  const proofOf = (review) => review.must_show.lines.find((line) => line.package === FAILURE).proof.sources;
+  assert.deepEqual(proofOf(reviewEval(repo, CHANGE)), ['baseline_failure']);
+  writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2'));
+  exportSpec(repo, CHANGE);
+  assert.ok(rebindEval(repo, CHANGE).rebound.some((entry) => entry.case === FAILURE));
+  rmSync(reviewFile(repo, CHANGE));
+  let review = reviewEval(repo, CHANGE);
+  // Carried with its verdict, but no baseline of this export proves its line yet.
+  assert.ok(review.must_show.carried.some((entry) => entry.package === FAILURE));
+  assert.equal(review.must_show.lines.find((line) => line.package === FAILURE).carried, true);
+  assert.deepEqual(proofOf(review), []);
+  // The baseline of this export, which a loop needs anyway, proves it again.
+  commit(repo, 'Bind the packages to the new export');
+  const base = startRun(repo, CHANGE, { baseline: true, expect: path.join(project.root, 'baseline-expectations.json') });
+  assert.equal(base.is_baseline, true, JSON.stringify(base));
+  review = reviewEval(repo, CHANGE);
+  assert.deepEqual(proofOf(review), ['baseline_failure']);
+  assert.ok(!review.reviewer_brief.lines.some((entry) => entry.package === FAILURE), JSON.stringify(review.reviewer_brief.lines));
+});
+
 test('a re-binding the user confirmed is no longer a decision while the packages are the ones confirmed; eval review still shows it', (t) => {
   const project = readyProject(t);
   const { repo, root } = project;
   writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2'));
   const exported = exportSpec(repo, CHANGE);
   assert.deepEqual(rebindEval(repo, CHANGE).rebound.map((entry) => entry.case), [FAILURE, SUCCESS]);
-  assert.deepEqual(decided(reviewEval(repo, CHANGE), 'package_rebound').map((item) => item.packages.map((entry) => entry.package)), [[FAILURE, SUCCESS]]);
+  // SUCCESS changed since the user confirmed it; FAILURE is carried over.
+  touchPackage(root, SUCCESS);
+  assert.deepEqual(decided(reviewEval(repo, CHANGE), 'package_rebound').map((item) => item.packages.map((entry) => entry.package)), [[SUCCESS]]);
+  assert.equal(checkEval(repo, CHANGE).passed, true);
   const confirmed = confirmChecks(project);
   assert.deepEqual(confirmed.confirmation.must_decide.filter((item) => item.code === 'package_rebound').map((item) => item.decision), ['confirmed_as_shown']);
+  assert.deepEqual(confirmed.confirmation.carried.map((entry) => entry.package), [FAILURE]);
   let review = reviewEval(repo, CHANGE);
   assert.equal(review.current, true);
   assert.deepEqual(decided(review, 'package_rebound'), []);
@@ -589,7 +692,8 @@ test('a re-binding the user confirmed is no longer a decision while the packages
   const revision = confirmChecks(project, { minutes: 45, reason: 'More time.' });
   assert.deepEqual([revision.confirmation.confirmed.kind, revision.confirmation.must_decide.filter((item) => item.code === 'package_rebound')], ['revision', []]);
   assert.deepEqual(decided(reviewEval(repo, CHANGE), 'package_rebound'), []);
-  // A package changed since is the user's decision again.
+  // A package changed since is the user's decision again: the one carried
+  // over no longer is, and the one confirmed is again with it.
   touchPackage(root, FAILURE);
   assert.equal(checkEval(repo, CHANGE).passed, true);
   review = reviewEval(repo, CHANGE);
