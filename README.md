@@ -61,8 +61,11 @@ When it succeeds, the team should still get exactly one. Write the spec
 and acceptance scenarios for these two cases before changing the code.
 ```
 
-The agent creates an OpenSpec change under `openspec/changes/`. Read the
-scenarios and settle any open questions. You can do this part with just the plugin.
+The agent creates an OpenSpec change under `openspec/changes/`. Before it
+exports the spec, it lists the rules it inferred that would change the
+result, each with its source and a recommended answer, and the scenarios it
+plans; confirm or change them in one answer. Settle any open questions. You
+can do this part with just the plugin.
 To select the skill explicitly, use `/genesis-edd:agent-spec` in Claude Code
 (`/agent-spec` for a checkout install), or type `$` in Codex and choose `agent-spec`.
 
@@ -116,21 +119,21 @@ point.
 
 | Step | Commands | Detail |
 | --- | --- | --- |
-| `.dockerignore` gets its `.genesis` line before `spec new` when the packages will build from the project root. `spec new` warns when the line is missing; added later, it shows at confirmation as a code change before the baseline | an edit to `.dockerignore` | [write-eval](skills/write-eval/SKILL.md#new-project), "New project"; [harbor.md](skills/write-eval/references/harbor.md#the-environment), "The environment" |
-| The Spec: the change is started, written and exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec export` | [agent-spec](skills/agent-spec/SKILL.md); [spec-format.md](skills/agent-spec/references/spec-format.md) |
+| `.dockerignore` gets its `.genesis` line before `spec new` when the packages will build from the project root. `spec new` warns when the line is missing; added later, it shows at confirmation as a code change before the baseline | an edit to `.dockerignore` | [readiness.md](skills/write-eval/references/readiness.md#new-project), "New project"; [harbor.md](skills/write-eval/references/harbor.md#the-environment), "The environment" |
+| The Spec: the change is started and written. Before the export, the user confirms or changes the rules the agent inferred that would change the result, and sees the planned scenarios; then the change is exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec export` | [agent-spec](skills/agent-spec/SKILL.md); [spec-format.md](skills/agent-spec/references/spec-format.md) |
 | The packages: one per scenario, on the project kit that holds the adapter, the environment and the shared verifier code | `eval new`, `eval sync`, `eval validate` | [write-eval](skills/write-eval/SKILL.md); [task-package.md](skills/write-eval/references/task-package.md), [harbor.md](skills/write-eval/references/harbor.md), [verifier.md](skills/write-eval/references/verifier.md) |
-| The probes: each package runs with an agent that does nothing, and every gating check other than a code test has to come out `unknown` | `eval check` | [write-eval](skills/write-eval/SKILL.md#the-commands), "The commands" |
-| The baseline: the expected result of each check is written to `baseline-expectations.json`, then the packages run on the code before the change. The adapter runs here for the first time | `run start --baseline --expect FILE` | [run-eval](skills/run-eval/SKILL.md#baseline-expectations), "Baseline expectations" and "Run records" |
+| The probes: each package runs with an agent that does nothing, and every gating check other than a code test has to come out `unknown` | `eval check` | [write-eval](skills/write-eval/SKILL.md#the-main-path), "The main path" |
+| The baseline: the expected result of each check is written to `baseline-expectations.json`, then the packages run on the code before the change. The adapter runs here for the first time | `run start --baseline --expect FILE` | [run-eval](skills/run-eval/SKILL.md#the-baseline), "The baseline"; [runs.md](skills/run-eval/references/runs.md#baseline-expectations), "Baseline expectations" and "Run records" |
 | Counterexamples, only for the lines the baseline does not prove: a line whose checks failed there as expected is, as a rule, proved by that failure. A reviewer in a fresh context writes them without reading the verifier, and `eval check` proves them | `eval review` (`reviewer_brief`), `eval check` | [review.md](skills/write-eval/references/review.md#which-lines-need-a-counterexample), "Who reviews" and "Which lines need a counterexample" |
-| The verdicts: the reviewer then reads the verifier and answers for every line in `review.json` | `eval review` (`questions`, `review_template`) | [review.md](skills/write-eval/references/review.md#verdicts), "Verdicts" and "review.json" |
-| The user's confirmation of the checks and the run plan, after seeing the `must_show` of `eval review`. With `--start-loop` the same words are the consent a loop needs | `eval review`, `eval confirm` | [run-eval](skills/run-eval/SKILL.md#confirming-the-checks), "Confirming the checks" |
-| The loop: the code changes, and each full run compares it with the baseline until one passes. `run start --affected` is a quicker look at the packages a change can have reached, and never passes; a package with a live dependency runs every time, so it leaves out only packages without one | `loop start`, `run start`, `loop status` | [loop-and-implement](skills/loop-and-implement/SKILL.md#starting-a-loop), "Starting a loop" and "Runs of a loop" |
-| The final review of the passing run's code, which acceptance needs | `loop status` (`review`), `loop review` | [loop-and-implement](skills/loop-and-implement/SKILL.md#final-review), "Final review" |
-| Acceptance: the user sees the `must_show` of `loop status` and accepts the run | `loop accept` | [loop-and-implement](skills/loop-and-implement/SKILL.md#acceptance), "Acceptance" |
-| Two commits, when the user wants them: the accepted code, then the records of the change. The result of `loop accept` lists the files of each (`uncommitted_code`, `uncommitted_records`) | `git add`, `git commit` | [loop-and-implement](skills/loop-and-implement/SKILL.md#acceptance), "Acceptance"; [What it writes in your project](#what-it-writes-in-your-project) |
+| The verdicts: the reviewer then reads the verifier and answers for every line in `review.json` | `eval review` (`questions`; `eval review --template FILE` writes `review_template`) | [review.md](skills/write-eval/references/review.md#verdicts), "Verdicts" and "review.json" |
+| The user's confirmation of the checks and the run plan, after seeing the `must_show` of `eval review`. The same question asks whether implementing starts right after; with `--start-loop` that answer is the consent a loop needs, recorded as its own decision, and an unclear answer counts only for the confirmation | `eval review`, `eval confirm` | [run-eval](skills/run-eval/SKILL.md#confirming-the-checks), "Confirming the checks" |
+| The loop: the code changes, and each full run compares it with the baseline until one passes. `run start --affected` is a quicker look at the packages a change can have reached, and never passes; a package with a live dependency runs every time, so it leaves out only packages without one | `loop start`, `run start`, `loop status` | [loop-and-implement](skills/loop-and-implement/SKILL.md#the-main-path), "The main path"; [loop.md](skills/loop-and-implement/references/loop.md#starting-a-loop), "Starting a loop" and "Runs of a loop" |
+| The final review of the passing run's code, which acceptance needs | `loop status` (`review`), `loop review` | [review-and-accept.md](skills/loop-and-implement/references/review-and-accept.md#final-review), "Final review" |
+| Acceptance: the user sees the `must_show` of `loop status` and accepts the run | `loop accept` | [review-and-accept.md](skills/loop-and-implement/references/review-and-accept.md#acceptance), "Acceptance" |
+| Two commits, when the user wants them: the accepted code, then the records of the change. The result of `loop accept` lists the files of each (`uncommitted_code`, `uncommitted_records`) | `git add`, `git commit` | [review-and-accept.md](skills/loop-and-implement/references/review-and-accept.md#acceptance), "Acceptance"; [What it writes in your project](#what-it-writes-in-your-project) |
 
 A new project and the full tier differ in what proves the checks: see
-[Two tiers](#two-tiers) and "New project" in write-eval.
+[Two tiers](#two-tiers) and [New project](skills/write-eval/references/readiness.md#new-project) in write-eval.
 
 ## Your decisions
 
@@ -315,7 +318,12 @@ earlier install's skill folders are in Git, `init` names them and the
 Your coding agent runs these through the installed skills. Every skill
 carries the same launcher, `scripts/run.mjs`, and any of them runs every
 command. Every command prints JSON and takes `--repo PATH`; `--help` lists
-every flag. The CLI refuses to judge a project it is installed inside.
+every flag. The JSON is indented on a terminal and on one line otherwise.
+`eval review`, `eval confirm`, `eval check`, `loop status`, `loop accept` and
+`workflow status` print a short shape by default, without what they repeat or
+echo but with everything the user must see or decide; `--full` prints the
+whole result, as releases up to 0.6.3 did. The CLI refuses to judge a project
+it is installed inside.
 
 To keep the command in a shell, define a function. A variable that holds
 `node /path/run.mjs` is one word in zsh and does not run.
@@ -493,6 +501,21 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   run plan says when its time estimate does not include the dependency,
   suggested runs name the variables you would have to allow, and acceptance
   shows what the whole change used (`usage_of_change`). No package file
+  changes, and earlier records stay valid.
+- **Less overhead on a small change:** version 0.7.0 asks the rules it
+  infers (formats, errors, what is shown, compatibility) in one question
+  before the Spec is exported, so answers no longer arrive after the packages
+  are built. A package whose scenario and files did not change keeps its
+  verdicts and proofs when a new export rebinds it, and is shown as carried.
+  `checks.json` may list the shared verifier modules a package uses
+  (`shared`); a package without the field counts the whole verifier as
+  before. The skills are shorter, with detail in references read when
+  needed. Outputs are shorter by default: compact JSON when stdout is not a
+  terminal, each line once in `eval review` (the template goes to a file
+  with `--template`), no echo of the whole record from `eval confirm` and
+  `loop accept`, and only failed or changed checks in `loop status`. `--full`
+  prints the 0.6.3 shape for any reader that needs it. A proof that held no
+  longer keeps Harbor's logs (`--keep-logs` keeps them). No package file
   changes, and earlier records stay valid.
 
 ## License

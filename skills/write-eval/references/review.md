@@ -97,7 +97,9 @@ are added. A fix to the verifier changes the package, and the next
   - no check of the line is shared with another line.
 
   A line a code test checks is proved this way too. A trial never proves a
-  line. `eval review` names each line's proof so far (`lines[].proof`).
+  line. `eval review` names each line's proof so far (`must_show.lines[].proof`).
+  So the baseline runs first, after the probes, and only the lines it did
+  not prove go to the reviewer: `reviewer_brief.lines` lists them.
 - A line whose check several lines share, as a `then_group` check is,
   always needs its own counterexample, which names it in `then`. A failure
   of that check at a baseline never proves any of its lines.
@@ -178,8 +180,8 @@ of its line.
 }
 ```
 
-Write it from `review_template`, and keep each digest as the template gives
-it. A line keeps the verdict confirmed before while what its package checks
+Write it from `review_template` (`eval review --template <file>` writes it to
+that file, outside the project), and keep each digest as the template gives it. A line keeps the verdict confirmed before while what its package checks
 did not change: the check entries of `checks.json`, the rest of `tests/`
 apart from the fixtures, and the kit's `verifier/`. The template carries such
 a verdict (`carried`). `packages` answers, for each package changed since the
@@ -202,7 +204,16 @@ questions.
 ## eval review
 
 `edd eval review <change> --repo <app>` is read-only and needs the current
-export. It returns these:
+export. With `--full` it returns the fields below. By default it prints each
+line once, in `must_show.lines`: `lines` keeps, in that order, only the
+counterexamples written for the line and the reviewer's note; `fixtures`
+gives each package's fixtures by origin; `must_decide` is only in
+`must_show`; `reviewer_brief.give` and `withhold` list `packages`,
+`each_package` (paths in which `*` stands for each of those packages) and
+the other `files`; and `review_template` is its `file` and its number of
+`lines`, the file being the one `--template <file>` names (outside the
+project: a file in it would change the code the runs see, a package or the
+kit, or replace a record a gate reads, so the CLI refuses it). It returns these:
 
 - `lines`: every THEN and AND line with its requirement, scenario, package,
   status, checks, fixtures by origin, counterexamples, expected and recorded
@@ -215,7 +226,8 @@ export. It returns these:
   - what changed since the last confirmation: `changed_since_confirmation`,
     `plan_changed_since_confirmation`, `spec_changed_since_confirmation`,
     `package_rebound` (until a confirmation of the packages as they are
-    recorded it);
+    recorded it; a package carried over unchanged, see `carried` below, is
+    none);
   - baselines and runs: `baseline_plan_recorded`,
     `expectation_changed_after_baseline`, `expectation_added_after_baseline`,
     `code_changed_before_baseline`, `trial_before_baseline`,
@@ -247,7 +259,20 @@ export. It returns these:
     is the next loop's own (`budget_scope` `new_loop`) and what those loops
     used (`earlier_loops`);
   - `adapters`, `rebound`, `dependencies`, `code_checks`, `judge_checks`,
-    `then_groups`, `recorded_choices` and `ledger`.
+    `then_groups`, `recorded_choices` and `ledger`;
+  - `carried`, when there is one: each package `eval rebind` bound to this
+    export whose scenario reads the same in that export and this one, and
+    whose THEN lines and content (every file but its binding, fixtures
+    included, what it checks, and the kit outside `verifier/`) are as the
+    confirmation of an earlier export recorded them. It keeps that
+    confirmation's verdicts and the proofs of its fixtures and probe, and
+    asks no question. A proof by the baseline does not carry over: a line
+    proved only by its failure at the baseline is proved again by the
+    baseline of this export, which a loop needs anyway, or by a
+    counterexample. `carried_from` names that confirmation (`confirmation`,
+    `spec`, `at`, `by`, `ref`) and `rebound` the binding. The user still
+    confirms the export; only new and changed packages need new verdicts
+    and their own decision.
 
   `shown` is the digest of `must_show`. The wording and the number of
   messages are yours. Add your own estimate of what `run_plan.not_counted`
@@ -268,7 +293,7 @@ confirmation.
 `eval confirm` reads this `review.json` and records the user's confirmation
 of the checks and the run plan, only after their own words. The run-eval
 skill explains its flags, what it refuses and what it records
-([run-eval/SKILL.md](../../run-eval/SKILL.md), "Confirming the checks").
+([run-eval/references/confirming.md](../../run-eval/references/confirming.md)).
 
 ## Revisions and loops
 

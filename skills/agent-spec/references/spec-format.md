@@ -79,7 +79,11 @@ behavior.
 "Users can cancel their own orders" states that an owner can cancel. Refusing
 a different user's attempt is a reading of that sentence, however natural.
 Leave it out by default and mention it as not included. If the user asks for
-it, it is a separate requirement, `proposed` until they accept it.
+it, it is a separate requirement, `proposed` until they accept it. When such
+a reading would change what the business accepts, it goes on the list of
+inferred rules the user answers before the export (the agent-spec skill,
+"Before you export"): accepted as you stated it, it is `confirmed`; stated
+in the user's own words, it is `explicit` with their quote.
 
 Scenarios share the state of their requirement. Under an `explicit` or
 `confirmed` requirement, each GIVEN, WHEN or THEN line restates, in observable

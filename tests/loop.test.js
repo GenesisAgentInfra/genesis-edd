@@ -624,7 +624,10 @@ test('an accepted run is recorded with its checks, plan, tier, proofs, review an
   assert.equal(accepted.accepted.by, 'Dana');
   assert.equal(accepted.accepted.ref, 'review thread 12');
   assert.ok(!Number.isNaN(Date.parse(accepted.accepted.at)), accepted.accepted.at);
-  assert.deepEqual(result.json.accepted, accepted);
+  // The CLI prints the record's file and a summary of it, not the record (--full echoes it).
+  assert.equal(result.json.accepted, undefined);
+  assert.deepEqual([result.json.summary.run_id, result.json.summary.code_digest, result.json.summary.tier, result.json.summary.checks, result.json.summary.lines, result.json.summary.accepted],
+    [run.run_id, accepted.code_digest, 'light', { holds: 3 }, 3, accepted.accepted]);
 
   const status = loopStatus(repo, CHANGE);
   assert.deepEqual([status.phase, status.situation.code, status.accepted, status.suggestion], ['done', 'accepted', true, null]);

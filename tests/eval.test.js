@@ -8,6 +8,7 @@ import { ROOT, genesisRule, listFiles, readJSON, uncommittedArtifacts } from '..
 import { exportSpec, specRequirements } from '../src/spec.js';
 import { evalSnapshot, isLive, kitSettings, legacyPackages, manualLines, newEval, syncEval, thenKey, validateEval } from '../src/eval.js';
 import { checkEval, startRun } from '../src/run.js';
+import { reviewEval } from '../src/confirm.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
   CHANGE, FIXTURES, SPECS, actionOf, assertGapShape, assertNoRoutes, cli, commit, confirmChecks, dropCheck, editChecks, git, legacyWarning, readyProject, toLegacy,
@@ -1021,4 +1022,128 @@ test('eval validate marks a package live only when it declares a live dependency
   assert.deepEqual(kitSettings(repo), { agent: 'app_agent:AppAgent', model: 'synthetic/model-1' });
   writeFileSync(path.join(repo, '.genesis/edd/harness/harness.json'), '{');
   assert.deepEqual(kitSettings(repo), { agent: null, model: null });
+});
+
+// shared in checks.json: the shared verifier modules a package uses.
+test('a package that lists its shared verifier modules gets only those, and its digests, proofs and verdicts stay when another module of the kit changes', (t) => {
+  const project = readyProject(t);
+  const { repo, root } = project;
+  const verifier = path.join(repo, '.genesis/edd/harness/verifier');
+  mkdirSync(verifier, { recursive: true });
+  writeFileSync(path.join(verifier, 'scenario.py'), 'def read(path):\n    return open(path).read()\n');
+  writeFileSync(path.join(verifier, 'count.py'), 'def count(notices):\n    return len(notices)\n');
+  editChecks(repo, FAILURE, (declared) => { declared.shared = ['scenario.py']; });
+  const synced = syncEval(repo, CHANGE);
+  assert.deepEqual(synced.written.map((entry) => [entry.case, entry.files]), [[FAILURE, ['tests/shared/scenario.py']], [SUCCESS, ['tests/shared/count.py', 'tests/shared/scenario.py']]]);
+  assert.deepEqual(readdirSync(path.join(root, 'evals', FAILURE, 'tests/shared')), ['scenario.py']);
+  assert.deepEqual(readdirSync(path.join(root, 'evals', SUCCESS, 'tests/shared')).sort(), ['count.py', 'scenario.py']);
+  assert.deepEqual(gapsOf(repo, 'shared_code_mismatch'), []);
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  confirmChecks(project, { reason: 'Shared verifier modules.' });
+  const digests = () => Object.fromEntries(validateEval(repo, CHANGE).cases.map((item) => [item.id,
+    { task: item.task_digest, run: item.run_digest, proof: item.proof_digest, probe: item.probe_digest, check: evalSnapshot(repo, CHANGE).check_digest[item.id] }]));
+  const before = digests();
+
+  // A module FAILURE does not list changes: FAILURE stays the package it was,
+  // keeps its proofs and its verdicts; SUCCESS, which uses the whole folder, does not.
+  writeFileSync(path.join(verifier, 'count.py'), 'def count(notices):\n    return len(list(notices))\n');
+  const after = digests();
+  assert.deepEqual(after[FAILURE], before[FAILURE]);
+  for (const key of ['task', 'run', 'proof', 'probe', 'check']) assert.notEqual(after[SUCCESS][key], before[SUCCESS][key], key);
+  assert.deepEqual(gapsOf(repo, 'shared_code_mismatch').map((gap) => [gap.case, gap.files]), [[SUCCESS, ['tests/shared/count.py']]]);
+  assert.deepEqual(syncEval(repo, CHANGE).written.map((entry) => entry.case), [SUCCESS]);
+  // The verdicts of FAILURE still answer for it; those of SUCCESS are asked again.
+  const review = reviewEval(repo, CHANGE);
+  assert.deepEqual(review.lines.map((line) => [line.package, line.review?.verdict ?? null]), [[FAILURE, 'faithful'], [SUCCESS, null], [SUCCESS, null]]);
+  const checked = checkEval(repo, CHANGE);
+  assert.deepEqual([checked.passed, checked.already_proved, checked.proved], [true, [FAILURE], [SUCCESS]]);
+
+  // A module it lists changes it like any file it runs.
+  writeFileSync(path.join(verifier, 'scenario.py'), 'def read(path):\n    return open(path, encoding="utf-8").read()\n');
+  assert.notEqual(digests()[FAILURE].run, before[FAILURE].run);
+  assert.deepEqual(gapsOf(repo, 'shared_code_mismatch').map((gap) => [gap.case, gap.files]), [[FAILURE, ['tests/shared/scenario.py']], [SUCCESS, ['tests/shared/scenario.py']]]);
+  syncEval(repo, CHANGE);
+  // A copy of a module it does not list is a mismatch, which eval sync removes.
+  writeFileSync(path.join(root, 'evals', FAILURE, 'tests/shared/count.py'), readFileSync(path.join(verifier, 'count.py')));
+  assert.deepEqual(gapsOf(repo, 'shared_code_mismatch').map((gap) => [gap.case, gap.files]), [[FAILURE, ['tests/shared/count.py']]]);
+  syncEval(repo, CHANGE);
+  assert.deepEqual(readdirSync(path.join(root, 'evals', FAILURE, 'tests/shared')), ['scenario.py']);
+});
+
+test('eval validate refuses a shared list that names nothing of the kit\'s verifier/, and warns when the tests use a module it does not list', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  const verifier = path.join(repo, '.genesis/edd/harness/verifier');
+  mkdirSync(path.join(verifier, 'common'), { recursive: true });
+  writeFileSync(path.join(verifier, 'scenario.py'), 'from common import reader\n');
+  writeFileSync(path.join(verifier, 'common/reader.py'), 'VALUE = 1\n');
+  writeFileSync(path.join(verifier, 'observe.py'), 'print("observed")\n');
+  for (const [shared, message] of [['scenario.py', /shared lists the modules of the kit's verifier\/ folder/], [['scenario.py', '../x.py'], /shared lists the modules/],
+    [['missing.py', 'scenario.py'], /shared names missing\.py, which the kit's verifier\/ folder does not hold\./]]) {
+    editChecks(repo, FAILURE, (declared) => { declared.shared = shared; });
+    assert.ok(invalid(repo).some((text) => message.test(text)), JSON.stringify(invalid(repo)));
+  }
+  // scenario.py imports common; test.sh runs shared/observe.py.
+  editChecks(repo, FAILURE, (declared) => { declared.shared = ['scenario.py']; });
+  const script = path.join(root, 'evals', FAILURE, 'tests/test.sh');
+  writeFileSync(script, readFileSync(script, 'utf8').replace('finish\n', 'python3 "$(dirname "$0")/shared/observe.py"\nfinish\n'));
+  assert.deepEqual(invalid(repo), []);
+  const warning = validateEval(repo, CHANGE).warnings.find((text) => text.startsWith(`${FAILURE}: its tests use`));
+  assert.equal(warning, `${FAILURE}: its tests use common/reader.py, observe.py of the kit's verifier/, which shared in tests/checks.json does not list, so \`eval sync\` does not copy them into the package and the verifier cannot load them there. Add them to shared.`);
+  editChecks(repo, FAILURE, (declared) => { declared.shared = ['common/', 'observe.py', 'scenario.py']; });
+  assert.equal(validateEval(repo, CHANGE).warnings.find((text) => text.startsWith(`${FAILURE}: its tests use`)), undefined);
+  syncEval(repo, CHANGE);
+  assert.deepEqual(listFiles(path.join(root, 'evals', FAILURE, 'tests/shared')).map((file) => path.relative(path.join(root, 'evals', FAILURE, 'tests/shared'), file).split(path.sep).join('/')),
+    ['common/reader.py', 'observe.py', 'scenario.py']);
+  // Without the field nothing is warned about: the package gets the whole folder.
+  editChecks(repo, FAILURE, (declared) => { delete declared.shared; });
+  assert.equal(validateEval(repo, CHANGE).warnings.find((text) => text.startsWith(`${FAILURE}: its tests use`)), undefined);
+});
+
+test('eval validate warns when a Python test run from tests/ imports a module the shared list leaves out through the shared package', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  const verifier = path.join(repo, '.genesis/edd/harness/verifier');
+  mkdirSync(verifier, { recursive: true });
+  writeFileSync(path.join(verifier, 'scenario.py'), 'VALUE = 1\n');
+  writeFileSync(path.join(verifier, 'observe.py'), 'def observe():\n    return "observed"\n');
+  editChecks(repo, FAILURE, (declared) => { declared.shared = ['scenario.py']; });
+  const module = path.join(root, 'evals', FAILURE, 'tests/test_observe.py');
+  const warned = () => validateEval(repo, CHANGE).warnings.find((text) => text.startsWith(`${FAILURE}: its tests use`)) ?? null;
+  for (const line of ['from shared import observe', 'import shared.observe', 'from shared.observe import observe', 'from shared import scenario, observe']) {
+    writeFileSync(module, `${line}\n`);
+    assert.match(warned() ?? '', /its tests use observe\.py of the kit's verifier\//, line);
+  }
+  // A listed module, or the shared package alone, is no warning.
+  for (const line of ['from shared import scenario', 'import shared.scenario', 'import shared']) {
+    writeFileSync(module, `${line}\n`);
+    assert.equal(warned(), null, line);
+  }
+});
+
+test('eval check keeps the results of a trial that got what it expects and drops its Harbor logs; a failed trial, or --keep-logs, keeps them', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  const folder = (id, name) => path.join(root, 'checks', id, name);
+  const fixturesOf = (id) => readJSON(path.join(root, 'evals', id, 'tests/checks.json')).fixtures.map((fixture) => fixture.name);
+  // The probe of FAILURE judges a result when nothing was done.
+  writeFileSync(path.join(repo, 'app/probe.json'), `${JSON.stringify({ [FAILURE]: { c1: 'pass' } })}\n`);
+  const checked = checkEval(repo, CHANGE);
+  assert.deepEqual([checked.proved, checked.failed.probe_judged], [[SUCCESS], [FAILURE]]);
+  for (const id of [FAILURE, SUCCESS]) {
+    for (const name of fixturesOf(id)) {
+      assert.ok(!existsSync(path.join(folder(id, name), 'logs')), `${id}/${name}/logs`);
+      for (const file of ['attempts.json', 'check-results.json', 'reward.json']) assert.ok(existsSync(path.join(folder(id, name), file)), `${id}/${name}/${file}`);
+    }
+  }
+  assert.ok(existsSync(path.join(folder(FAILURE, '_probe'), 'logs/harbor.log')));
+  assert.ok(!existsSync(path.join(folder(SUCCESS, '_probe'), 'logs')));
+  // What a proof and an estimate read is still there.
+  rmSync(path.join(repo, 'app/probe.json'));
+  const again = checkEval(repo, CHANGE);
+  assert.deepEqual([again.passed, again.already_proved, again.proved, again.cases[0].kept_fixtures], [true, [SUCCESS], [FAILURE], fixturesOf(FAILURE)]);
+  assert.ok(!existsSync(path.join(folder(FAILURE, '_probe'), 'logs')));
+  assert.equal(reviewEval(repo, CHANGE).run_plan.basis, 'eval_check');
+  // --keep-logs keeps the logs of every trial that runs: --case runs the
+  // fixtures again, and the probe, which still holds, does not run.
+  const kept = cli(['eval', 'check', CHANGE, '--repo', repo, '--case', SUCCESS, '--keep-logs']);
+  assert.equal(kept.status, 0, kept.stderr);
+  for (const name of fixturesOf(SUCCESS)) assert.ok(existsSync(path.join(folder(SUCCESS, name), 'logs/harbor.log')), name);
 });

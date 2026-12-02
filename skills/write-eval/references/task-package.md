@@ -167,6 +167,7 @@ application code in the container:
 | `status` | `draft`, `confirmed` | `confirmed` when every expectation restates the Spec. `draft` holds an expectation the Spec does not state, the user's to settle in the Spec (`case_draft`). It is not the user's confirmation of the checks, which `eval confirm` records in `confirmed.json`. |
 | `spec_ref` | `id`, `sha256`, optional `draft`, optional `scenario_sha256` | The change and the export, or draft, this package is bound to. `scenario_sha256` is the digest of the scenario's text when it was bound; `eval rebind` reads it when the earlier Spec text is gone. |
 | `rebound` | list of `{ from, to, at, basis }` | Written by `eval rebind`: the package's earlier bindings |
+| `shared` | optional list of paths, such as `["scenario.py"]` | The modules of the kit's `verifier/` the package uses, each a file or a folder by its path there. `eval sync` copies only those into `tests/shared/`, and the package's digests count only those of `verifier/`, so an edit to a module it does not list keeps its proofs and verdicts. `[]` uses none. Without the field the package gets the whole folder, as before. `eval validate` refuses a path `verifier/` does not hold, and warns when the tests, or a module they use, name a module the list leaves out. |
 | `scenario` | `requirement`, `name` | The Spec scenario this package triggers. A requirement the Spec leaves out (`excluded`) is never checked. |
 | `scenario.manual` | list of `then`, `reason` | The THEN and AND lines no program can judge, each with why; `[]` when a gating check verifies every line |
 | `dependencies[]` | `name`, `mode`, `stand_in`, optional `note` | Every external dependency and how it is provided: `live`, `frozen` or `simulated`. `stand_in` says what replaces a frozen or simulated one; a missing one gives a warning. A `live` dependency takes the change to the full tier and makes the package run the number of attempts the user chose. A package that is not sealed must declare its live dependency (`network_undeclared`). |
@@ -355,3 +356,6 @@ and the files an operating system or editor leaves behind: `.DS_Store`,
   binding, the rest of `tests/` apart from the fixtures, and the kit's
   `verifier/`. A reviewer's verdict on a line is kept while it stays the
   same.
+- A package whose `checks.json` lists `shared` counts, in each of these
+  digests, only the files of the kit's `verifier/` it lists; the rest of the
+  kit counts as above.

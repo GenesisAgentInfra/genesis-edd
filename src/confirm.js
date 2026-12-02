@@ -3,9 +3,9 @@ import path from 'node:path';
 import { digest, readJSON, requireProject } from './project.js';
 import { recordedCode } from './spec.js';
 import {
-  changeTier, confirmationFile, confirmationId, confirmationMatch, digestsAt, eddDirectory, entryDigests, evalSnapshot, fullTierByUser, kitSettings, latestConfirmation, matchFiles,
-  networkUndeclared, networkUndeclaredText, packagesBetween, proposedTier, readConfirmation, requireSpec, reviewFile, samePackage, thenKey, validateEval,
-  variabilitySignals,
+  changeTier, confirmationFile, confirmationId, confirmationMatch, digestsAt, eddDirectory, entryDigests, evalSnapshot, exportScenarioDigest, fullTierByUser, kitSettings,
+  latestConfirmation, matchFiles, networkUndeclared, networkUndeclaredText, packagesBetween, proposedTier, readConfirmation, requireSpec, reviewFile, samePackage, thenKey,
+  unboundDigest, validateEval, variabilitySignals,
 } from './eval.js';
 import {
   CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, declare, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
@@ -266,7 +266,9 @@ const checksKept = (entry, state, id) => {
 // of a confirmation: its checks.json is bound to this export, and its rebound
 // entries lead, one binding after another, from that export to this one.
 // `eval rebind` binds a package only while its requirement text and every
-// line of its scenario read the same; a binding edited by hand records none.
+// line of its scenario read the same; an entry edited in by hand reads the
+// same, so carrying a package over also compares the scenario in both
+// exports (scenarioKept).
 function reboundSince(state, id, from) {
   const checks = state.declared[id];
   if (!nonempty(from) || checks?.spec_ref?.sha256 !== state.spec || !Array.isArray(checks.rebound)) return false;
@@ -290,16 +292,86 @@ function reboundSince(state, id, from) {
 // verdict never outlives a change to what it judged. The reviewer then
 // answers only whether the diff of a changed package loosens a THEN line.
 function carried(state, row) {
+  const lineOf = (source) => {
+    const line = (source.lines ?? []).find((entry) => entry.package === row.case && nonempty(entry.then) && thenKey(entry.then) === thenKey(row.then));
+    return line ? { verdict: line.verdict ?? null, note: line.note ?? null, origin: source.review?.origin ?? null } : null;
+  };
+  // A package carried from an earlier export keeps the verdicts of the
+  // confirmation it is carried from.
+  const from = carriedPackages(state).find((entry) => entry.package === row.case);
   const source = state.latest ?? state.entries[0] ?? null;
   const was = source?.packages?.[row.case];
-  if (!was) return null;
+  if (!was) return from ? lineOf(from.source) : null;
   const kept = checksKept(source, state, row.case);
   if (source === state.latest) {
-    if (!kept && !samePackage({ task: was.task_digest ?? null, run: was.run_digest ?? null }, digestsAt(state.snapshot, row.case))) return null;
-  } else if (!kept || !reboundSince(state, row.case, source.spec?.sha256)) return null;
-  const line = (source.lines ?? []).find((entry) => entry.package === row.case && nonempty(entry.then) && thenKey(entry.then) === thenKey(row.then));
-  return line ? { verdict: line.verdict ?? null, note: line.note ?? null, origin: source.review?.origin ?? null } : null;
+    if (!kept && !samePackage({ task: was.task_digest ?? null, run: was.run_digest ?? null }, digestsAt(state.snapshot, row.case))) return from ? lineOf(from.source) : null;
+  } else if (!kept || !reboundSince(state, row.case, source.spec?.sha256)) return from ? lineOf(from.source) : null;
+  return lineOf(source);
 }
+
+// Whether a package is as a confirmation recorded it but for its binding to
+// a Spec export: every other file of the package, its fixtures included, by
+// its digest; its checks.json without that binding (unbound_digest, which a
+// confirmation recorded before it lacks, so such a confirmation carries
+// nothing); what it checks (check_digest: the rest of tests/ and the verifier
+// code it uses); and every file of the kit outside verifier/.
+function contentKept(entry, state, id) {
+  const was = entry?.packages?.[id];
+  const now = state.snapshot.packages?.[id];
+  if (!was || !now || !checksKept(entry, state, id) || !isRecord(was.files) || !isRecord(entry.kit?.files)) return false;
+  if (!nonempty(was.unbound_digest) || was.unbound_digest !== unboundDigest(path.join(state.root, 'evals', id))) return false;
+  const counted = (file) => file !== 'tests/checks.json';
+  const same = (first, second, keep) => [...new Set([...Object.keys(first), ...Object.keys(second)])].filter(keep).every((file) => first[file] === second[file]);
+  return same(was.files, now, counted) && same(entry.kit.files, state.snapshot.kit ?? {}, (file) => !file.startsWith('verifier/'));
+}
+
+// Whether the scenario a package is written for reads the same, requirement
+// text and every GIVEN, WHEN, THEN and AND line, in the export a confirmation
+// was of and in this one, both read here (scenarioDigest). The rebound
+// entries of checks.json only say that `eval rebind` found it so; a binding
+// edited by hand can record one too.
+function scenarioKept(entry, state, id) {
+  const scenario = state.declared[id]?.scenario;
+  if (!isRecord(scenario) || !nonempty(scenario.requirement) || !nonempty(scenario.name)) return false;
+  const was = exportScenarioDigest(state.repo, state.name, entry.spec?.sha256, scenario.requirement, scenario.name);
+  return was !== null && was === exportScenarioDigest(state.repo, state.name, state.spec, scenario.requirement, scenario.name);
+}
+
+// The packages this Spec export carries over from the user's confirmation of
+// an earlier one: each package `eval rebind` bound to this export from the
+// export of that confirmation (reboundSince), whose requirement and scenario
+// read the same in both exports (scenarioKept), whose THEN lines are the ones
+// that confirmation recorded, each with a verdict, and whose content is as it
+// recorded it (contentKept). Such a package keeps the reviewer's verdicts and
+// the proofs of its fixtures and probe, which do not rest on the binding (a
+// proof by the baseline rests on a baseline of this export), and needs no
+// decision of its own (package_rebound):
+// must_show lists it as carried, with where it was carried from, and the
+// user's confirmation of this export covers it as it covers the others. The
+// newest confirmation of an earlier export that confirmed the package
+// counts. [{ package, carried_from: { confirmation, spec, at, by, ref },
+// rebound: { from, to, at, basis }, source }], source being that entry.
+function carriedPackages(state) {
+  if (state.carried) return state.carried;
+  const entries = state.entries.filter((entry) => nonempty(entry?.spec?.sha256) && entry.spec.sha256 !== state.spec);
+  state.carried = reboundPackages(state).flatMap((bound) => {
+    const source = entries.find((entry) => entry.packages?.[bound.package] && reboundSince(state, bound.package, entry.spec.sha256));
+    if (!source) return [];
+    const keys = (rows, own) => [...new Set(rows.filter((row) => own(row)).map((row) => thenKey(String(row.then))))].sort();
+    const was = (source.lines ?? []).filter((line) => isRecord(line) && line.package === bound.package && nonempty(line.then));
+    const now = keys(state.lines, (row) => row.case === bound.package);
+    if (!was.length || was.some((line) => !VERDICTS.includes(line.verdict)) || JSON.stringify(keys(was, () => true)) !== JSON.stringify(now)) return [];
+    if (!contentKept(source, state, bound.package) || !scenarioKept(source, state, bound.package)) return [];
+    return [{ package: bound.package,
+      carried_from: { confirmation: source.id ?? null, spec: source.spec.sha256, at: source.confirmed?.at ?? null, by: source.confirmed?.by ?? null, ref: source.confirmed?.ref ?? null },
+      rebound: { from: bound.from, to: bound.to, at: bound.at, basis: bound.basis }, source }];
+  });
+  // A package bound more than once to this export is carried once.
+  state.carried = state.carried.filter((entry, index) => state.carried.findIndex((other) => other.package === entry.package) === index);
+  return state.carried;
+}
+// The carried packages as a result and a record show them.
+const carriedShown = (state) => carriedPackages(state).map(({ source, ...entry }) => entry);
 
 // The answer review.json holds for a line, for this Spec export and the
 // package as it is now, when a second reader gave it (review.origin review),
@@ -885,7 +957,10 @@ function mustDecideOf(state, lines) {
   // packages are the ones confirmed; must_show.rebound still lists it.
   const recordedRebound = match?.matches ? state.entries.filter((entry) => entry.spec?.sha256 === state.spec)
     .flatMap((entry) => (Array.isArray(entry.must_decide) ? entry.must_decide : []).filter((item) => item?.code === 'package_rebound').flatMap((item) => item.packages ?? [])) : [];
-  const rebound = reboundPackages(state).filter((entry) => !recordedRebound.some((was) => was?.package === entry.package && was.to === entry.to
+  // A package carried over unchanged from an earlier confirmation is no
+  // decision of its own: must_show.carried lists it.
+  const carriedIds = new Set(carriedPackages(state).map((entry) => entry.package));
+  const rebound = reboundPackages(state).filter((entry) => !carriedIds.has(entry.package) && !recordedRebound.some((was) => was?.package === entry.package && was.to === entry.to
     && (was.from?.sha256 ?? null) === (entry.from?.sha256 ?? null)));
   if (rebound.length) {
     const why = (entry) => (entry.basis === 'recorded_digest' ? 'by the digest the package recorded of its scenario, since the earlier text could not be read'
@@ -956,6 +1031,9 @@ function mustShowOf(state, lines, mustDecide, plan) {
       ...(plan.earlier_loops ? { budget_scope: plan.budget_scope, earlier_loops: plan.earlier_loops } : {}) }],
     adapters: ownAdapters(state),
     rebound: reboundPackages(state),
+    // The packages carried over from an earlier confirmation, unchanged,
+    // with their proofs and verdicts (carriedPackages).
+    ...(carriedPackages(state).length ? { carried: carriedShown(state) } : {}),
     dependencies: dependenciesOf(state),
     code_checks: kindChecks(state, CODE_KIND).map((entry) => ({ ...entry, tests_code_directly: true })),
     judge_checks: kindChecks(state, JUDGE_KIND).map((entry) => ({ ...entry, gating: gatingJudges.has(judgeKey(entry.package, entry.then)) })),
@@ -1095,11 +1173,11 @@ export function reviewEval(repo, name) {
   // Whoever gave a review that is recorded has read the verifier.
   const reviewedBefore = state.entries.length > 0 || (Array.isArray(state.answers?.lines) && state.answers.lines.some((line) => VERDICTS.includes(line?.verdict)));
   const write = lacking.length
-    ? `Without reading ${WITHHELD}, write a counterexample for each line in reviewer_brief.lines${light ? ', the lines with no proof yet that their checks can fail (lines[].proof)' : ', every line a program checks that has none yet'}: ${COUNTEREXAMPLE}.${lacking.some((row) => judgeHeld(row, state.judgeGating)) ? ' For a line whose judge check the user made gating, the fixture names that line in its then and expects fail for that judge check.' : ''}${evidence.length ? ' Of the run records, reviewer_brief.give lists what the evaluated program wrote at the baseline; the rest holds what the verifier wrote.' : ''}${existsSync(path.join(repo, KIT_NOTES)) ? ` The kit's PROJECT.md in reviewer_brief.give is the author's own text, given for how the program is started and what it writes where.` : ''} \`eval check\` proves new fixtures alone. A counterexample that does not get fail shows a fault in the verifier, never in the counterexample. The questions and the review_template of this review are not given to the reviewer before \`eval check\` has proved the counterexamples: the notes a template carries describe the verifier.${reviewedBefore ? ' A review of this change is recorded already, and whoever gave it has read the verifier: a counterexample of theirs for these lines is a self-review.' : ''}`
+    ? `Without reading ${WITHHELD}, write a counterexample for each line in reviewer_brief.lines${light ? ', the lines with no proof yet that their checks can fail (must_show.lines[].proof)' : ', every line a program checks that has none yet'}: ${COUNTEREXAMPLE}.${lacking.some((row) => judgeHeld(row, state.judgeGating)) ? ' For a line whose judge check the user made gating, the fixture names that line in its then and expects fail for that judge check.' : ''}${evidence.length ? ' Of the run records, reviewer_brief.give lists what the evaluated program wrote at the baseline; the rest holds what the verifier wrote.' : ''}${existsSync(path.join(repo, KIT_NOTES)) ? ` The kit's PROJECT.md in reviewer_brief.give is the author's own text, given for how the program is started and what it writes where.` : ''} \`eval check\` proves new fixtures alone. A counterexample that does not get fail shows a fault in the verifier, never in the counterexample. The questions and the review_template of this review are not given to the reviewer before \`eval check\` has proved the counterexamples: the notes a template carries describe the verifier.${reviewedBefore ? ' A review of this change is recorded already, and whoever gave it has read the verifier: a counterexample of theirs for these lines is a self-review.' : ''}`
     : `No line needs a new counterexample: ${light ? 'every line a program checks has a proof that its checks can fail, or a counterexample' : 'every line a program checks has a counterexample'}.${unproved.length ? ` The counterexamples of ${listedRows(unproved)} wait for \`eval check\`.` : ''}`;
   // The lines whose verdict the review keeps from the latest confirmation,
   // since what their package checks did not change, counted as this result
-  // shows them (lines[].review.carried): a line review.json still answers
+  // shows them (lines[].review.carried, must_show.lines[].carried): a line review.json still answers
   // has that answer, and is not among them.
   const keptLines = lines.filter((row) => row.review?.carried === true).length;
   // Asked only while a package changed since the latest confirmation.
@@ -1117,8 +1195,8 @@ export function reviewEval(repo, name) {
         ? `No package can run yet: in a new project the packages are connected to an entry of the program first. A reviewer who judges now judges only, from tests/checks.json, whether the expect of each check bound to a line says what the line says, no weaker and no stronger. Once a package is connected, they write for every line a program checks a counterexample without reading ${WITHHELD}: ${COUNTEREXAMPLE}; connecting the package changes it, so the user confirms it again as a revision.`
         : write,
     then: later
-      ? `Then answer each question into review.json, from the review_template: a verdict and a note for every line${diffs}. Set review.origin to review, or to self-review when the author reviews alone.`
-      : `Then read the verifier and answer each question into review.json, from the review_template of this review${lacking.length && !finished ? ', which the reviewer gets with the questions once the counterexamples are proved' : ''}: a verdict and a note for every line${diffs}. The template names each package by its run_digest, which a counterexample leaves as it was; a fix to the verifier changes the package, and the template of the review before it no longer answers for it.${keptLines ? ` ${keptLines} line${keptLines === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (lines[].review.carried), since what ${keptLines === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.${revisedNow ? ` For ${keptLines === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.` : ''}` : ''}${light ? ' For a line proved by its failure before the change, the baseline must have failed for the behavior this line changes, not for another reason.' : ''} Set review.origin to review, or to self-review when the author reviews alone.`,
+      ? `Then answer each question into review.json, from the review_template (\`eval review --template FILE\` writes it to FILE, outside the project): a verdict and a note for every line${diffs}. Set review.origin to review, or to self-review when the author reviews alone.`
+      : `Then read the verifier and answer each question into review.json, from the review_template of this review (\`eval review --template FILE\` writes it to FILE, outside the project)${lacking.length && !finished ? ', which the reviewer gets with the questions once the counterexamples are proved' : ''}: a verdict and a note for every line${diffs}. The template names each package by its run_digest, which a counterexample leaves as it was; a fix to the verifier changes the package, and the template of the review before it no longer answers for it.${keptLines ? ` ${keptLines} line${keptLines === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (must_show.lines[].carried), since what ${keptLines === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.${revisedNow ? ` For ${keptLines === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.` : ''}` : ''}${light ? ' For a line proved by its failure before the change, the baseline must have failed for the behavior this line changes, not for another reason.' : ''} Set review.origin to review, or to self-review when the author reviews alone.`,
     // The lines that need a counterexample.
     lines: later || finished ? [] : lacking.map((row) => ({ package: row.case, then: row.then })),
     // What the reviewer may read from the start. An entry here inside a
@@ -1221,7 +1299,7 @@ function decisionOf(item, plan, judgeGating, accepted = new Map()) {
 // review's must_show (shown).
 export function confirmEval(repo, name, options = {}) {
   if (!nonempty(options.by) || !nonempty(options.ref)) throw new Error('--by and --ref name who confirmed the checks and where they said so. Confirming the checks is the user\'s decision.');
-  if (!nonempty(options.verdicts)) throw new Error('--verdicts names the reviewer\'s answers, written from the review_template of `eval review`, usually review.json.');
+  if (!nonempty(options.verdicts)) throw new Error('--verdicts names the reviewer\'s answers, written from the review_template of `eval review` (`--template FILE` writes it to FILE), usually review.json.');
   if (options.attempts !== undefined && (!Number.isInteger(options.attempts) || options.attempts < 1)) throw new Error('--attempts is a whole number of 1 or more.');
   if (options.iterations !== undefined && (!Number.isInteger(options.iterations) || options.iterations < 1)) throw new Error('--max-iterations is a whole number of 1 or more.');
   if (options.minutes !== undefined && !(options.minutes > 0)) throw new Error('--max-minutes is a number above 0.');
@@ -1287,7 +1365,7 @@ export function confirmEval(repo, name, options = {}) {
   try { answers = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { why = error.code === 'ENOENT' ? 'there is no such file' : error.message; }
   why ??= unreadableReview(answers);
   if (why) {
-    gaps.push(gap('review_unreadable', `${shownFile} cannot be read as a review: ${why}. It is written from \`eval review\`'s review_template.`));
+    gaps.push(gap('review_unreadable', `${shownFile} cannot be read as a review: ${why}. It is written from \`eval review\`'s review_template, which \`eval review --template FILE\` writes to FILE.`));
   } else {
     const wanted = new Map(state.lines.map((row) => [lineKey(row.case, row.then), row]));
     const given = new Map();
@@ -1308,7 +1386,7 @@ export function confirmEval(repo, name, options = {}) {
       else if (!answersPackage(answer, state, entry.id)) stale.push(`the answer for the diff of ${entry.id} was written for another version of the package`);
     }
     if (stale.length) {
-      gaps.push(gap('review_stale', `${shownFile} was written for other packages: ${stale.join('; ')}. Any edit to what a package runs changes its run_digest; a fixture added or changed, such as a counterexample, does not. The review_template of \`eval review\` answers for the packages as they are now.`));
+      gaps.push(gap('review_stale', `${shownFile} was written for other packages: ${stale.join('; ')}. Any edit to what a package runs changes its run_digest; a fixture added or changed, such as a counterexample, does not. The review_template of \`eval review\`, which \`--template FILE\` writes to FILE, answers for the packages as they are now.`));
     } else {
       // A weaker or stronger line the user accepted stands; any other line
       // --accept-verdict names is refused, with why.
@@ -1455,10 +1533,17 @@ export function confirmEval(repo, name, options = {}) {
     // task_digest covers every file of a package; run_digest leaves the
     // fixtures out, and decides whether the packages are the ones confirmed.
     // check_digest is what the package checks, which the reviewer's verdicts
-    // rest on: a later review keeps them while it is unchanged.
+    // rest on: a later review keeps them while it is unchanged. unbound_digest
+    // is checks.json without its binding to a Spec export, fixtures included:
+    // a later export carries the package over only while it is unchanged.
     packages: Object.fromEntries(Object.keys(snapshot.task_digest).sort().map((id) => [id, { task_digest: snapshot.task_digest[id], run_digest: snapshot.run_digest?.[id] ?? null,
-      check_digest: snapshot.check_digest?.[id] ?? null, files: snapshot.packages[id] ?? {}, ready: ready.has(id) }])),
+      check_digest: snapshot.check_digest?.[id] ?? null, unbound_digest: unboundDigest(path.join(state.root, 'evals', id)), files: snapshot.packages[id] ?? {},
+      ready: ready.has(id) }])),
     kit: { files: snapshot.kit },
+    // The packages carried over, unchanged, from the confirmation of an
+    // earlier Spec export (carried_from), with the verdicts it recorded. An
+    // entry without carried carried none.
+    ...(carriedPackages(state).length ? { carried: carriedShown(state) } : {}),
     lines,
     review: { origin: answers.review.origin, note: nonempty(answers.review.note) ? answers.review.note.trim() : null },
     package_reviews: (answers.packages ?? []).map((item) => ({ package: item.package, ...(nonempty(item.run_digest) ? { run_digest: item.run_digest } : { task_digest: item.task_digest }),

@@ -65,6 +65,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:623136ec69bba22784e4bc82ec94cfff9fda331874a39c326aef0604922df191',
     'sha256:65a914f5f4c70bfb05990d84e8309b71bf0b42919be40faa206395440ceaf048',
     'sha256:d4598b6d8824c66f5eec7c3edbd53e4d5d867aca2706bb43e11be1408b9d5319',
+    'sha256:449a1c39fb5d46212fa77d38dba491cced18e0a43698a6f5cfe3806064dfa744',
   ],
   'agent-spec/scripts/run.mjs': ['sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
   'write-eval/SKILL.md': [
@@ -78,6 +79,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:932a7620049c5328672cdac7f484342c419b6f140e6c0a95d08a955705143012',
     'sha256:26776b5dea8647da4d85b4bf7a3d5556fb2380aaa50663fab0126a0c36691a62',
     'sha256:472a0356857af8f8bed4787d4da630e944888b27cbce22ab644b652832e17383',
+    'sha256:976b6a4ccca5150b33dc7b1ef12eb69117dd78731adda7e7739590ca2c14054e',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
@@ -85,6 +87,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:a23eb196a3015ee88b5ee05294ab5680edf51ad10f24683bb6bd65e106382aa7',
     'sha256:4e0d9734535b2a50dece54d593f80a8b6774528858bfa9c09fd8407bf6e2e5c5',
     'sha256:e1a4e40cfce128b60be85df2bab4975240b6b98b5ce323b2f9c59880569a13e2',
+    'sha256:dea77886d0dcacefcd6d266851449d411ad24f73566d45cadcc8f68c893d0de7',
   ],
   'run-eval/SKILL.md': [
     'sha256:ffb9e10f3f25bffc007ed9381df23cb3d1e31b64dc8088352302158215f75ba7',
@@ -101,6 +104,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:7d96ff3ca028d5e322ddf1e5ecdd1c79de1601ff142383f3c5d8e27ef89a3ea4',
     'sha256:52f4044ddb5c3a110ee71b9012bcfe769e957ade0c6abd5c1768f630e67ca4be',
     'sha256:bc4bae68c2de6b683d3ced21c707e84e07a9a2a24d66571e6863c2b8ca5b870a',
+    'sha256:85ad7412ec1aa7bfa2fc8a5767b7458c505933cdda9523df3e1fc522ef990d63',
   ],
   'run-eval/references/run-records.md': [
     'sha256:0f2bafd0cf20299e5ab7d0f28ffbdbc657450d986d56cd708352ec1e761c5c61',
@@ -116,6 +120,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:3073fe0d31d94be53dbf820dcd63375c1a1ab31d7d72f96176680293c36da3eb',
     'sha256:b81cb4ca0909f18cc00e05d0089f19028029e3da7cbff0e69e5aa7ba0e3590ee',
     'sha256:325d17e9c105d7141149bfcefc48e21ab98e1908544de82d8550e83b05594458',
+    'sha256:36657260b4cdba8ad3c65c2f24727af579edf19a4afd6580fc3d40173b2910d8',
   ],
   'write-eval/references/harbor.md': [
     'sha256:560385a1e4ac0c91e0a1699c52b15ef5038181ec6cc9cf3e47bedaedebbabbfa',
@@ -128,6 +133,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:4b7e6215b844cbdc5071b1bd622121221c00bf4228c26fa82b174713fc057b4c',
     'sha256:c4894acdc731881b116489c674aff91bcdfce121d8c31571f97ec8929b86561b',
     'sha256:0c761ca769a691e019e8ff40be54f21fb4a16c332151d16afe3a16ee23bcbd1b',
+    'sha256:f7414979e0e734aac83bcda8a55b45e9e720088d9e371821867121cf5a58b9fb',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
@@ -140,6 +146,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:7b3e5904b3cf5deb3e99d89f64353fb0604fb14bd6b6d790acd1a81f707b3f48',
     'sha256:8dc75c26c057374faa40a2f34c14fb0340a546e90203ecbcba893be68309f330',
     'sha256:43b166ad028cf13feca35dc29755e54ee8f356ea8c3343d8903237dcc9ef156b',
+    'sha256:8af35f32c10e3621dfce1efbef09cb63ed29e8e123beb04c1e28ba7c5be23cc0',
   ],
   'write-eval/references/environment.md': [
     'sha256:50b827232d9df5f55ed603fc8d670440f5cd877b33f581b82aa7ee0768aaa964',
@@ -161,6 +168,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:4a1448d2a066606f033d580d6ab97751a823077150c3a67d3f3c23eb5c879f51',
     'sha256:98df566c338c876b81cd1256a4929f19f42e85ee8769e14276c286649a664713',
     'sha256:f07a309ace0b4f2b536b7d4ae7edc5b4f17bb497200e733e5e767942c1a65fd6',
+    'sha256:e9c49e99f64bdb767bd6eaf4e2417e153a827ef9b96a7ae28fe1db14e744fb41',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
@@ -176,6 +184,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:9405b14ef77b98654219f003e4a3d455efc77e70be2faa0546d562e3b1c18f8c',
     'sha256:a2366d84cd06e3d95a93bce96fdeba8b37c90a3aa06c7eb86df5c82f70636e4f',
     'sha256:68af04a5ca0ad904be46b8848ce7ef1dd0ace879382b5f13f7885b0f3a7ee0d2',
+    'sha256:0bc27e727a654b52135b5be91f11f7ecbe1f64389f96032d3dba379e2d20433a',
   ],
   'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/checks.json': [
     'sha256:45dc740258bd10610c08cf72d899d076bc69a8563652eb1fd0ef641de375f7b2',
@@ -188,6 +197,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:0b9a6a741e9d899d028626d24ac663d11a586273a5f960a9c90e8bfb1e2ac6f1',
     'sha256:956c97c6f3899454bbec38b902205afaa5f76293f146f0cfd38f24b364e61155',
     'sha256:d87deb6f8639b53215820d648430068d9f12a1226adc56a63a19afe6f87f3353',
+    'sha256:147fcbf4a62c3714eabee7fe46daefe76c5768ecfab608a8d125ac23b7a6bfbb',
   ],
   'write-eval/examples/reportbot/.dockerignore': [
     'sha256:0ed2f109490a48faf8bc3ade6f4c152a59d80479a2726fd162176d1d8f92caab',
