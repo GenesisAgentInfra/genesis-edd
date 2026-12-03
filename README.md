@@ -4,7 +4,9 @@ Genesis EDD is a **spec-driven development** plugin for Claude Code and Codex.
 Use OpenSpec to describe the scenarios a feature should handle. Your coding agent
 turns those scenarios into runnable acceptance tests before it changes the code.
 On an existing project, run the same tests before and after the change to see
-what it fixed and which behaviors still pass.
+what it fixed and which behaviors still pass. For a small, deterministic change,
+the direct path skips the eval packages: the CLI runs your project's own tests
+and you accept the result.
 
 ## A failed report still sent a success notification
 
@@ -62,12 +64,18 @@ and acceptance scenarios for these two cases before changing the code.
 ```
 
 The agent creates an OpenSpec change under `openspec/changes/`. Before it
-exports the spec, it lists the rules it inferred that would change the
-result, each with its source and a recommended answer, and the scenarios it
-plans; confirm or change them in one answer. Settle any open questions. You
-can do this part with just the plugin.
+exports the spec, it sends one message: the rules it inferred that would
+change the result, each with its source and a recommended answer, the
+scenarios it plans, and the path it recommends, direct or eval, with why.
+Confirm or change them in one answer; the CLI records your words
+(`spec confirm`). Settle any open questions. You can do this part with just
+the plugin.
 To select the skill explicitly, use `/genesis-edd:agent-spec` in Claude Code
 (`/agent-spec` for a checkout install), or type `$` in Codex and choose `agent-spec`.
+
+On the direct path, the agent then implements the change, the CLI runs the
+project tests named in the plan, and you accept or decline
+([Two paths](#two-paths)). It needs a Git repository and nothing else.
 
 To run the evals, start **Docker** and install **[Harbor](https://docs.harborframework.com)**
 with `uv tool install harbor==0.27.0`. For the implementation loop, work in a Git repository.
@@ -97,7 +105,7 @@ which chooses how to go on. You decide whether to accept the change.
 | [agent-spec](skills/agent-spec/SKILL.md) | An OpenSpec feature spec with the source of each requirement, acceptance scenarios and a validated export. |
 | [write-eval](skills/write-eval/SKILL.md) | One Harbor task per scenario, sealed from the network unless it declares a live dependency. The tasks share a project harness. Each verifier is checked by a probe in which nothing happens; in the full tier, a check that asserts absence, or belongs to a package with a live dependency, is also checked with the scenario run and its evidence missing. A reviewer writes counterexamples the checks must reject. |
 | [run-eval](skills/run-eval/SKILL.md) | Your confirmation of the checks and the run plan, a baseline, trial runs, and a check-by-check comparison with the changed code. A pass outside a loop is a comparison, never an acceptance. The record distinguishes a failed expectation from an eval that could not run. A package with a live dependency, such as a model call, runs the number of attempts you confirm, and a check passes only when every attempt passes. |
-| [loop-and-implement](skills/loop-and-implement/SKILL.md) | An implementation, or a verdict on code already written, with a report for each full run and a recorded final review. A failure on the same code always counts, the budget stops the loop, and with more than one attempt only a passing final run can be accepted. A stop holds, except a stop on budget, which more budget from you lifts. A new loop needs your go-ahead. |
+| [loop-and-implement](skills/loop-and-implement/SKILL.md) | An implementation, or a verdict on code already written, with a report for each full run and a recorded final review. A failure on the same code always counts, the budget stops the loop, and with more than one attempt only a passing final run can be accepted. A stop holds, except a stop on budget, which more budget from you lifts. A new loop needs your go-ahead. On the direct path, an implementation checked by your project's own tests, which the CLI runs and records line by line. |
 
 Each skill does its own part and works on its own; your coding agent chooses
 the order. Every command reports facts: what each part of the change holds,
@@ -107,6 +115,42 @@ allowed now. `workflow status` shows all of it at once.
 The loop records the Git revision and local changes for each run. You control
 commits and acceptance. Genesis uses your coding agent for reasoning and does
 not require a separate Genesis service or model key.
+
+## Two paths
+
+After the export, the change goes one of two ways. The agent recommends one
+in its closing message and says why; you choose.
+
+| | Direct path | Eval path |
+| --- | --- | --- |
+| Steps | Spec, implementation, your project's own tests run by the CLI, your acceptance | Spec, eval packages, your confirmation of the checks, a baseline, the loop, a final review, your acceptance |
+| Needs | Git and a test command that writes a JUnit XML report | Docker and Harbor |
+| Each outcome line holds by | a test the CLI ran that passes on the accepted code and failed before it, or your judgment | the checks of its eval package, proved before they count |
+| Fits | Deterministic code a reviewer can read: rules, formats, error handling | Behavior that depends on an outside environment, programs that call a model, long-lived code many people change, a reviewer who does not read code |
+
+On the direct path ([direct.md](skills/loop-and-implement/references/direct.md)),
+`loop start --direct` records your consent with the commands that run the
+tests and a budget of test runs. The CLI runs the tests itself and records
+each test's result on the exact code; only those runs count. A failure on
+the same code is never cancelled by a later pass. A line whose test never
+failed, or that has no test, is yours to judge at acceptance, which takes
+one answer: your judgments and your acceptance together. The tests run on
+your machine, as you, in your project, with no container or network
+isolation and only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and the
+variables you allow. A direct acceptance is not an eval run, and its record
+says so.
+
+### Work already in progress
+
+Genesis EDD can start on a branch that already holds work. When `spec new`
+finds commits off the default branch or uncommitted changes, it records the
+base the change counts from, by default where your branch leaves the
+default branch, and says it in one line; `spec base` corrects it with your
+word. The agent reads the branch, its tests and documents, writes what is
+already implemented, partial or missing into `impact.md`, asks one question
+for the implemented behavior your tests cover and one by one only about the
+rest. What it reads in the code is evidence, never a requirement, until you
+confirm it.
 
 ## A small change, start to finish
 
@@ -120,7 +164,7 @@ point.
 | Step | Commands | Detail |
 | --- | --- | --- |
 | `.dockerignore` gets its `.genesis` line before `spec new` when the packages will build from the project root. `spec new` warns when the line is missing; added later, it shows at confirmation as a code change before the baseline | an edit to `.dockerignore` | [readiness.md](skills/write-eval/references/readiness.md#new-project), "New project"; [harbor.md](skills/write-eval/references/harbor.md#the-environment), "The environment" |
-| The Spec: the change is started and written. Before the export, the user confirms or changes the rules the agent inferred that would change the result, and sees the planned scenarios; then the change is exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec export` | [agent-spec](skills/agent-spec/SKILL.md); [spec-format.md](skills/agent-spec/references/spec-format.md) |
+| The Spec: the change is started and written. Before the export, the user confirms or changes the rules the agent inferred that would change the result, sees the planned scenarios and chooses the eval path; then the change is exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec confirm`, `spec export` | [agent-spec](skills/agent-spec/SKILL.md); [spec-format.md](skills/agent-spec/references/spec-format.md) |
 | The packages: one per scenario, on the project kit that holds the adapter, the environment and the shared verifier code | `eval new`, `eval sync`, `eval validate` | [write-eval](skills/write-eval/SKILL.md); [task-package.md](skills/write-eval/references/task-package.md), [harbor.md](skills/write-eval/references/harbor.md), [verifier.md](skills/write-eval/references/verifier.md) |
 | The probes: each package runs with an agent that does nothing, and every gating check other than a code test has to come out `unknown` | `eval check` | [write-eval](skills/write-eval/SKILL.md#the-main-path), "The main path" |
 | The baseline: the expected result of each check is written to `baseline-expectations.json`, then the packages run on the code before the change. The adapter runs here for the first time | `run start --baseline --expect FILE` | [run-eval](skills/run-eval/SKILL.md#the-baseline), "The baseline"; [runs.md](skills/run-eval/references/runs.md#baseline-expectations), "Baseline expectations" and "Run records" |
@@ -140,6 +184,16 @@ A new project and the full tier differ in what proves the checks: see
 Genesis EDD refuses to go on without your decision at these points, and
 records who decided and where you said so (`--by`, `--ref`):
 
+- confirming the rules the agent inferred, with your own words
+  (`spec confirm --quote`). "I don't know" confirms nothing; "you decide" is
+  recorded as the agent's choice, authorised by you, and shown that way. A
+  confirmed rule whose text changes afterwards needs your confirmation again;
+- the base a change on work in progress counts from, when you choose it
+  (`spec new --base`, `spec base`);
+- the direct path: starting it with its test commands and budget, more
+  budget, your judgment of the lines no test decides, accepting or declining
+  (`loop start --direct`, `loop budget --direct`, `loop accept --judge`,
+  `loop decline`);
 - confirming the checks and the run plan: the tier, the number of attempts,
   the model and the budget, and whether a judge check, which runs your
   project's own judging program, decides its line or only informs
@@ -336,18 +390,18 @@ edd --version
 | Group | Commands | What they do |
 | --- | --- | --- |
 | Project | `init` | Installs the OpenSpec project files, the Spec schema and the skills. |
-| Spec | `spec new`, `spec import`, `spec remap`, `spec instructions`, `spec status`, `spec validate`, `spec export` | Start a change, or adopt an existing OpenSpec change (`--adopt`); take a handoff written elsewhere; replace the Map before the first export; check the draft; export a content-addressed handoff of the accepted requirements, listing the ones left out. |
+| Spec | `spec new`, `spec confirm`, `spec base`, `spec import`, `spec remap`, `spec instructions`, `spec status`, `spec validate`, `spec export` | Start a change, or adopt an existing OpenSpec change (`--adopt`), on work in progress with its base (`--base`); record your confirmation of requirements with your words; correct the base; take a handoff written elsewhere; replace the Map before the first export; check the draft; export a content-addressed handoff of the accepted requirements, listing the ones left out. |
 | Eval packages | `eval new`, `eval validate`, `eval rebind`, `eval sync`, `eval check` | Write one Harbor task per scenario, also against a Spec draft (`--draft`); check structure and coverage; bind packages whose scenario did not change to a new export; write the shared verifier code into packages; prove each package. |
 | Confirmation | `eval review`, `eval confirm` | List what you decide on, and record your confirmation of the checks and the run plan. |
 | Runs | `run start`, `run list`, `run show`, `run compare`, `run cleanup` | Record a baseline, a head run or a trial in local Docker; as a quick look that never passes, a head run or a trial can run named packages only (`--case`) or those a change can have reached (`--affected`, which never leaves out a package with a live dependency); read and compare runs; remove the containers of one run. |
-| Loop | `loop start`, `loop status`, `loop report`, `loop review`, `loop accept`, `loop decline`, `loop end`, `loop budget`, `loop dispute`, `loop tests`, `change abandon` | Start a loop and see where it stands; write a run's report; record the final review, your acceptance or refusal, an end, a budget, a disputed check and its ruling, and the project's own test results; abandon the change. |
+| Loop | `loop start`, `loop status`, `loop report`, `loop review`, `loop accept`, `loop decline`, `loop end`, `loop budget`, `loop dispute`, `loop tests`, `change abandon` | Start a loop and see where it stands; write a run's report; record the final review, your acceptance or refusal, an end, a budget, a disputed check and its ruling, and the project's own test results; abandon the change. With `loop start --direct`, a direct loop: `loop tests` runs the project's tests and records each result, `loop status` gives each line, and `loop accept --judge` records your judgments and acceptance. |
 | Status | `workflow status` | The facts of every layer of the change, every gap and every action allowed now (`workflow check` is the same). |
 
 ## What it writes in your project
 
 | Path | Holds | In Git |
 | --- | --- | --- |
-| `openspec/` | specs, their exported versions, and any Genesis Map they were written against (`business-map.json`) | yes |
+| `openspec/` | specs, their exported versions, your confirmations with your words (`confirmations.jsonl`), and any Genesis Map they were written against (`business-map.json`) | yes |
 | `.genesis/edd/.gitignore` | keeps the package proofs, run records, loop state and decision log below out of Git, and each package's copies of the shared verifier code. The first `eval check` that runs a package, `run start` or `loop start` writes it, so it is not there right after `eval new`. Lines you add are kept | yes |
 | `.genesis/edd/harness/` | the project kit shared by every eval package | yes |
 | `.genesis/edd/<change>/evals/` | one Harbor task package per scenario. Each package's `tests/genesis.sh` and `tests/shared/` are copies of the shipped helper and of the kit's verifier code, which `eval sync` writes | yes, except those copies |
@@ -361,6 +415,9 @@ edd --version
 | `.genesis/edd/<change>/decisions.jsonl` | every recorded decision of the change, with who decided and where: starting, ending, declining and abandoning, budgets, reviews, disputes, test runs and cost approvals; an end caused by a new export is kept in `loop.json` and `accepted.json` | no |
 | `.genesis/edd/<change>/reports/` | one report per full run of the implementation loop: the results and changes from the records, and the agent's notes | yes |
 | `.genesis/edd/<change>/accepted.json` | your acceptance of a passing run, with what it rests on and what you were shown, and earlier ones | yes |
+| `.genesis/edd/<change>/direct.json` | the direct loop: the export, the test commands, your consent, the budget and how it ended, and earlier direct loops | yes |
+| `.genesis/edd/<change>/direct/` | every test run of the direct loop (`runs.jsonl`), per machine | no |
+| `.genesis/edd/<change>/direct-accepted.json` | your acceptance on the direct path: each line with its tests or your judgment, the runs it rests on and what you were shown | yes |
 | `.dockerignore` | a `.genesis` line, which the agent adds when a package builds from the project root, so expected results stay out of the image. The file decides what enters the image, so it counts as application code: added after `spec new`, it shows at confirmation as a code change before the baseline. Other lines in it are your call. One to consider is `.git`: an image that copies the whole project holds that folder unless the file leaves it out, and then every commit changes the image, so `run start --affected` runs its packages again | yes |
 | `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | the four Genesis EDD skills, installed from a checkout by `init`, each with the same launcher, and your `LOCAL.md` if you add one | no |
 
@@ -517,6 +574,20 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   prints the 0.6.3 shape for any reader that needs it. A proof that held no
   longer keeps Harbor's logs (`--keep-logs` keeps them). No package file
   changes, and earlier records stay valid.
+- **Direct path, recorded confirmations, work in progress:** version 0.8.0
+  adds the direct path: `loop start --direct` and the direct `loop tests`,
+  `loop status`, `loop accept`, `loop decline`, `loop end` and `loop budget`,
+  with `direct.json` and `direct-accepted.json`, no eval package, Docker or
+  Harbor, and tests run on your machine without isolation. `workflow status`
+  offers it after an export with no eval package, and suggests that you
+  choose the path. `spec confirm` records your confirmations with your
+  words in `confirmations.jsonl`; a change started with 0.8.0 records
+  `edd_version` in `genesis.json`, and its export is refused while a
+  confirmed requirement has no record of its current text. Changes started
+  before keep exporting, with a warning. On work in progress `spec new`
+  records the base the change counts from (`adoption`), and `spec base`
+  corrects it. Eval packages, runs and the eval loop are unchanged, and
+  earlier records stay valid.
 
 ## License
 

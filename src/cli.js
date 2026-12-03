@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertOutsideRepo, initProject, projectRoot } from './project.js';
-import { exportSpec, importSpec, newSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
+import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
 import { newEval, rebindEval, syncEval, validateEval } from './eval.js';
 import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
 import { confirmEval, reviewEval } from './confirm.js';
@@ -10,6 +10,9 @@ import {
   abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
 } from './loop.js';
 import { checkWorkflow, workflowStatus } from './workflow.js';
+import {
+  acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
+} from './direct.js';
 import { shortAccept, shortCheck, shortConfirm, shortLoopStatus, shortReview, shortStatus, writeTemplate } from './output.js';
 
 // The version is read from package.json, so the CLI and the plugin manifests
@@ -41,11 +44,30 @@ Project
 
 Spec
   spec new NAME [--mode new|existing] [--map PATH] [--adopt]
+               [--base COMMIT --base-by NAME --base-ref REF]
       Creates a change and records its context: the code (commit, changed
-      files, content digest) and, with --map, a copy of a Genesis
-      business-map.json. A change-review Map is accepted as partial coverage.
-      --adopt records Genesis state for an existing OpenSpec change instead;
-      its requirements read as proposed.
+      files, content digest), the release (edd_version) and, with --map, a
+      copy of a Genesis business-map.json. A change-review Map is accepted as
+      partial coverage. --adopt records Genesis state for an existing
+      OpenSpec change instead; its requirements read as proposed. On work
+      already done (HEAD off the default branch's tip, commits not on it, or
+      uncommitted changes) it records the base the change counts from under
+      adoption: the merge-base of HEAD and the default branch (origin/HEAD,
+      else main, else master), or the commit the user gave with --base. With
+      uncommitted changes and no default branch to tell it is refused
+      (base_unknown); with a clean tree it records no base and warns.
+  spec base NAME --commit COMMIT --by NAME --ref REF
+      Corrects the base of a change. Refused while a loop of it is live.
+  spec confirm NAME --rules REQ-a,REQ-b --by NAME --ref REF --quote TEXT [--delegated]
+      Records the user's confirmation of proposed or confirmed requirements:
+      a line in confirmations.jsonl with the digest of the requirement's text
+      as the CLI shows it, and state confirmed in the frontmatter. Explicit
+      requirements are left as they are. A quote that answers nothing ("not
+      sure") is refused; one that leaves the choice to the agent needs
+      --delegated, and the requirement then shows as the agent's choice,
+      authorised by the user. In a change that records edd_version, a
+      confirmed requirement without a record of its current text blocks the
+      export (confirmation_unrecorded, confirmation_stale).
   spec remap NAME --map PATH
       Replaces the Map of a change that has never been exported.
   spec instructions NAME | spec status NAME
@@ -290,13 +312,58 @@ Loop
       Records a run of the project's own tests, shown at acceptance as the
       agent's record.
   change abandon NAME --by NAME --ref REF --reason TEXT
-      Records that the user abandoned the change: ends a running loop and
-      releases the pinned start code and the change lock.
+      Records that the user abandoned the change: ends a running loop, a live
+      direct loop included, and releases the pinned start code and the change
+      lock.
+
+Direct loop (no eval package, Docker or Harbor)
+  loop start NAME --direct --by NAME --ref REF --runner 'RUNNER=["program", "arg", "{report}"]'...
+                  [--budget-runs N]
+      Starts a direct loop on the current export with the user's consent:
+      the project's own tests, run by the CLI, decide each THEN line, and the
+      user accepts. A runner is a JSON array run without a shell; it holds
+      {report} once, where it writes a JUnit XML report, and test ids are
+      appended to it. The budget is 20 test runs unless --budget-runs says
+      otherwise. Refused while an eval loop is live (eval_loop_live), and
+      eval confirm and the eval loop start are refused while a direct loop is
+      (direct_loop_live). direct.json keeps the loop; a new export ends it.
+  loop tests NAME --run RUNNER --bind LINE[,LINE]=TEST... [--at-base] [--allow-env NAME]...
+                  [--timeout SECONDS]
+  loop tests NAME --run RUNNER --lines LINE[,LINE] [...] -- TEST [TEST ...]
+      Runs the tests in one run: --bind binds each test to its own lines,
+      --lines binds every test after -- to every line it names. Runs them
+      on this machine, as the user, in the project (or, with --at-base, in a
+      checkout of the change's base outside it), with only
+      PATH, HOME, LANG, LC_ALL, TMPDIR and the allowed variables, for at most
+      900 seconds unless --timeout says otherwise. A LINE is REQ-x:S:N (the
+      Nth THEN or AND line of the Sth scenario) or its key. Each test id is
+      matched to a testcase of the report: passed, failed, or not_run when
+      none matched or it was skipped. A run during which the code changed
+      counts for nothing but the budget. Records go to direct/runs.jsonl,
+      outside Git.
+  loop status NAME [--full]
+      Each line on the code as it is now: test_evidence (its tests pass and
+      each failed before, at the base or on other code of the loop before a
+      run on this code), needs_judgment
+      (no test, or a test never seen failing), failing (a failure on this
+      code, which a later pass does not cancel) or not_run. By default the
+      counts and the lines that are not test_evidence; --full lists all.
+      Also the runs and budget, the requirements left out of the export, and
+      accepted_outdated once the code differs from the accepted code.
+  loop accept NAME --by NAME --ref REF [--judge LINE=pass|fail]...
+      Records the user's acceptance in direct-accepted.json: every line holds
+      by test evidence or by the user's pass judgment. No eval run is part
+      of it, and its strength sentence says so.
+  loop decline NAME --by NAME --ref REF | loop end NAME [--reason TEXT] [--by NAME --ref REF]
+  loop budget NAME --direct --runs N --by NAME --ref REF
+      Ends the direct loop, or sets its budget of test runs. Other loop
+      commands go to the direct loop when it is the change's latest loop, or
+      with --direct.
 
 Status
   workflow status NAME [--full]
       Read-only. The facts of every layer (spec, packages, confirmation,
-      baseline, loop, ledger, machine), every gap, must_show for the decisions
+      baseline, loop, ledger, direct, machine), every gap, must_show for the decisions
       pending now, and every action the CLI would take now, each with who
       takes it, the rules it is about, the consent it needs, whether it ends
       a running loop, and the gaps that refuse it (blocked_by). The text of
@@ -305,10 +372,11 @@ Status
       The same as workflow status; STAGE is ignored.
 
 Records outside Git, for this machine only: runs/, checks/, loop.json,
-loop-start.patch and decisions.jsonl under .genesis/edd/NAME/. Committed with
-the change: the Spec folder with its handoffs and exports.jsonl, the
-packages, spec-drafts/, baseline-expectations.json, review.json,
-confirmed.json, reports/ and accepted.json.
+loop-start.patch, decisions.jsonl and direct/ under .genesis/edd/NAME/.
+Committed with the change: the Spec folder with its handoffs and
+exports.jsonl, the packages, spec-drafts/, baseline-expectations.json,
+review.json, confirmed.json, reports/, accepted.json, direct.json and
+direct-accepted.json.
 Harbor 0.27.0 and Docker are separate tools that runs need on this machine.
 Genesis Map is a separate tool.
 `;
@@ -316,7 +384,9 @@ Genesis Map is a separate tool.
 // The options every command of a group may take, by action.
 const OPTIONS = {
   spec: {
-    new: { mode: { type: 'string' }, map: { type: 'string' }, adopt: { type: 'boolean' } },
+    new: { mode: { type: 'string' }, map: { type: 'string' }, adopt: { type: 'boolean' }, base: { type: 'string' }, 'base-by': { type: 'string' }, 'base-ref': { type: 'string' } },
+    confirm: { rules: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, quote: { type: 'string' }, delegated: { type: 'boolean' } },
+    base: { commit: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
     import: { handoff: { type: 'string' } },
     remap: { map: { type: 'string' } },
     instructions: {}, status: {}, validate: {}, export: {},
@@ -347,16 +417,20 @@ const OPTIONS = {
     cleanup: { run: { type: 'string' } },
   },
   loop: {
-    start: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
-    status: { full: { type: 'boolean' }, all: { type: 'boolean' } },
+    start: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
+      direct: { type: 'boolean' }, runner: { type: 'string', multiple: true }, 'budget-runs': { type: 'string' } },
+    status: { full: { type: 'boolean' }, all: { type: 'boolean' }, direct: { type: 'boolean' } },
     report: { run: { type: 'string' } },
     review: { run: { type: 'string' }, answers: { type: 'string' }, reviewer: { type: 'string' }, by: { type: 'string' } },
-    accept: { run: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, full: { type: 'boolean' } },
-    decline: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' } },
-    end: { reason: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
-    budget: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
+    accept: { run: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, full: { type: 'boolean' }, direct: { type: 'boolean' }, judge: { type: 'string', multiple: true } },
+    decline: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, direct: { type: 'boolean' } },
+    end: { reason: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, direct: { type: 'boolean' } },
+    budget: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
+      direct: { type: 'boolean' }, runs: { type: 'string' } },
     dispute: { check: { type: 'string' }, evidence: { type: 'string' }, resolve: { type: 'string' }, ruling: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
-    tests: { command: { type: 'string' }, 'exit-code': { type: 'string' }, summary: { type: 'string' } },
+    tests: { command: { type: 'string' }, 'exit-code': { type: 'string' }, summary: { type: 'string' },
+      direct: { type: 'boolean' }, run: { type: 'string' }, lines: { type: 'string', multiple: true }, bind: { type: 'string', multiple: true }, 'at-base': { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+      timeout: { type: 'string' } },
   },
   change: {
     abandon: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' } },
@@ -395,6 +469,65 @@ function phaseBefore(repo, name) {
   try { return loopPhase(status); } catch { return undefined; }
 }
 
+// A refusal the CLI's dispatch makes itself, in the shape of the others.
+function dispatchBlocked(message, code, owner, facts = {}) {
+  return Object.assign(new Error(message), { code: 'LOOP_INPUT_BLOCKED', gaps: [{ code, kind: owner === 'user' ? 'business' : 'artifact', owner, layer: 'loop', message, ...facts }] });
+}
+
+// Refused while the change's direct loop is live: the eval path's
+// confirmation and loop start.
+function refuseWhileDirect(repo, name, what) {
+  if (!directLive(repo, name)) return;
+  const loop = readDirect(repo, name);
+  throw dispatchBlocked(`${what} is refused while the direct loop started at ${loop.started_at} is live. The user ends or declines it first (\`loop end\`, \`loop decline\`).`,
+    'direct_loop_live', 'user', { direct_loop: loop.id });
+}
+
+// What an export or an import does to a live direct loop: a new export ends
+// it (export_changed), and the result says so in ends_loop and must_show.
+function endedByExport(repo, name, result) {
+  const loop = readDirect(repo, name);
+  if (loop?.state !== 'live' || !result?.id || loop.export?.id === result.id) return result;
+  const ended = endDirect(repo, name, { kind: 'export_changed', reason: `The export changed from ${loop.export?.id} to ${result.id}.` });
+  return { ...result, ends_loop: true, direct_loop_ended: ended,
+    must_show: { ...result.must_show, loop_ended: [...(result.must_show?.loop_ended ?? []), { kind: 'direct', started_at: ended.started_at, export: ended.export }] } };
+}
+
+// Options of the direct loop that an eval loop command does not take, and
+// the reverse.
+const DIRECT_ONLY = ['direct', 'runner', 'budget-runs', 'judge', 'runs', 'lines', 'bind', 'at-base', 'allow-env', 'timeout'];
+const EVAL_ONLY = { accept: ['run'], tests: ['command', 'exit-code', 'summary'], budget: ['max-iterations', 'max-minutes', 'max-cost'],
+  start: ['max-iterations', 'max-minutes', 'max-cost'] };
+function onlyOptions(values, keys, where) {
+  const given = keys.filter((key) => values[key] !== undefined && key !== 'direct');
+  if (given.length) throw new Error(`${given.map((key) => `--${key}`).join(', ')} ${given.length === 1 ? 'is' : 'are'} not taken by ${where}.`);
+}
+
+// The loop commands: the direct loop's when --direct is given or the
+// change's latest loop is direct (see routesToDirect), else the eval loop's
+// as before.
+function directLoop(repo, name, action, values, tests) {
+  const explicit = values.direct === true;
+  if (action === 'start') {
+    if (!explicit) return undefined;
+  } else if (action === 'tests') {
+    if (!explicit && values.run === undefined && values.bind === undefined && !directLive(repo, name)) return undefined;
+  } else if (!['status', 'accept', 'decline', 'end', 'budget'].includes(action) || !routesToDirect(repo, name, explicit)) {
+    return undefined;
+  }
+  onlyOptions(values, EVAL_ONLY[action] ?? [], 'the direct loop');
+  if (action === 'start') return startDirect(repo, name, { by: values.by, ref: values.ref, runners: values.runner ?? [], budgetRuns: values['budget-runs'] });
+  if (action === 'tests') {
+    return runDirectTests(repo, name, { run: values.run, bind: values.bind ?? [], lines: values.lines ?? [], tests, atBase: values['at-base'] === true, allowEnv: values['allow-env'] ?? [],
+      timeout: values.timeout === undefined ? undefined : Number(values.timeout) });
+  }
+  if (action === 'status') return directStatus(repo, name, { full: values.full === true || values.all === true });
+  if (action === 'accept') return acceptDirect(repo, name, { by: values.by, ref: values.ref, judge: values.judge ?? [], full: values.full === true });
+  if (action === 'decline') return declineDirect(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+  if (action === 'end') return endDirectLoop(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+  return budgetDirect(repo, name, { runs: values.runs, by: values.by, ref: values.ref });
+}
+
 // Read-only status of a change; it exits 0 whatever the change lacks.
 function status(argv, stage, name) {
   const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
@@ -426,19 +559,32 @@ export function main(argv) {
   }
   const options = { repo: { type: 'string' },
     ...(init ? { mode: { type: 'string' }, agent: { type: 'string', default: 'both' } } : group[action]) };
-  const { values } = parseArgs({ args: argv.slice(init ? 1 : 3), options, strict: true, allowPositionals: false });
+  // loop tests of a direct loop takes the test ids after --.
+  let rest = argv.slice(init ? 1 : 3);
+  let tests = [];
+  if (command === 'loop' && action === 'tests' && rest.includes('--')) {
+    tests = rest.slice(rest.indexOf('--') + 1);
+    rest = rest.slice(0, rest.indexOf('--'));
+  }
+  const { values } = parseArgs({ args: rest, options, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
   if (init) return initProject(repo, values.mode, values.agent);
-  const timeout = values.timeout === undefined ? undefined : Number(values.timeout);
+  const timeout = values.timeout === undefined || command === 'loop' ? undefined : Number(values.timeout);
   if (timeout !== undefined && !(timeout > 0)) throw new Error('--timeout is a number of minutes.');
+  if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');
 
   if (command === 'spec') {
     if (action === 'new') return newSpec(repo, name, values);
-    if (action === 'import') return importSpec(repo, name, { handoff: values.handoff, loopPhase: phaseBefore(repo, name) });
+    if (action === 'confirm') return confirmSpec(repo, name, { rules: values.rules, by: values.by, ref: values.ref, quote: values.quote, delegated: values.delegated === true });
+    if (action === 'base') {
+      const phase = phaseBefore(repo, name);
+      return rebaseSpec(repo, name, { commit: values.commit, by: values.by, ref: values.ref, loops: { eval: ['live', 'closing'].includes(phase), direct: directLive(repo, name) } });
+    }
+    if (action === 'import') return endedByExport(repo, name, importSpec(repo, name, { handoff: values.handoff, loopPhase: phaseBefore(repo, name) }));
     if (action === 'remap') return remapSpec(repo, name, { map: values.map });
     if (action === 'instructions') return specInstructions(repo, name);
     if (action === 'status') return specStatus(repo, name);
-    if (action === 'export') return exportSpec(repo, name, { loopPhase: phaseBefore(repo, name) });
+    if (action === 'export') return endedByExport(repo, name, exportSpec(repo, name, { loopPhase: phaseBefore(repo, name) }));
     const result = validateSpec(repo, name);
     if (!result.valid) process.exitCode = 1;
     const { specs, ...summary } = result;
@@ -454,6 +600,7 @@ export function main(argv) {
       return values.full ? result : shortReview(result, { template });
     }
     if (action === 'confirm') {
+      refuseWhileDirect(repo, name, 'eval confirm');
       const result = confirmEval(repo, name, { verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
         model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
         maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
@@ -494,8 +641,13 @@ export function main(argv) {
   }
 
   if (command === 'loop') {
+    const direct = directLoop(repo, name, action, values, tests);
+    if (direct !== undefined) return direct;
+    onlyOptions(values, DIRECT_ONLY, 'an eval loop; a direct loop takes them (loop start --direct)');
+    if (tests.length) throw new Error('Test ids after -- are for a direct loop; an eval loop records the project\'s tests with --command and --exit-code.');
     const budget = { maxIterations: number(values['max-iterations']), maxMinutes: number(values['max-minutes']), maxCost: number(values['max-cost']) };
     if (action === 'start') {
+      refuseWhileDirect(repo, name, 'loop start');
       return startLoop(repo, name, { iterations: budget.maxIterations, minutes: budget.maxMinutes, maxCost: budget.maxCost, by: values.by, ref: values.ref });
     }
     if (action === 'report') return writeReport(repo, name, { run: values.run });
@@ -515,5 +667,11 @@ export function main(argv) {
     return values.full || values.all ? result : shortLoopStatus(result);
   }
 
-  return abandonChange(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+  if (command === 'change' && action === 'abandon') {
+    // The live direct loop ends with the change, once the abandonment is recorded.
+    const result = abandonChange(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+    const ended = endDirect(repo, name, { kind: 'change_abandon', reason: values.reason, by: values.by, ref: values.ref });
+    return ended ? { ...result, direct_loop_ended: ended } : result;
+  }
+  throw new Error('Unknown command; genesis-edd --help lists the commands.');
 }

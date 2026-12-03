@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ROOT, SCHEMA, initProject, openspec, projectRoot, readJSON } from '../src/project.js';
-import { exportFacts, exportSpec, frozenSpec, newSpec, specInstructions, specStatus, validateSpec } from '../src/spec.js';
+import { confirmSpec, exportFacts, exportSpec, frozenSpec, newSpec, specInstructions, specStatus, validateSpec } from '../src/spec.js';
 import { checkWorkflow, workflowStatus } from '../src/workflow.js';
 import { actionOf, assertGapShape, assertNoRoutes, useFakeTools } from './helpers/edd.js';
 
@@ -166,7 +166,8 @@ test('a quote cannot back more explicit requirements than it states', (t) => {
 
 test('export lists each requirement beside the words, outcomes and scenarios it rests on', (t) => {
   const { repo } = authored(t, twoExplicit.replace('不要发送成功通知。"', '不要发送成功通知。提交成功时发送成功通知。"')
-    .replace(second, `${second.replace('explicit', 'confirmed')}\n    confirmation:\n      by: Example user\n      ref: example:approval-message`));
+    .replace(second, second.replace('explicit', 'proposed')));
+  confirmSpec(repo, 'report-notifications', { rules: 'REQ-submit-success', by: 'Example user', ref: 'example:approval-message', quote: '对，成功时发一条。' });
   const quote = '报告提交失败时，不要发送成功通知。提交成功时发送成功通知。';
   assert.deepEqual(exportSpec(repo, 'report-notifications').review, [
     {
@@ -178,7 +179,7 @@ test('export lists each requirement beside the words, outcomes and scenarios it 
     {
       requirement: 'REQ-submit-success', name: '提交成功时发送成功通知', path: 'specs/notifications/spec.md', state: 'confirmed',
       basis: { source: 'request', kind: 'user', quote },
-      confirmation: { by: 'Example user', ref: 'example:approval-message' },
+      confirmation: { by: 'Example user', ref: 'example:approval-message', quote: '对，成功时发一条。' },
       statement: '系统 MUST 在报告提交成功时发送成功通知。', outcomes: ['本次提交发送的成功通知数量为一', '不发送失败通知'],
       scenarios: [{ name: '提交成功', given: ['报告内容完整', '提交服务可用'], when: ['报告提交返回成功'], then: ['本次提交发送的成功通知数量为一', '不发送失败通知'] }],
     },
@@ -306,10 +307,16 @@ test('code that moves impact evidence after export keeps that export usable, not
   assertGapShape(frozenSpec(repo, 'report-notifications').gaps[0], { code: 'handoff_missing', owner: 'agent', layer: 'spec', changed: ['specs/notifications/spec.md'] });
 });
 
-test('confirmed interpretations need an actor and actual confirmation reference', (t) => {
+test('confirmed interpretations need an actor, an actual confirmation reference and the record of the user\'s words', (t) => {
   const { repo, file } = authored(t, fixture.replace('state: explicit', 'state: confirmed'));
   assert.equal(validateSpec(repo, 'report-notifications').valid, false);
+  // Written by hand, a confirmation of a change this release started has no
+  // record of the user's words.
   writeFileSync(file, fixture.replace('state: explicit', 'state: confirmed\n    confirmation:\n      by: Example user\n      ref: example:approval-message'));
+  const unrecorded = validateSpec(repo, 'report-notifications');
+  assert.equal(unrecorded.valid, false);
+  assertGapShape(gapOf(unrecorded.gaps, 'confirmation_unrecorded'), { owner: 'agent', layer: 'spec', path: 'specs/notifications/spec.md', requirement_id: 'REQ-submit-failure' });
+  confirmSpec(repo, 'report-notifications', { rules: 'REQ-submit-failure', by: 'Example user', ref: 'example:approval-message', quote: '对，就是这样。' });
   assert.equal(validateSpec(repo, 'report-notifications').ready_for_eval_design, true);
 });
 
@@ -1173,7 +1180,7 @@ test('init updates the released skills, their references and example files inclu
   // The files as the last release shipped them.
   const previous = path.join(ROOT, 'tests/fixtures/previous-skills');
   const example = 'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals';
-  const files = ['agent-spec/SKILL.md', 'agent-spec/references/spec-format.md', 'loop-and-implement/SKILL.md', 'loop-and-implement/references/causes.md', 'run-eval/SKILL.md',
+  const files = ['agent-spec/SKILL.md', 'agent-spec/references/spec-format.md', 'agent-spec/references/commands.md', 'loop-and-implement/SKILL.md', 'loop-and-implement/references/causes.md', 'run-eval/SKILL.md',
     'run-eval/references/run-records.md', 'write-eval/SKILL.md', 'write-eval/references/task-package.md', 'write-eval/references/verifier.md', 'write-eval/references/environment.md',
     'write-eval/references/harbor.md', 'write-eval/examples/reportbot/README.md', `${example}/submit-failure-s1/tests/checks.json`,
     `${example}/submit-success-s1/tests/checks.json`];
@@ -1486,9 +1493,11 @@ test('CLI: workflow status exits 0 and names the user\'s decision; once the user
   const staged = JSON.parse(response.stdout);
   assert.equal(staged.stage_ignored, 'spec-export');
   assert.deepEqual(staged.gaps, blocked.gaps);
-  // The user's decision is recorded in the Spec, with who and where.
-  const confirmed = fixture.replace('state: explicit', 'state: confirmed\n    confirmation:\n      by: Example user\n      ref: example:approval-message');
-  writeFileSync(file, confirmed);
+  // The user's decision is recorded in the Spec, with who, where and their words.
+  response = run(['spec', 'confirm', 'report-notifications', '--rules', 'REQ-submit-failure', '--by', 'Example user', '--ref', 'example:approval-message', '--quote', '对，就是这样。', '--repo', repo]);
+  assert.equal(response.status, 0, response.stderr);
+  const confirmed = readFileSync(file, 'utf8');
+  assert.equal(confirmed, fixture.replace('state: explicit', 'state: confirmed\n    confirmation:\n      by: Example user\n      ref: example:approval-message\n      quote: 对，就是这样。'));
   response = run(['workflow', 'status', 'report-notifications', '--repo', repo]);
   assert.equal(response.status, 0, response.stderr);
   const action = actionOf(JSON.parse(response.stdout), 'spec', 'export');
@@ -1497,7 +1506,7 @@ test('CLI: workflow status exits 0 and names the user\'s decision; once the user
   assert.equal(response.status, 0, response.stderr);
   const exported = JSON.parse(response.stdout);
   assert.equal(readJSON(exported.file).specs[0].content, confirmed);
-  assert.deepEqual(exported.must_show.requirements[0].confirmation, { by: 'Example user', ref: 'example:approval-message' });
+  assert.deepEqual(exported.must_show.requirements[0].confirmation, { by: 'Example user', ref: 'example:approval-message', quote: '对，就是这样。' });
   writeFileSync(file, proposed);
   response = run(action.command);
   assert.equal(response.status, 1);

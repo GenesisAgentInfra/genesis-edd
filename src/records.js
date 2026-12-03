@@ -61,7 +61,10 @@ export function readRunIndex(runsDirectory) {
 // Decisions of a change: decisions.jsonl in the change's .genesis/edd folder.
 // Each entry: { type, at, by?, ref?, reason?, ...facts }. Types in use:
 // loop_start, loop_end, loop_decline, loop_budget, loop_review, loop_dispute,
-// dispute_ruling, loop_tests, change_abandon, cost_approval.
+// dispute_ruling, loop_tests, change_abandon, cost_approval, and those of the
+// direct loop: direct_start, direct_end, direct_decline, direct_accept,
+// direct_budget, direct_tests. Entries of a direct loop name it by its id
+// (loop).
 export const decisionsFile = (eddDirectory) => path.join(eddDirectory, 'decisions.jsonl');
 
 export function appendDecision(eddDirectory, entry) {

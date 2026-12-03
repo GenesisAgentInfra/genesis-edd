@@ -68,10 +68,12 @@ behavior.
   not use it for an assumption drawn from code, a Map or an ambiguous request,
   or for a rule the words only imply: the converse of a permission, who is
   refused, a limit, a side effect that must not happen.
-- `confirmed`: an interpretation or suggestion the user actually accepted. Add
-  `confirmation: {by: "actual actor", ref: "actual confirmation reference"}`.
-  A confirmation covers what the user was shown and accepted, nothing added
-  later.
+- `confirmed`: an interpretation or suggestion the user actually accepted.
+  `spec confirm` writes the state and
+  `confirmation: {by: "actual actor", ref: "actual confirmation reference", quote: "the user's words"}`,
+  with `delegated: true` when the user left the choice to the agent; never
+  write them by hand (see [Confirmations](#confirmations)). A confirmation
+  covers what the user was shown and accepted, nothing added later.
 - `proposed`: not accepted. The export leaves it out and lists it under
   `excluded` with reason `proposed`. It never becomes a check. Do not put
   speculative scenarios inside an explicit requirement to get around this.
@@ -109,6 +111,33 @@ words. The validator does not check that a quotation is true, who the actor
 is, or whether a line is faithful to its source. Those stay with the author
 and the reader. `spec export` returns `review` and `must_show` to make that
 reading quick. The CLI never fabricates a transcript.
+
+## Confirmations
+
+`spec confirm` appends one line per confirmed requirement to
+`confirmations.jsonl` in the change folder, committed with the Spec:
+
+```json
+{"id":"sha256:…","requirement":"REQ-submit-failure","text_digest":"sha256:…","quote":"对，就按这个来","by":"Li","ref":"conversation:2026-12-03-message-14","delegated":false,"at":"2026-12-03T10:00:00.000Z"}
+```
+
+`text_digest` is the digest of the requirement as the CLI shows it: its
+name, its statement, and each scenario's name and GIVEN, WHEN and THEN
+lines. The state, the source and the confirmation are not part of it, so
+confirming does not change it, and any change to what the user read does.
+`id` is the digest of the other fields. Lines are only appended; a later
+confirmation of the same requirement adds a line.
+
+In a change whose `genesis.json` records `edd_version`, a confirmed
+requirement that no line covers with its current text is an error
+(`confirmation_unrecorded`, or `confirmation_stale` when the text changed
+after the user confirmed it), and so is a frontmatter confirmation whose
+`by`, `ref` or `quote` is not the recorded one (`confirmation_mismatch`) or
+a delegated confirmation the frontmatter does not mark
+(`confirmation_delegated_hidden`). In a change
+started before 0.8.0, and for a requirement no export holds, they are
+warnings. A `delegated` requirement is shown in the export as the agent's
+choice, authorised by the user.
 
 ## Open questions
 
@@ -199,14 +228,29 @@ file.
 ## genesis.json and the Map
 
 `genesis.json` beside the specs is written by `spec new` (or `spec new
---adopt`, or `spec remap` for its Map record) and never by hand. It holds:
+--adopt`, `spec remap` for its Map record, or `spec base` for its base) and
+never by hand. It holds:
 
 - the project mode;
 - the code as it was: base commit, whether the tree was dirty, and a
   `snapshot` with the changed files and the content digest a run would record
   for the same code;
 - the Map record, or why there is none;
-- a baseline `not_run`.
+- a baseline `not_run`;
+- `edd_version`, the release of the CLI that started the change. A change
+  that records it was started by 0.8.0 or later, and its confirmations need
+  their records ([Confirmations](#confirmations));
+- `adoption`, only when the change starts on work already done: the base
+  the change counts from.
+
+`adoption` holds `base_commit`, `base_by` (`default` for the merge-base of
+HEAD and the default branch, or HEAD when only the working tree differs;
+`flag` for a commit the user chose with `--base` or `spec base`, with `by`
+and `ref`), `head_at_adoption`, `branch`, `default_branch`, `dirty`
+(uncommitted changes to the application) and `commits_since_base`. A
+correction with `spec base` adds `corrected_at` and keeps the earlier base
+under `earlier`. The `code` fields keep their meaning: the code as it was at
+`spec new`.
 
 A run's code is later compared with this snapshot. A baseline on other code
 is listed for the user: the application code changed before the baseline.
@@ -291,6 +335,22 @@ left out when it lacks a field, and the export records the problems under
 warning. The CLI cannot tell whether the list is complete. A missing
 `impact.md` in an existing project is a warning.
 
+On work already in progress, the text below the frontmatter holds the as-is
+table: each behaviour the change touches, where you read it, and how far it
+is done. It is evidence for the questions you ask, never a requirement.
+
+```markdown
+| Behaviour | Read at | Status |
+| --- | --- | --- |
+| A failed submission sends no success notification | test:tests/test_submit.py::test_failure_silent | implemented |
+| A retry after a 503 notifies once | code:app/reports.py:88 | partial |
+| An empty report is refused | commit:4f2a9c1 | missing |
+```
+
+`implemented` behaviours that tests cover go into one blanket question;
+`partial` and `missing` ones, those in code without tests, and those whose
+sources conflict are asked one by one.
+
 ## Handoff
 
 `spec export` writes a content-addressed JSON handoff to
@@ -304,7 +364,8 @@ rewritten. Its fields are these:
 - `specs`: each file's path, digest, revision and content.
 - `requirements`, the accepted ones only. Each has `id`, `name`, `path`,
   `state`, `basis` (`source`, `kind`, `ref`, `quote`), `confirmation` when
-  confirmed, `statement`, and `scenarios` (`name`, with `given`, `when` and
+  confirmed (`by`, `ref`, and the user's `quote` and `delegated` when
+  recorded), `statement`, and `scenarios` (`name`, with `given`, `when` and
   `then` as lists of lines).
 - `impact`: the checked entries and their problems.
 - `excluded`: each left-out requirement with its reason and questions.
@@ -331,7 +392,8 @@ evals. It does not mean an executable task package exists.
 - `requirements`, a non-empty list in the shape above. Each needs:
   - an `id` that starts with `REQ-`, a `name` and a `statement`;
   - a `state`, and a `basis` with `source`, `kind`, `ref` and `quote`;
-  - `confirmation` with `by` and `ref` when the state is `confirmed`;
+  - `confirmation` with `by` and `ref` when the state is `confirmed`, and
+    optionally `quote` and `delegated`;
   - at least one scenario with a unique `name` and `given`, `when` and `then`
     lists. Each scenario has a GIVEN or WHEN step and a THEN step, and no step
     is empty.

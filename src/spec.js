@@ -1,12 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { parse, parseDocument } from 'yaml';
+import { adoptionOf, baseLine, correctedAdoption } from './base.js';
 import {
   MAP_COMPUTED, SCHEMA, captureContext, changeDirectory, codeNamedSteps, digest, genesisRule, listFiles, localPath,
   mapCopy, mapFacts, openspec, outsideFlows, readJSON, readMap, requireProject, writeJSON,
 } from './project.js';
 import { readDecisions } from './records.js';
+
+// The release that wrote a change's genesis.json. A change that records it was
+// started by 0.8 or later, where a confirmed requirement needs the record
+// `spec confirm` writes of the user's words.
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -51,16 +57,26 @@ export function newSpec(repo, name, options = {}) {
     const message = unfinished ?? `openspec/changes/${name}/ already exists. \`spec new --adopt\` adds the Genesis record to it and leaves its files as they are.`;
     throw refuse(message, [gapOf(unfinished ? 'change_unfinished' : 'change_exists', 'artifact', 'agent', message, { path: `openspec/changes/${name}/` })], 'SPEC_CHANGE_EXISTS');
   }
-  // The Map is checked before anything is created.
+  // The Map and the base are checked before anything is created.
   const map = options.map ? readMap(repo, options.map, name) : null;
-  const context = captureContext(repo, mode, map?.record);
+  const baseWarnings = [];
+  const adoption = adoptionOf(repo, { ...baseOptions(options), warnings: baseWarnings });
+  const context = withRelease(captureContext(repo, mode, map?.record), adoption);
   const result = openspec(repo, ['new', 'change', name, '--schema', SCHEMA, '--json']);
   // Written before genesis.json, which points at it.
   if (map) writeFileSync(localPath(repo, map.record.path), map.bytes, { flag: 'wx' });
   writeJSON(path.join(directory, 'genesis.json'), context);
-  const warnings = [...(map?.warnings ?? []), ...dockerignoreWarning(repo)];
-  return { change: name, directory, context, warnings, openspec: result.data, instructions: specInstructions(repo, name) };
+  const warnings = [...(map?.warnings ?? []), ...baseWarnings, ...dockerignoreWarning(repo)];
+  return { change: name, directory, context, ...(adoption ? { base: baseLine(adoption) } : {}), warnings, openspec: result.data, instructions: specInstructions(repo, name) };
 }
+
+// The base options of spec new as base.js takes them.
+const baseOptions = (options) => ({ base: options.base, by: options.baseBy ?? options['base-by'], ref: options.baseRef ?? options['base-ref'] });
+
+// genesis.json as this release writes it: the context, the release
+// (edd_version) and, when the change starts on existing work, the base that
+// work is counted from (adoption). context.code keeps its meaning.
+const withRelease = (context, adoption) => ({ ...context, edd_version: VERSION, ...(adoption ? { adoption } : {}) });
 
 // The code `spec new` records includes the project's .dockerignore, which
 // decides what goes into an image. An eval package that builds from the
@@ -110,10 +126,12 @@ function adoptChange(repo, name, mode, options) {
     const requirements = content.split(REQUIREMENT_SPLIT).slice(1).map((block) => block.split('\n')[0].trim());
     return { path: relative, sha256: digest(content), genesis: FRONTMATTER.test(content), requirements };
   });
-  const context = { ...captureContext(repo, mode, map?.record), adopted: { at: new Date().toISOString(), schema: metadata?.schema ?? null, files: adopted } };
+  const baseWarnings = [];
+  const adoption = adoptionOf(repo, { ...baseOptions(options), warnings: baseWarnings });
+  const context = withRelease({ ...captureContext(repo, mode, map?.record), adopted: { at: new Date().toISOString(), schema: metadata?.schema ?? null, files: adopted } }, adoption);
   if (map && !existsSync(copy)) writeFileSync(copy, map.bytes, { flag: 'wx' });
   writeJSON(contextFile, context);
-  const warnings = [...(map?.warnings ?? [])];
+  const warnings = [...(map?.warnings ?? []), ...baseWarnings];
   const bare = adopted.filter((file) => !file.genesis);
   if (bare.length) {
     warnings.push(`${bare.map((file) => file.path).join(', ')} ${bare.length === 1 ? 'has' : 'have'} no Genesis frontmatter, so ${bare.length === 1 ? 'its' : 'their'} requirements are read as the agent's proposals (source kind agent, state proposed). No export holds them until their sources and states are written.`);
@@ -124,7 +142,7 @@ function adoptChange(repo, name, mode, options) {
   if (!files.length) warnings.push(`${folder}specs/ holds no spec file yet.`);
   let instructions = null;
   try { instructions = specInstructions(repo, name); } catch (cause) { warnings.push(`OpenSpec gives no Spec instructions for this change: ${cause.message}`); }
-  return { change: name, directory, adopted: true, context, files: adopted, warnings, instructions };
+  return { change: name, directory, adopted: true, context, ...(adoption ? { base: baseLine(adoption) } : {}), files: adopted, warnings, instructions };
 }
 
 // A change folder that `spec new` created and did not finish: OpenSpec made it,
@@ -745,6 +763,7 @@ export function validateSpec(repo, name) {
     });
   }
   const excludedIds = new Set(excluded.map((entry) => entry.requirement));
+  confirmationFindings(repo, name, { context, specs, states, excludedIds, error, warnings });
   for (const entry of findings) {
     const message = `${entry.path}:${entry.line}: ${entry.message}.`;
     const details = { path: entry.path, line: entry.line, ...(entry.requirement ? { requirement_id: entry.requirement } : {}), ...(entry.scenario !== undefined ? { scenario: entry.scenario } : {}) };
@@ -811,6 +830,75 @@ export function validateSpec(repo, name) {
     error('spec_format_invalid', 'OpenSpec strict validation failed without naming a finding; its output is under openspec.');
   }
   return report(upstream.data);
+}
+
+// Every confirmed requirement against the record of the user's words that
+// `spec confirm` appended: one must hold the requirement's text as it reads
+// now, and the who, where and words of the frontmatter's confirmation, which
+// the export shows. In a change started by 0.8 or later a confirmation
+// without such a record is an error, which blocks the export; in an older
+// change, and for a requirement no export holds, it is a warning.
+function confirmationFindings(repo, name, { context, specs, states, excludedIds, error, warnings }) {
+  const confirmed = [...states].filter(([, entry]) => entry.state === 'confirmed' && entry.genesis);
+  if (!confirmed.length) return;
+  const release = releaseOf(repo, name, context);
+  const strict = release.strict;
+  if (release.removed) {
+    warnings.push(`openspec/changes/${name}/genesis.json records no edd_version, and ${release.removed} does: the change was started by 0.8 or later, and its confirmations are checked as such.`);
+  }
+  const recorded = readConfirmations(repo, name);
+  if (recorded.broken.length) {
+    warnings.push(`openspec/changes/${name}/${CONFIRMATIONS} has lines that cannot be read or whose id does not match their content (${recorded.broken.join(', ')}); they confirm nothing.`);
+  }
+  let texts;
+  try { texts = new Map(specRequirements(specs).map((requirement) => [requirement.id, requirement])); } catch { return; }
+  const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.trim() === b.trim();
+  for (const [id, entry] of confirmed) {
+    const requirement = texts.get(id);
+    if (!requirement) continue;
+    const now = requirementDigest(requirement);
+    const records = recorded.entries.filter((item) => item.requirement === id);
+    const covering = records.filter((item) => item.text_digest === now);
+    const shown = record(requirement.confirmation) ? requirement.confirmation : {};
+    const agreeing = covering.filter((item) => same(shown.by, item.by) && same(shown.ref, item.ref) && (shown.quote === undefined || same(String(shown.quote), item.quote)));
+    const matching = agreeing.at(-1);
+    let code = null;
+    let message = null;
+    if (!records.length) {
+      code = 'confirmation_unrecorded';
+      message = `${entry.path}: ${id} is confirmed, and ${CONFIRMATIONS} holds no record of the user's words for it. Show the user the requirement, ask, and record their answer with \`spec confirm\`.`;
+    } else if (!covering.length) {
+      code = 'confirmation_stale';
+      message = `${entry.path}: ${id} changed after the user confirmed it: its name, statement or scenarios are not the text the recorded confirmation covers. Show the user the requirement as it reads now, ask again, and record their answer with \`spec confirm\`.`;
+    } else if (!matching) {
+      code = 'confirmation_mismatch';
+      message = `${entry.path}: the confirmation of ${id} in the frontmatter (by, ref, quote) is not what ${CONFIRMATIONS} records of the user's words for its text, and the export shows the frontmatter's. Record the user's answer with \`spec confirm\`, which writes both.`;
+    } else if (matching.delegated === true && shown.delegated !== true) {
+      code = 'confirmation_delegated_hidden';
+      message = `${entry.path}: the user left ${id} to the agent (${CONFIRMATIONS} records it as delegated), and the frontmatter does not say so. Record it again with \`spec confirm --delegated\`.`;
+    }
+    if (!code) continue;
+    const details = { path: entry.path, requirement_id: id };
+    if (strict && !excludedIds.has(id)) error(code, message, details);
+    else warnings.push(`${message}${strict ? ' No export holds it while it is left out.' : ' This change was started before 0.8, so this does not block its export.'}`);
+  }
+}
+
+// Whether a change was started by 0.8 or later: its genesis.json records
+// edd_version, or, when that was taken out, an export of it or the
+// genesis.json committed at HEAD does (removed names which).
+function releaseOf(repo, name, context) {
+  if (nonempty(context?.edd_version)) return { strict: true, removed: null };
+  for (const entry of [...readExportLog(repo, name).entries].reverse()) {
+    try {
+      if (nonempty(readJSON(handoffPath(repo, name, entry.id))?.context?.edd_version)) return { strict: true, removed: `export ${short(entry.id)}` };
+    } catch { /* not readable: says nothing */ }
+  }
+  const committed = spawnSync('git', ['-C', repo, 'show', `HEAD:./openspec/changes/${name}/genesis.json`], { encoding: 'utf8', timeout: 10_000 });
+  if (committed.status === 0) {
+    try { if (nonempty(JSON.parse(committed.stdout)?.edd_version)) return { strict: true, removed: 'the genesis.json committed at HEAD' }; } catch { /* not JSON */ }
+  }
+  return { strict: false, removed: null };
 }
 
 // The handoff an export of this validation writes. Requirements that are
@@ -1157,6 +1245,8 @@ function loopEndedBy(repo, name, id, previous, phase) {
   return { ends_loop: !ended && !accepted, loop: { ...facts, accepted, ...(ended ? { ended } : {}) } };
 }
 
+const DELEGATED = "agent's choice, authorised by the user";
+
 // What spec export and spec import return, and what the agent puts in front
 // of the user (must_show): each requirement with its state, the words it
 // rests on, its outcomes and its scenarios, what was left out and why, the
@@ -1175,6 +1265,8 @@ function exportResult({ name, id, file, handoff, source, unchanged, previous, wa
       requirement: requirement.requirement, name: requirement.name, state: requirement.state,
       kind: requirement.basis.kind, source: requirement.basis.source, quote: requirement.basis.quote,
       ...(requirement.confirmation ? { confirmation: requirement.confirmation } : {}),
+      // A requirement the user left to the agent is never shown as plainly confirmed.
+      ...(requirement.confirmation?.delegated === true ? { shown_as: DELEGATED } : {}),
       statement: requirement.statement, outcomes: requirement.outcomes, scenarios: requirement.scenarios,
       ...(adopted(requirement) ? { adopted_without_state: true } : {}),
     })),
@@ -1182,6 +1274,7 @@ function exportResult({ name, id, file, handoff, source, unchanged, previous, wa
     warnings: [...warnings],
     ...(mapShown ? { map: [{ freshness: map.freshness ?? null, mode: map.mode ?? null, analysis_status: map.analysis_status ?? null, ...(map.coverage_scope ? { coverage_scope: map.coverage_scope } : {}) }] } : {}),
     ...(ends.ends_loop ? { loop_ended: [{ started_at: ends.loop.started_at, export: ends.loop.export }] } : {}),
+    ...(record(handoff.context?.adoption) ? { base: baseLine(handoff.context.adoption) } : {}),
   };
   return {
     change: name, id, file, source, exported: !unchanged, unchanged, previous: previous ?? null,
@@ -1291,7 +1384,11 @@ function requirementProblems(requirements) {
 const importedRequirement = (requirement, file) => ({
   id: requirement.id.trim(), name: requirement.name.trim(), path: nonempty(requirement.path) ? requirement.path.trim() : file, state: requirement.state,
   basis: { source: requirement.basis.source.trim(), kind: requirement.basis.kind, ref: requirement.basis.ref.trim(), quote: requirement.basis.quote.trim() },
-  ...(record(requirement.confirmation) ? { confirmation: { by: String(requirement.confirmation.by).trim(), ref: String(requirement.confirmation.ref).trim() } } : {}),
+  ...(record(requirement.confirmation) ? { confirmation: {
+    by: String(requirement.confirmation.by).trim(), ref: String(requirement.confirmation.ref).trim(),
+    ...(nonempty(requirement.confirmation.quote) ? { quote: requirement.confirmation.quote.trim() } : {}),
+    ...(requirement.confirmation.delegated === true ? { delegated: true } : {}),
+  } } : {}),
   statement: requirement.statement.trim(),
   scenarios: requirement.scenarios.map((scenario) => ({
     name: scenario.name.trim(), given: scenario.given.map((text) => text.trim()), when: scenario.when.map((text) => text.trim()), then: scenario.then.map((text) => text.trim()),
@@ -1412,6 +1509,17 @@ export function importSpec(repo, name, options = {}) {
     throw refuse(`${shownFile} cannot be imported: ${gaps.map((gap) => gap.message).join(' ')}`, gaps, 'SPEC_IMPORT_BLOCKED');
   }
   const held = new Set(excluded.map((entry) => entry.requirement));
+  // In a change started by 0.8 or later, confirmations are recorded by spec
+  // confirm. The import takes the file's word for the ones it holds, and says
+  // which have no record of the user's words for their text.
+  if (releaseOf(repo, name, context).strict) {
+    const recorded = readConfirmations(repo, name).entries;
+    const unrecorded = requirements.filter((requirement) => requirement.state === 'confirmed' && !held.has(requirement.id)
+      && !recorded.some((item) => item.requirement === requirement.id && item.text_digest === requirementDigest(requirement))).map((requirement) => requirement.id);
+    if (unrecorded.length) {
+      warnings.push(`${shownFile} marks ${unrecorded.join(', ')} confirmed, and ${folder}${CONFIRMATIONS} holds no record of the user's words for ${unrecorded.length === 1 ? 'its' : 'their'} text: the import takes the file's word for it (confirmation_unrecorded). Show the user ${unrecorded.length === 1 ? 'this requirement' : 'these requirements'} before anything rests on ${unrecorded.length === 1 ? 'it' : 'them'}.`);
+    }
+  }
   const payload = {
     format: 'genesis.spec-handoff', version: 2, change: name, context, specs,
     requirements: requirements.filter((requirement) => !held.has(requirement.id)), impact,
@@ -1467,4 +1575,213 @@ export function remapSpec(repo, name, options = {}) {
   const previous = context.map ?? null;
   writeFileSync(contextFile, `${JSON.stringify({ ...context, map: map.record }, null, 2)}\n`);
   return { change: name, map: map.record, previous, warnings: map.warnings };
+}
+
+// The user's confirmations of requirements, one JSON line each, in
+// confirmations.jsonl of the change folder, committed with the Spec. Each line:
+// { id, requirement, text_digest, quote, by, ref, delegated, at }, where id is
+// the digest of the other fields and text_digest the digest of the
+// requirement as the CLI shows it (requirementDigest). Lines are only
+// appended; one that cannot be read is listed as broken and names nothing.
+const CONFIRMATIONS = 'confirmations.jsonl';
+const confirmationsFile = (repo, name) => localPath(repo, `openspec/changes/${name}/${CONFIRMATIONS}`);
+
+export function readConfirmations(repo, name) {
+  const file = confirmationsFile(repo, name);
+  if (!existsSync(file)) return { exists: false, entries: [], broken: [] };
+  const entries = [];
+  const broken = [];
+  readFileSync(file, 'utf8').split('\n').forEach((line, index) => {
+    if (!line.trim()) return;
+    try {
+      const value = JSON.parse(line);
+      const { id, ...rest } = record(value) ? value : {};
+      if (record(value) && nonempty(value.requirement) && SHA256.test(value.text_digest ?? '') && id === digest(JSON.stringify(rest))) entries.push(value);
+      else broken.push(index + 1);
+    } catch { broken.push(index + 1); }
+  });
+  return { exists: true, entries, broken };
+}
+
+// The digest of a requirement as the CLI shows it to the user: its name, its
+// statement and every scenario's name and GIVEN, WHEN and THEN lines, as
+// spec export's must_show holds them. Any change of what the user read changes
+// it; the state, the source and the confirmation do not.
+export const requirementDigest = (requirement) => digest(JSON.stringify({
+  name: requirement.name, statement: requirement.statement,
+  scenarios: (requirement.scenarios ?? []).map(({ name, given, when, then }) => ({ name, given, when, then })),
+}));
+
+// Words that answer nothing: the user did not confirm. A quote is read clause
+// by clause (split at punctuation), each in any case and without punctuation,
+// with sentence particles and filler words at its ends left out ("不知道啊",
+// "idk lol"). It answers nothing when no clause is left, when every clause
+// is one of these or a filler, or when it is a question of one clause; it
+// leaves the choice to the agent when any clause does ("I don't know, you
+// decide").
+const plainWords = (text) => String(text).normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+const NON_ANSWERS = new Set(["i don't know", "don't know", 'dont know', 'i dont know', 'idk', 'dunno', 'not sure', "i'm not sure", 'im not sure', 'i am not sure',
+  'unsure', 'no idea', 'i have no idea', 'no clue', 'whatever', '不知道', '我不知道', '不清楚', '我不清楚', '不确定', '我不确定', '随便', '无所谓'].map(plainWords));
+// Words that leave the choice to the agent: a confirmation only with --delegated.
+const DELEGATING = new Set(['you decide', 'you choose', 'you pick', 'your call', 'your choice', 'up to you', "it's up to you", 'whatever you think', 'whatever you think is best',
+  'either way', 'either is fine', 'either one', 'you tell me', '你决定', '你来决定', '由你决定', '你定', '你来定', '你选', '你来选', '你看着办', '听你的', '随你', '你说了算',
+  '都行', '都可以'].map(plainWords));
+// Clauses that say nothing either way.
+const FILLERS = new Set(['lol', 'haha', 'hahaha', 'hehe', 'hmm', 'hm', 'um', 'uh', 'er', '哈哈', '哈哈哈', '呵呵', '呃', '额'].map(plainWords));
+const LEADING = /^(?:well|ok|okay|so|just|um|uh|hmm|honestly|i guess|那就|那|就|还是|呃|额|嗯)\s*/u;
+const TRAILING = /\s*(?:lol|haha|then|please|pls|i guess|i think|tbh|really|honestly|[吧啊呀呢嘛哈啦哦呗咯哇嘞]+)$/u;
+function trimFillers(clause) {
+  let text = clause;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const pattern of [LEADING, TRAILING]) {
+      const next = text.replace(pattern, '').trim();
+      if (next && next !== text) { text = next; changed = true; }
+    }
+  }
+  return text;
+}
+// 'none' (answers nothing), 'delegates' (leaves the choice to the agent) or 'answer'.
+function quoteKind(quote) {
+  const clauses = String(quote).normalize('NFKC').split(/[,，.。;；:：!！?？、…\n]+|\s+-\s+/u).map(plainWords).filter(Boolean).map(trimFillers);
+  const kinds = clauses.map((clause) => (NON_ANSWERS.has(clause) ? 'none' : DELEGATING.has(clause) ? 'delegates' : FILLERS.has(clause) ? 'filler' : 'answer'));
+  if (kinds.includes('delegates')) return 'delegates';
+  // A question back in one clause ("嗯？", "only one?") answers nothing yet.
+  if (clauses.length === 1 && /[?？]\s*$/u.test(String(quote))) return 'none';
+  return kinds.includes('answer') ? 'answer' : 'none';
+}
+
+// spec confirm: the user's words confirm requirements of the change. For each
+// one named, in a spec file with Genesis frontmatter and in state proposed or
+// confirmed, the CLI appends the record of the words to confirmations.jsonl and
+// writes state confirmed with the confirmation into the frontmatter.
+// Explicit requirements are left as they are (already_explicit). With
+// delegated, the user let the agent choose: the requirement is the agent's
+// choice, authorised by the user, and shows so. Nothing is written unless
+// every requirement named can be confirmed.
+export function confirmSpec(repo, name, options = {}) {
+  requireChange(repo, name);
+  const directory = changeDirectory(repo, name);
+  const folder = `openspec/changes/${name}/`;
+  const gaps = [];
+  const ask = (code, message, details = {}) => gaps.push(gapOf(code, 'business', 'agent', message, details));
+  const fail = (code, message, details = {}) => gaps.push(gapOf(code, 'technical', 'agent', message, details));
+  const ids = [...new Set(String(options.rules ?? '').split(',').map((id) => id.trim()).filter(Boolean))];
+  if (!ids.length) fail('rules_missing', '--rules names the requirements the user confirmed, as REQ-a,REQ-b.');
+  for (const [flag, value] of [['--by', options.by], ['--ref', options.ref], ['--quote', options.quote]]) {
+    if (!nonempty(value)) {
+      ask('confirmation_incomplete', `${flag} is missing. A confirmation records who confirmed (--by), where they said so (--ref) and their own words (--quote); ask the user and record what they said.`, { flag });
+    }
+  }
+  const delegated = options.delegated === true;
+  if (nonempty(options.quote)) {
+    const kind = quoteKind(options.quote);
+    if (kind === 'none') {
+      ask('quote_not_a_confirmation', `--quote ${JSON.stringify(options.quote.trim())} does not confirm anything: the user did not say what the requirement should be. Ask the user again; until they answer, the requirement stays proposed or goes into open_questions.`);
+    } else if (kind === 'delegates' && !delegated) {
+      ask('quote_delegates', `--quote ${JSON.stringify(options.quote.trim())} leaves the choice to the agent. Record it with --delegated, so the requirement shows as the agent's choice authorised by the user, or ask the user what the requirement should be.`);
+    }
+  }
+  let files = [];
+  try { files = listFiles(path.join(directory, 'specs')).filter((file) => file.endsWith('.md')); } catch { files = []; }
+  const found = new Map();
+  for (const file of files) {
+    const relative = path.relative(directory, file);
+    const content = lf(readFileSync(file, 'utf8'));
+    let document;
+    try { document = specDocument(relative, content); } catch (cause) { fail('spec_invalid', `${relative}: Invalid YAML: ${cause.message}`, { path: relative }); continue; }
+    for (const requirement of specRequirements([{ path: relative, content }])) {
+      if (!found.has(requirement.id)) found.set(requirement.id, { requirement, file, relative, content, genesis: document.genesis });
+    }
+  }
+  const confirmable = [];
+  const explicit = [];
+  for (const id of ids) {
+    const entry = found.get(id);
+    if (!entry) { fail('requirement_unknown', `${id} is not a requirement of ${folder}specs/.`, { requirement_id: id }); continue; }
+    if (!entry.genesis) {
+      fail('spec_without_frontmatter', `${id} is in ${entry.relative}, which has no Genesis frontmatter to record its state in. Write the frontmatter with its source first.`, { path: entry.relative, requirement_id: id });
+      continue;
+    }
+    const { state } = entry.requirement;
+    if (state === 'explicit') { explicit.push(id); continue; }
+    if (!['proposed', 'confirmed'].includes(state)) {
+      fail('state_invalid', `${id} has state ${JSON.stringify(state ?? null)}; only a proposed or confirmed requirement is confirmed.`, { path: entry.relative, requirement_id: id });
+      continue;
+    }
+    if (!entry.requirement.basis?.kind) fail('source_invalid', `${id} references an unknown source.`, { path: entry.relative, requirement_id: id });
+    confirmable.push(entry);
+  }
+  if (gaps.length) throw refuse(`spec confirm records nothing: ${gaps.map((gap) => gap.message).join(' ')}`, gaps, 'SPEC_CONFIRM_BLOCKED');
+  const at = new Date().toISOString();
+  const by = options.by.trim();
+  const ref = options.ref.trim();
+  const quote = options.quote.trim();
+  const confirmation = { by, ref, quote, ...(delegated ? { delegated: true } : {}) };
+  // A file the current export holds gets a higher revision than that export's.
+  const current = currentExport(repo, name);
+  const exported = new Map((current.source === 'export' ? current.handoff?.specs ?? [] : []).map((spec) => [posix(spec.path), spec.revision]));
+  const byFile = new Map();
+  for (const entry of confirmable) byFile.set(entry.file, [...(byFile.get(entry.file) ?? []), entry]);
+  const records = confirmable.map(({ requirement }) => {
+    const fields = { requirement: requirement.id, text_digest: requirementDigest(requirement), quote, by, ref, delegated, at };
+    return { id: digest(JSON.stringify(fields)), ...fields };
+  });
+  const target = confirmationsFile(repo, name);
+  if (records.length) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    appendFileSync(target, records.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+  }
+  const written = [];
+  for (const [file, entries] of byFile) {
+    const { content, relative } = entries[0];
+    const match = FRONTMATTER.exec(content);
+    const document = parseDocument(match[1]);
+    for (const { requirement } of entries) {
+      document.setIn(['requirements', requirement.id, 'state'], 'confirmed');
+      document.setIn(['requirements', requirement.id, 'confirmation'], document.createNode(confirmation));
+    }
+    const before = exported.get(posix(relative));
+    const revision = document.get('revision');
+    if (Number.isInteger(before) && Number.isInteger(revision) && revision <= before) document.set('revision', before + 1);
+    writeFileSync(file, `---\n${document.toString({ lineWidth: 0 })}---\n${content.slice(match[0].length)}`);
+    written.push(relative);
+  }
+  return {
+    change: name, file: path.relative(repo, target).split(path.sep).join('/'),
+    confirmed: records.map(({ id, requirement, text_digest: text, delegated: chosen }) => ({ requirement, id, text_digest: text, ...(chosen ? { delegated: true } : {}) })),
+    already_explicit: explicit, specs: written,
+    ...(delegated ? { shown_as: DELEGATED } : {}),
+    note: 'A confirmation covers the requirement as the CLI showed it; a change of its name, statement or scenarios afterwards needs the user\'s confirmation again.',
+  };
+}
+
+// spec base: the user corrects the commit the change counts from. options:
+// { commit, by, ref, loops }, where loops says which loop of the change is
+// live ({ eval, direct }, read by the CLI, since this module does not load the
+// loop modules). Refused while one is.
+export function rebaseSpec(repo, name, options = {}) {
+  requireChange(repo, name);
+  const folder = `openspec/changes/${name}/`;
+  const contextFile = path.join(changeDirectory(repo, name), 'genesis.json');
+  let context;
+  try { context = readJSON(contextFile); } catch (cause) {
+    const message = `${folder}genesis.json cannot be read (${cause.message}), so there is no change record to correct the base of.`;
+    throw refuse(message, [gapOf('context_unavailable', 'artifact', 'agent', message, { path: `${folder}genesis.json` })], 'SPEC_BASE_BLOCKED');
+  }
+  if (!record(context)) {
+    const message = `${folder}genesis.json must be an object.`;
+    throw refuse(message, [gapOf('context_invalid', 'technical', 'agent', message, { path: `${folder}genesis.json` })], 'SPEC_BASE_BLOCKED');
+  }
+  const live = Object.entries(options.loops ?? {}).filter(([, running]) => running).map(([kind]) => kind);
+  if (live.length) {
+    const message = `A${live.includes('eval') && live.length === 1 ? 'n' : ''} ${live.join(' and ')} loop of ${name} is live, and it runs against the base it started with. End or decline it before the base changes.`;
+    throw refuse(message, [gapOf('loop_live', 'business', 'user', message, { loops: live })], 'SPEC_BASE_BLOCKED');
+  }
+  const adoption = correctedAdoption(repo, record(context.adoption) ? context.adoption : null, options);
+  writeFileSync(contextFile, `${JSON.stringify({ ...context, adoption }, null, 2)}\n`);
+  const current = currentExport(repo, name);
+  const warnings = current.id && current.source === 'export'
+    ? [`The current export ${short(current.id)} records the base it was exported with; the next \`spec export\` records this one.`] : [];
+  return { change: name, adoption, previous: record(context.adoption) ? omit(context.adoption, ['earlier']) : null, base: baseLine(adoption), warnings };
 }
