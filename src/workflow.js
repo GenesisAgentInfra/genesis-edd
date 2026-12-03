@@ -12,6 +12,7 @@ import {
 } from './run.js';
 import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
 import { readDecisions } from './records.js';
+import { directFacts } from './direct.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
 // its own; these names only say which one an action is about.
@@ -30,6 +31,8 @@ const RULES = {
   budget_stops_loop: 'a loop stops once its budget is used up',
   user_accepts: 'only the user accepts, declines or abandons',
   review_before_acceptance: 'an accepted run\'s code has a recorded final review',
+  direct_tests_by_cli: 'in a direct loop only tests the CLI ran count, and a failure on the same code always counts',
+  direct_seen_failing: 'a line holds by test evidence only when its tests failed before they passed; otherwise the user judges it',
 };
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -69,7 +72,7 @@ export function workflowStatus(repo, name) {
   if (!project) {
     action(['init', '--repo', repo, '--mode', '<new|existing>'], { satisfies: [], needs: ['the project mode: new or existing'] });
     return { schema: 'genesis-edd.workflow-status/1', change: name,
-      layers: { spec: null, packages: null, confirmation: null, baseline: null, loop: null, ledger: null, machine: { project: null, gaps: machineGaps } },
+      layers: { spec: null, packages: null, confirmation: null, baseline: null, loop: null, ledger: null, direct: null, machine: { project: null, gaps: machineGaps } },
       gaps: machineGaps, must_show: {}, actions, suggestion: { command: actions[0].command, why: 'Genesis EDD is not initialized in this project.' } };
   }
 
@@ -134,9 +137,21 @@ export function workflowStatus(repo, name) {
       message: `${error?.message ?? String(error)}. The eval packages, the kit and the run, loop and confirmation records of this change are not read through it, so those layers are empty.` });
   }
 
+  // The direct loop: what direct.json and its runs say. While one is live,
+  // or accepted for this export, the eval path is not what the change waits
+  // on, and Docker and Harbor are not missing for it.
+  let direct = null;
+  if (records) {
+    try { direct = directFacts(repo, name, handoff?.id ?? null); } catch (error) {
+      if (error?.code === 'RUNTIME_INSIDE_PROJECT') throw error;
+    }
+  }
+  const directRunning = direct?.state === 'live';
+  const directDone = direct?.state === 'accepted' && direct.of_current_export;
+
   // Machine: Docker and Harbor, Git, and the project's mode.
   const tools = runTools();
-  machineGaps.push(...tools.gaps.map(clean));
+  if (!directRunning) machineGaps.push(...tools.gaps.map(clean));
   const code = codeSnapshot(repo).snapshot;
   if (code.changed_files === null) machineGaps.push({ code: 'git_missing', kind: 'technical', owner: 'user', layer: 'machine', message: 'This project is not a Git repository, so no run can pin its code.' });
   const machine = { project: { mode: project.mode }, harbor: tools.harbor ?? null, docker: tools.docker, git: code.changed_files !== null, gaps: machineGaps };
@@ -304,10 +319,10 @@ export function workflowStatus(repo, name) {
     if (hasOpenspec && !hasRecord) action([...cmd('spec', 'new'), '--adopt'], { satisfies: [], note: 'records Genesis state for an existing OpenSpec change; its requirements stay proposed until the user confirms them in the Spec' });
     if (hasRecord && !exportedBefore) action([...cmd('spec', 'remap'), '--map', '<business-map.json>'], { satisfies: [] });
     if (hasOpenspec && hasRecord && !handoff) {
-      action(cmd('spec', 'export'), { satisfies: ['frozen_spec'], effect: endsLoop ? 'ends_loop' : null,
+      action(cmd('spec', 'export'), { satisfies: ['frozen_spec'], effect: endsLoop || directRunning ? 'ends_loop' : null,
         blocked_by: draft ? codes(draft.gaps) : exportBlocked });
     }
-    action([...cmd('spec', 'import'), '--handoff', '<file>'], { satisfies: ['frozen_spec'], effect: endsLoop && handoff ? 'ends_loop' : null });
+    action([...cmd('spec', 'import'), '--handoff', '<file>'], { satisfies: ['frozen_spec'], effect: (endsLoop || directRunning) && handoff ? 'ends_loop' : null });
   }
   if (exists && evals) {
     if (handoff && unpackaged.length) {
@@ -488,9 +503,45 @@ export function workflowStatus(repo, name) {
     }
     action([...loopCmd('tests'), '--command', '<text>', '--exit-code', '<n>'], { satisfies: [], note: 'records the project\'s own test run as the agent\'s record', needed: false });
   }
-  if (exists && (running || lock || pin)) {
+  // The direct path. Offered on an export with no eval package, no checks
+  // confirmation and no loop running; while a direct loop is live, its own
+  // commands, and the eval path's are not needed.
+  const pathOpen = Boolean(handoff) && !running && !directRunning && !latest && !cases.length;
+  if (pathOpen) {
+    action([...cmd('loop', 'start'), '--direct', '--by', '<user>', '--ref', '<where they said so>', '--runner', '<name>=["program", "arg", "{report}"]'], {
+      by: 'user', satisfies: ['direct_tests_by_cli', 'direct_seen_failing', 'user_accepts'],
+      needs: ['user consent: the direct path, the runners that run the project\'s tests and the budget of test runs, recorded with --by and --ref'],
+      blocked_by: code.changed_files === null ? ['git_missing'] : [], needed: !directDone,
+      note: 'the project\'s own tests, run by the CLI on this machine without isolation, decide each line; no eval package, Docker or Harbor takes part, and the acceptance is not an eval run' });
+  }
+  if (directRunning) {
+    const directCmd = (...words) => [...cmd('loop', ...words)];
+    action(directCmd('status'), { satisfies: ['direct_seen_failing'], note: 'read-only: each line on the code as it is now', needed: false });
+    const recordChanged = direct.record_changed ? ['direct_record_changed'] : [];
+    action([...directCmd('tests'), '--run', '<runner>', '--lines', '<line,...>', '--', '<test id>'], { satisfies: ['direct_tests_by_cli'],
+      blocked_by: [...(direct.budget.left > 0 ? [] : ['budget_spent']), ...recordChanged], spends: 'direct_budget', runners: direct.runners,
+      needed: Boolean(direct.counts) && (direct.counts.failing > 0 || direct.counts.not_run > 0) });
+    action([...directCmd('accept'), '--by', '<user>', '--ref', '<where they said so>'], { by: 'user', satisfies: ['user_accepts', 'direct_seen_failing'],
+      needs: ['user consent: acceptance, after loop status must_show; one message may also judge the lines that need judgment (--judge LINE=pass|fail)'],
+      blocked_by: [...(direct.counts && (direct.counts.failing || direct.counts.not_run) ? ['lines_not_passing'] : []), ...recordChanged] });
+    action([...directCmd('end')], { satisfies: [], effect: 'ends_loop', needed: false });
+    action([...directCmd('decline'), '--by', '<user>', '--ref', '<where they said so>'], { by: 'user', satisfies: ['user_accepts'], needs: ['user consent: declining this loop'], effect: 'ends_loop', needed: false });
+    action([...directCmd('budget'), '--direct', '--runs', '<n>', '--by', '<user>', '--ref', '<where they said so>'], { by: 'user', satisfies: ['user_accepts'],
+      needs: ['user consent: a new budget of test runs'], needed: direct.budget.left === 0, blocked_by: recordChanged });
+  }
+  if (directRunning || directDone) {
+    for (const entry of actions) {
+      const evalLoopStart = entry.command[0] === 'loop' && entry.command[1] === 'start' && !entry.command.includes('--direct');
+      if (['eval', 'run'].includes(entry.command[0]) || evalLoopStart) entry.needed = false;
+      if (directRunning && ((entry.command[0] === 'eval' && entry.command[1] === 'confirm') || evalLoopStart)) {
+        entry.blocked_by = [...new Set([...entry.blocked_by, 'direct_loop_live'])];
+        entry.allowed = false;
+      }
+    }
+  }
+  if (exists && (running || lock || pin || directRunning)) {
     action([...cmd('change', 'abandon'), '--by', '<user>', '--ref', '<where they said so>', '--reason', '<text>'], { by: 'user', satisfies: ['user_accepts'],
-      needs: ['user consent: abandoning this change; the pinned start code is released'], effect: running ? 'ends_loop' : null, needed: false });
+      needs: ['user consent: abandoning this change; the pinned start code is released'], effect: running || directRunning ? 'ends_loop' : null, needed: false });
   }
 
   // What the user must see before a decision that is pending now: the review
@@ -524,13 +575,28 @@ export function workflowStatus(repo, name) {
   const wanted = actions.filter((entry) => entry.allowed && entry.needed !== false && entry.command[0] !== 'change' && !optional.includes(entry.command[1])
     && !entry.command.includes('--unavailable') && !entry.command.includes('--trial') && !entry.command.includes('--adopt'));
   const preferred = fromLoop ? null : wanted.find((entry) => entry.by === 'agent') ?? wanted.find((entry) => entry.by === 'user') ?? null;
-  const suggestion = loopSuggestion ?? (!preferred ? null
+  // The choice of path is the user's: on an export with no eval package, no
+  // confirmation and no loop, the one suggestion is that decision, with the
+  // command each path starts with, also after a direct loop on it ended or
+  // was declined. Only its acceptance settles it.
+  const pathChoice = pathOpen && !status && !directDone ? {
+    decision: 'path', by: 'user',
+    why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in Docker).',
+    options: [
+      { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
+      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: cmd('eval', 'new') }] : []),
+    ],
+  } : null;
+  const directSuggestion = directRunning ? (direct.budget.left === 0
+    ? { command: [...cmd('loop', 'budget'), '--direct', '--runs', '<n>', '--by', '<user>', '--ref', '<where they said so>'], why: 'The direct loop has used its budget of test runs; only the user raises it.' }
+    : { command: cmd('loop', 'status'), why: 'A direct loop is live; loop status gives each line on the code as it is now, and what the user sees before accepting (must_show).' }) : null;
+  const suggestion = pathChoice ?? directSuggestion ?? loopSuggestion ?? (directDone ? null : !preferred ? null
     : preferred.command[0] === 'eval' && preferred.command[1] === 'confirm'
       ? { command: cmd('eval', 'review'), why: 'The user\'s confirmation of the checks is pending; eval review gives what they decide on (must_show).' }
       : { command: preferred.command, why: `${preferred.by === 'user' ? 'The user\'s decision, allowed now' : 'Allowed now'}${preferred.satisfies.length ? `; about ${preferred.satisfies.join(', ')}` : ''}.`,
         ...(preferred.host_env ? { host_env: preferred.host_env } : {}) });
 
-  const layers = { spec, packages, confirmation, baseline, loop, ledger, machine };
+  const layers = { spec, packages, confirmation, baseline, loop, ledger, direct, machine };
   const seen = new Set();
   const gaps = [...specGaps, ...packageGaps, ...confirmationGaps, ...baselineGaps, ...loopGaps, ...ledgerGaps, ...machineGaps].map(clean).filter((gap) => {
     const key = `${gap?.code}\n${gap?.case ?? ''}\n${gap?.message ?? ''}`;

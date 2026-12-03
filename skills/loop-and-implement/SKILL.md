@@ -1,6 +1,6 @@
 ---
 name: loop-and-implement
-description: Implement or judge a change in a Genesis EDD loop. The Spec export, the confirmed eval packages, the baseline on the start code and the run plan stay fixed while the code changes; every run is recorded and counted, the budget stops the loop, and only the user accepts, declines or ends it. Use when a change has the user's confirmation of its checks and a baseline, and the user wants the code written, fixed, or judged as it already is. It does not write specs or eval packages.
+description: Implement or judge a change in a Genesis EDD loop. The Spec export, the confirmed eval packages, the baseline on the start code and the run plan stay fixed while the code changes; every run is recorded and counted, the budget stops the loop, and only the user accepts, declines or ends it. Use when a change has the user's confirmation of its checks and a baseline, and the user wants the code written, fixed, or judged as it already is; or, on the direct path the user chose, to implement an exported Spec against the project's own tests run by the CLI. It does not write specs or eval packages.
 ---
 
 # Loop and Implement
@@ -13,6 +13,10 @@ CLI holds all of them and counts every run. It ends the loop when one of them
 changes or a rule that decides whether a pass can be trusted cannot hold.
 Accepting, declining, a new budget, a new loop and abandoning the change are
 the user's decisions; the CLI records each with who decided and where.
+
+**The direct path.** When the user chose it (no eval packages; the project's
+own tests, run by the CLI, then the user's acceptance), follow
+[references/direct.md](references/direct.md) instead of the main path below.
 
 Below, `edd` is this skill's CLI launcher; [The CLI](#the-cli) says how to
 start it, how it prints, and how to wait for a run (in one go, never by
@@ -172,6 +176,8 @@ containers: [references/loop.md](references/loop.md#the-cli).
   runs of a loop, every field of `loop status`, and the other decisions.
 - [references/review-and-accept.md](references/review-and-accept.md): the
   final review, acceptance, `accepted.json`.
+- [references/direct.md](references/direct.md): the direct loop: runners,
+  test runs, evidence, acceptance and its records.
 
 ## Rules
 

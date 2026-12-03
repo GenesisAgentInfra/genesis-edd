@@ -11,7 +11,11 @@ iterating, and run `npm test` before a commit.
 
 - `spec.test.js` covers the Spec, its Map and its export; `spec-export.test.js`
   the Spec format, what an export shows the user, `spec import`, `--adopt`,
-  `spec remap` and the skill launchers.
+  `spec remap` and the skill launchers; `spec-confirm.test.js` `spec confirm`,
+  `confirmations.jsonl`, `edd_version` and what validate and export say of
+  confirmations, with the `change` dispatch; `spec-base.test.js` the base of
+  work in progress (`spec new --base`, `adoption`, `spec base`) on synthetic
+  Git repositories.
 - `eval.test.js` covers eval packages and their proofs; `confirm.test.js` the
   review and the confirmation; `confirm-rules.test.js` the proofs each tier
   needs, accepted verdicts, the must_decide items and what a confirmation
@@ -25,6 +29,12 @@ iterating, and run `npm test` before a commit.
   `loop-affected.test.js` what loop status and workflow status say of runs of
   the affected packages, and the selection check of every full run.
   Helpers more than one of them use are in `helpers/loop.js`.
+- `direct.test.js` covers the direct path: `loop start --direct`, test runs
+  the CLI makes and records, line classes and seen-failing tests, the budget,
+  acceptance and `direct-accepted.json`, what ends a direct loop, the eval
+  commands it refuses, `workflow status`, and the JUnit reader. Its runner is
+  a Node script in the synthetic project that writes a JUnit XML report with
+  the results a file in the project gives each test id.
 - `run.test.js` covers runs and their comparison; `run-code.test.js` the base
   record and the code identity, `run-plan.test.js` the run plan,
   `run-ledger.test.js` trials, the run index and runs a change lock refuses,

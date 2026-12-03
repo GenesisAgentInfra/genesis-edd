@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ROOT, SKILLS, initProject, openspec, projectRoot, readJSON } from '../src/project.js';
-import { exportSpec, frozenSpec, importSpec, newSpec, remapSpec, specStatus, validateSpec } from '../src/spec.js';
+import { confirmSpec, exportSpec, frozenSpec, importSpec, newSpec, remapSpec, specStatus, validateSpec } from '../src/spec.js';
 import { workflowStatus } from '../src/workflow.js';
 import { loopStatus } from '../src/loop.js';
 import { SPECS, actionOf, assertGapShape, assertNoRoutes, cli, useFakeTools, writeSpec as writeLoopSpec } from './helpers/edd.js';
@@ -166,11 +166,12 @@ test('a scenario without a trigger or an outcome, or a requirement without a sce
 
 test('spec export shows the user each requirement with its source and every scenario\'s name and GIVEN, WHEN and THEN lines', (t) => {
   const { repo, file } = authored(t, TWO.replace('  REQ-submit-success:\n    source: success\n    state: explicit',
-    '  REQ-submit-success:\n    source: success\n    state: confirmed\n    confirmation:\n      by: Example user\n      ref: example:approval-message'));
+    '  REQ-submit-success:\n    source: success\n    state: proposed'));
+  confirmSpec(repo, NAME, { rules: 'REQ-submit-success', by: 'Example user', ref: 'example:approval-message', quote: '对，成功时发一条。' });
   const exported = exportSpec(repo, NAME);
   const success = {
     requirement: 'REQ-submit-success', name: '提交成功时发送成功通知', state: 'confirmed', kind: 'user', source: 'success',
-    quote: '报告内容完整且提交成功时，发送一条成功通知。', confirmation: { by: 'Example user', ref: 'example:approval-message' },
+    quote: '报告内容完整且提交成功时，发送一条成功通知。', confirmation: { by: 'Example user', ref: 'example:approval-message', quote: '对，成功时发一条。' },
     statement: '系统 MUST 在报告提交成功时发送成功通知。', outcomes: ['本次提交发送的成功通知数量为一', '不发送失败通知'],
     scenarios: [{ name: '提交成功', given: ['报告内容完整', '提交服务可用'], when: ['报告提交返回成功'], then: ['本次提交发送的成功通知数量为一', '不发送失败通知'] }],
   };

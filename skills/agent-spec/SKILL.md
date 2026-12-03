@@ -1,6 +1,6 @@
 ---
 name: agent-spec
-description: Turn a feature request, or a change to existing requirements, into a concise, sourced business Spec for Genesis EDD and export it as a frozen, content-addressed handoff that later stages read. Use for requirement clarification, acceptance scenarios and incremental Spec edits, and to adopt an existing OpenSpec change or import requirements written elsewhere. Works in empty projects and in existing codebases, with a Genesis Map when there is one. Writing eval packages, running evals and changing application code are other modules.
+description: Turn a feature request, or a change to existing requirements, into a concise, sourced business Spec for Genesis EDD and export it as a frozen, content-addressed handoff that later stages read. Use for requirement clarification, acceptance scenarios and incremental Spec edits, to adopt an existing OpenSpec change or import requirements written elsewhere, and to start a Spec on work already in progress. Works in empty projects and in existing codebases, with a Genesis Map when there is one. Writing eval packages, running evals and changing application code are other modules.
 ---
 
 # Agent Spec
@@ -38,8 +38,10 @@ every gap: [references/commands.md](references/commands.md).
 1. `edd spec new <change> --repo <app>` starts the change and records the
    code as it is (`--mode existing --map <business-map.json>` with a Map;
    `--adopt` for an OpenSpec change that exists; `spec import` for a handoff
-   written elsewhere). When the eval packages will build from the project
-   root, the `.dockerignore` line `.genesis` goes in before it.
+   written elsewhere). On work already done it also records the base the
+   change counts from ([Work already in progress](#work-already-in-progress)).
+   When the eval packages will build from the project root, the
+   `.dockerignore` line `.genesis` goes in before it.
 2. Read the evidence: accepted Specs, the project's documents, relevant Map
    flows and code. In an existing project write `impact.md`.
 3. Write `specs/<capability>/spec.md` with its provenance
@@ -47,42 +49,99 @@ every gap: [references/commands.md](references/commands.md).
    questions whose answer changes acceptance (Judgment, below). `edd spec
    validate <change>` checks the draft; `edd spec instructions <change>`
    gives OpenSpec's template and the project's rules.
-4. Before you export, ask about the inferred rules and show the planned
-   scenarios (next section). Export only after the user's answer.
+4. Before you export, send the closing message (next section). Export only
+   after the user's answer, recorded with `spec confirm`.
 5. `edd spec export <change>` validates again and writes the handoff. Show
    its `must_show` in the message that says what you do next: each
    requirement with its state, kind, quote or confirmation, statement,
    outcomes and scenarios (name, GIVEN, WHEN, THEN), the excluded
-   requirements, the warnings, the Map's limits when they apply, and
+   requirements, the warnings, the Map's limits when they apply, the `base`
+   line on work in progress, `shown_as` for a delegated requirement, and
    `loop_ended` when this export ends a loop. It needs no answer: it lets
    the user catch a rule attributed to them by mistake. The wording is yours.
 
-A new export ends a loop that runs on the previous one and locks the change
-until the user agrees to a new loop, so the user hears this before you
-export; packages written for the previous export become stale, and the
-checks need a new confirmation. What `spec export` returns and does to later
+A new export ends a loop that runs on the previous one, an eval loop or a
+direct loop; an eval loop's end locks the change until the user agrees to a
+new loop, so the user hears this before you export. Packages written for
+the previous export become stale, and the checks need a new confirmation. What `spec export` returns and does to later
 stages: [references/commands.md](references/commands.md#exporting).
 
-## Before you export: inferred rules and planned scenarios
+## Before you export: one closing message
 
-List the rules you inferred that would change the acceptance result: a
-format, an error case and how it is handled, what is shown, compatibility
-with existing data, existing commands that must keep working, an order
-within a group. For each, give its source (a code location you read, or the
-user's words) and the answer you recommend. Keep the list to what changes
-acceptance, at most about 10 rules; a rule that would not change the result
-stays out, and a business question you cannot settle stays in
-`open_questions` as today.
+Send one message, and let the user answer it once. It holds:
 
-Ask one closed question: the user confirms each rule or changes it. In the
-same message, list the scenarios you plan, one line each with its
-requirement, so the user can drop or merge them there. Export only after
-the answer. Record each answer in the Spec's provenance with who and where,
-as every user decision is recorded: a rule the user accepts as you stated it
-is `confirmed`, with `confirmation: { by, ref }`; a rule in the user's own
-words is `explicit`, with their quote as its source; a rule they reject stays
-out. When no inferred rule changes acceptance and nothing is open, there is
-nothing to ask: export, and the scenarios reach the user in `must_show`.
+- **The rules to confirm**: the rules you inferred that would change the
+  acceptance result (a format, an error case and how it is handled, what is
+  shown, compatibility with existing data, existing commands that must keep
+  working, an order within a group), at most about 10, each written in the
+  Spec as a `proposed` requirement. For each, its source
+  (a code location you read, or the user's words), the answer you recommend,
+  and the requirement as it will be exported: its statement and its
+  scenarios' GIVEN, WHEN and THEN lines. A rule that would not change the
+  result stays out; a business question you cannot settle stays in
+  `open_questions`. The other scenarios: one line each with its requirement.
+- **The path you recommend**, direct or eval, with the one or two signals
+  that decide it and a rough estimate of what each path takes, marked as
+  your estimate. Recommend the eval path when the behaviour depends on an
+  external environment, the program calls a model or is otherwise not
+  deterministic, the code is long-lived and many people change it, or the
+  reviewer cannot read code; otherwise the direct path. Never pick for the
+  user.
+- **For the direct path, the check plan as counts**: lines covered by
+  existing tests, by new tests, and by the user's judgment, listing the
+  lines the user will judge; and the runner commands that will run the
+  tests, with the budget of test runs
+  ([loop-and-implement/references/direct.md](../loop-and-implement/references/direct.md)).
+
+Record the user's one reply with the same `--ref` three ways:
+`edd spec confirm <change> --rules REQ-a,REQ-b --by <name> --ref <where>
+--quote "<their words>"`, then `edd spec export <change>`, then, for the
+direct path, `edd loop start <change> --direct --by <name> --ref <where>
+--runner ...`. That reply is also the user's go-ahead to implement: once the
+loop starts, go straight on with the loop-and-implement skill in the same
+turn, without asking again. For the eval path, go on to the write-eval skill.
+
+- Only `spec confirm` records a confirmation: it writes `state: confirmed`
+  and the confirmation into the frontmatter and appends the user's words to
+  `confirmations.jsonl` with a digest of the requirement's text. Never write
+  them by hand.
+- "I don't know" or "not sure" confirms nothing; the CLI refuses it. Ask
+  again, or leave the rule `proposed` or in `open_questions`.
+- "You decide" lets you choose: record it with `--delegated`. The export
+  then shows the requirement as the agent's choice, authorised by the user.
+- A rule in the user's own words is `explicit`, with their quote as its
+  source; a rule they reject stays out. When their answer changes a rule's
+  wording and their words do not state it, show the new text before you
+  confirm it.
+- A confirmation covers only what the user was shown. If the export would
+  hold anything they did not see, a changed line or an added scenario, ask
+  again: `spec validate` reports a confirmed requirement whose text changed
+  since (`confirmation_stale`).
+
+When no inferred rule changes acceptance and nothing is open, the message
+asks only for the path; the scenarios reach the user in `must_show`.
+
+## Work already in progress
+
+When the project already holds work for the change (HEAD off the default
+branch's tip, commits not on it, or uncommitted changes), `spec new` records
+the base the change counts from: by default the merge-base of HEAD and the
+default branch. Tell the user its `base` line in one sentence; `spec base`
+corrects it with their word ([references/commands.md](references/commands.md#work-already-in-progress)).
+
+Then survey what is there: the branch's diff and commit messages, its tests,
+documents and recorded decisions, an existing OpenSpec change, and a Map when
+there is one (say how fresh it is). Write the as-is table in `impact.md`:
+each behaviour, where you read it, and whether it is implemented, partial or
+missing ([references/spec-format.md](references/spec-format.md#impact)).
+Ask one blanket question for the implemented behaviours that tests cover:
+one requirement, that those behaviours stay as they are, guarded by those
+tests. Ask one by one only about behaviours that are partial, missing, in
+code without tests, or where sources conflict, at most about 10; the rest
+go into `open_questions`, with their count told to the user. What you read
+in code, tests, commits or documents is evidence, a source of kind `agent`
+with a ref that starts `code:`, `test:`, `commit:` or `doc:`, and never a
+requirement until the user confirms it.
 
 ## Judgment
 
@@ -143,10 +202,12 @@ change them. Keep unrelated scenarios and stable headings.
 ## References
 
 - [references/spec-format.md](references/spec-format.md): frontmatter,
-  provenance, states, open questions, steps, `impact.md`, the handoff.
+  provenance, states, `confirmations.jsonl`, open questions, steps,
+  `genesis.json`, `impact.md`, the handoff.
 - [references/commands.md](references/commands.md): inputs and outputs, the
   CLI and `init`, what must hold at export, Maps, adopting and importing,
-  every gap, exporting, `workflow status`.
+  `spec confirm`, the base of work in progress, every gap, exporting,
+  `workflow status`.
 
 ## Rules
 
@@ -161,6 +222,8 @@ These hold whatever path you take.
   later.
 - Silence, or acceptance of one item, does not approve other items. Never
   record `confirmed`, `--by` or `--ref` for a decision the user did not make.
+  Record a confirmation only with `spec confirm` and the user's own words.
+- Recommend a path; never choose the direct or the eval path for the user.
 - Do not put a speculative scenario or line inside an explicit or confirmed
   requirement. A rule the source does not cover is not included.
 - Do not add requirements or features the user did not ask for. Do not add a
