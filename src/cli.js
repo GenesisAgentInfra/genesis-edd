@@ -210,7 +210,9 @@ Runs
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--approved-by NAME --ref REF]
-                 [--all-packages] [--jobs N]
+                 [--all-packages] [--jobs N] [--result]
+      --result also returns the observed gating verdict, check evidence and
+      each attempt's raw Harbor result path and verifier reward for every case run.
       Runs ready packages with Harbor in local Docker and writes one record
       under runs/, listed in runs/index.jsonl before Harbor starts and after
       it ends. A run whose folder or run.json is gone counts as a failure of
@@ -411,7 +413,7 @@ const OPTIONS = {
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
-      'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' },
+      'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' }, result: { type: 'boolean' },
     },
     list: { side: { type: 'string' } },
     show: { run: { type: 'string' } },

@@ -546,6 +546,37 @@ test('the baseline\'s --attempts runs each package with a live dependency N time
   assert.ok(!head.warnings.some((warning) => warning.startsWith(`${FAILURE}: c1`)), JSON.stringify(head.warnings));
 });
 
+test('run start --result returns the evidence and raw Harbor artifact for each case in the same trial', (t) => {
+  const { repo, tools, runs } = readyProject(t);
+  const before = tools.runs().length;
+  const response = cli(['run', 'start', CHANGE, '--trial', '--result', '--repo', repo]);
+  assert.equal(response.status, 0, response.stderr);
+  const run = response.json;
+  assert.equal(run.side, 'trial');
+  assert.equal(run.is_baseline, false);
+  assert.equal(runIds(runs).length, 1);
+  assert.equal(tools.runs().length - before, 2, 'one Harbor call per package');
+  const cases = Object.fromEntries(run.cases.map((result) => [result.id, result]));
+  assert.equal(cases[FAILURE].business_verdict, 'fail');
+  assert.equal(cases[SUCCESS].business_verdict, 'pass');
+  for (const [id, item] of Object.entries(cases)) {
+    const [trial] = item.trials;
+    assert.equal(item.trials.length, 1);
+    assert.equal(trial.status, 'completed');
+    assert.deepEqual(trial.results, BEFORE[id]);
+    assert.deepEqual(Object.fromEntries(item.checks.map((check) => [check.id, check.result])), BEFORE[id]);
+    const folder = path.join(run.directory, id, 'logs/harbor/trial-1');
+    assert.equal(trial.trial_result, path.join(folder, 'result.json'));
+    assert.ok(readJSON(trial.trial_result).finished_at);
+    assert.equal(trial.reward, readJSON(path.join(folder, 'verifier/reward.json')).reward);
+    const raw = readJSON(path.join(folder, 'verifier/check-results.json')).results;
+    for (const check of item.checks) {
+      assert.equal(check.evidence, raw.find((entry) => entry.id === check.id).evidence);
+    }
+  }
+  assert.ok(readRecord(run).run.cases.every((item) => !('trials' in item)), 'the ledger keeps its existing format');
+});
+
 test('an attempt without a trial result is an execution error and the CLI exits 1, and --attempts must be a whole number of 1 or more', (t) => {
   const { repo, runs } = readyProject(t, { spec: 'example', live: [FAILURE], attempts: 2 });
   for (const attempts of [0, -1, 1.5]) {
@@ -554,8 +585,16 @@ test('an attempt without a trial result is an execution error and the CLI exits 
   assert.deepEqual(runIds(runs), []);
   startRun(repo, CHANGE, { baseline: true, attempts: 2 });
   setResults(repo, { [FAILURE]: [{ c1: 'pass' }, 'error'] });
-  const run = cli(['run', 'start', CHANGE, '--repo', repo, '--attempts', '2']);
+  const run = cli(['run', 'start', CHANGE, '--repo', repo, '--attempts', '2', '--result']);
   assert.equal(run.status, 1, run.stderr);
+  const incomplete = run.json.cases.find((item) => item.id === FAILURE);
+  assert.equal(incomplete.business_verdict, 'unknown');
+  assert.equal(incomplete.checks[0].result, 'unknown');
+  assert.deepEqual(incomplete.trials.map(({ status, results }) => [status, results.c1]), [
+    ['completed', 'pass'], ['missing', 'unknown'],
+  ]);
+  assert.equal(incomplete.trials[1].trial_result, null);
+  assert.equal(incomplete.trials[1].reward, null);
   assert.equal(run.json.execution_status, 'error');
   assert.equal(run.json.verdict, 'unverified');
   assert.match(run.json.cases[0].execution.reason, /1 of 2 trial results \(exit 1\)/);

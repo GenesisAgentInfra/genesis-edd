@@ -70,6 +70,14 @@ A run that is stopped midway can leave Harbor's containers behind:
 `edd run cleanup <change> --run <id>` removes the containers, networks and
 volumes of that run's Harbor projects, and nothing else.
 
+Use `run start <change> --result` with the selected run flags to receive the
+individual checks and Harbor trial details when the run finishes. Each
+executed case reports its business verdict and check evidence. Its trials
+include the observed Harbor reward and the original trial result path when
+available. The run-level verdict, skipped packages, errors, usage and
+confirmation rules retain their normal meanings. A service can use this
+same command as its run button and render the returned JSON.
+
 Packages run at the same time, up to `--jobs N` of them, in `run start` and
 in `eval check`. Without the flag N is the number of CPUs Docker reports, at
 most 4, and 1 when Docker does not say; `--jobs 1` runs them one after

@@ -5,16 +5,36 @@ description: Run the eval packages of a Genesis EDD change with Harbor in local 
 
 # Run Eval
 
-This module runs the eval packages of one change against the code as it is,
-keeps every run, and records the user's confirmation of the checks and of the
-run plan. It never edits a Spec, an eval package, the project kit or
-application code.
+## Start a configured run
 
-Below, `edd` is this skill's CLI launcher; [The CLI](#the-cli) says how to
-start it, how it prints, and how to wait for a run (in one go, never by
-polling). What you read of this skill and its references in this session
-you need not read again; after the context is compacted, reread only the
-section of the step you are on.
+When the current request or selected job already identifies the change, run
+kind and project, start it in your first shell call. Use the installed skill
+directory given at invocation. For a requested trial in the current project:
+
+```sh
+node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --repo .
+```
+
+For a configured head run, omit `--trial`. For a requested baseline, use
+the baseline flags and expectations described below. Preserve the selected
+cases, attempts and any approved run plan. Apply project instructions from a
+sibling `LOCAL.md` if present.
+
+The launcher uses the configured Harbor executable and checks prerequisites,
+the plan and permissions itself. Leave its environment intact. Additional
+status calls, version checks and inspection of the package are unnecessary
+when the job is already identified. Wait for the single command to finish.
+
+Report directly from its JSON in the format the caller requested. Each
+case's `business_verdict`, `checks` and `trials` give this run's actual
+observations, reward and original trial result path. The top-level `verdict`
+describes EDD's workflow. A failed business check is a completed result.
+Consult other files only for evidence the output does not contain.
+
+If the caller has not selected a change or run kind, use the current context
+and the workflow status below to identify the next action. If start reports
+a gap, use its code and owner to resolve it. A recorded run can be inspected
+by ID. Start another attempt only when the user requests one.
 
 ## The main path
 
