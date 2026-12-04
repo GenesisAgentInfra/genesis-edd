@@ -94,10 +94,12 @@ Spec
   Later commands read the current export by digest only.
 
 Eval packages
-  eval new NAME [--draft]
+  eval new NAME [--draft] [--trace-input PATH]
       Writes one Harbor task package per scenario that has none, under
       .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
       a sealed docker-compose.yaml. It never rewrites an existing package.
+      --trace-input PATH prepares a Python verifier for a caller-supplied,
+      read-only JSON file at that absolute container path. Implement tests/assess.py.
       --draft writes packages against a valid Spec draft when nothing is
       exported; those can be validated and proved, not confirmed or run.
   eval validate NAME
@@ -392,7 +394,7 @@ const OPTIONS = {
     instructions: {}, status: {}, validate: {}, export: {},
   },
   eval: {
-    new: { draft: { type: 'boolean' } },
+    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' } },
     validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' } }, rebind: {},
     sync: { case: { type: 'string', multiple: true } },
     check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
@@ -592,7 +594,7 @@ export function main(argv) {
   }
 
   if (command === 'eval') {
-    if (action === 'new') return newEval(repo, name, { draft: values.draft === true });
+    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'] });
     // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
     if (action === 'review') {
       const result = reviewEval(repo, name);

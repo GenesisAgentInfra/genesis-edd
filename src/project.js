@@ -70,7 +70,9 @@ const PREVIOUS_SKILL_HASHES = {
   ],
   'agent-spec/references/commands.md': ['sha256:745a643300658ff0e60e56b5abc44b072a53ed1503f8047db69e3da4a5eaef8e'],
   'agent-spec/scripts/run.mjs': ['sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
+  'write-eval/references/commands.md': ['sha256:e2a280d55366a09f6de36fb502661b7c0172d5d047e0396862273315a1faab55'],
   'write-eval/SKILL.md': [
+    'sha256:0c328742ffc21f4f9f5dca8519583a289b4dae620927477b27199b06438436e4',
     'sha256:390f4c0a47e84b7d73a6317dbf9ed054d1879944fcfa38bd94016fd171bf889d',
     'sha256:51b2afec0e56f6e2cac81c2392a56917b356e44635ff4dbda80350c0daa93e12',
     'sha256:fb44a892188d2e01bcbc295d5119edd97bde2c63ce22f8bedb52e2d5f76d339a',

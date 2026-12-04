@@ -8,6 +8,10 @@ import { frozenSpec, specHandoff, validateSpec } from './spec.js';
 
 const HELPER = readFileSync(path.join(ROOT, 'skills/write-eval/assets/genesis.sh'), 'utf8');
 const TEMPLATE_MARK = 'GENESIS_EDD_TEMPLATE';
+const TRACE_HELPER = 'tests/trace.py';
+const TRACE_CONFIG = 'tests/trace-input.json';
+const TRACE_ENTRY = '#!/bin/sh\nexec python3 -I "$(dirname "$0")/trace.py"\n';
+const traceHelper = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets/trace.py'), 'utf8');
 const MODES = ['live', 'frozen', 'simulated'];
 const RESULTS = ['pass', 'fail', 'unknown'];
 // checks.json 1.1 binds each check to the THEN or AND line it verifies; 1.0
@@ -1288,6 +1292,36 @@ ${[...item.given.map((line) => `GIVEN ${line}`), ...item.when.map((line) => `WHE
 -->
 `;
 
+// This path is supplied by the caller inside the verifier's container. Never
+// infer a host file, bake the trace into an image, or invoke an application.
+function validTracePath(value) {
+  return typeof value === 'string' && path.posix.isAbsolute(value)
+    && !value.endsWith('/') && path.posix.normalize(value) === value
+    && !/[\u0000-\u001f\u007f]/.test(value)
+    && !/^\/logs\/(?:agent|verifier)(?:\/|$)/.test(value);
+}
+
+function tracePackage(directory) {
+  try {
+    if (readJSON(path.join(directory, TRACE_CONFIG)).kind === 'external-json-trace') return true;
+  } catch { /* The generated entry still identifies a missing or malformed descriptor. */ }
+  try { return readFileSync(path.join(directory, 'tests/test.sh'), 'utf8') === TRACE_ENTRY; }
+  catch { return false; }
+}
+
+function writeTracePackage(directory, traceInput, checks) {
+  writeFileSync(path.join(directory, 'environment/Dockerfile'), 'FROM python:3.12-slim\nWORKDIR /app\n', { flag: 'wx' });
+  writeJSON(path.join(directory, TRACE_CONFIG), { kind: 'external-json-trace', path: traceInput });
+  writeFileSync(path.join(directory, TRACE_HELPER), traceHelper(), { flag: 'wx' });
+  const assess = [
+    'def evaluate(trace):',
+    '    """Return {check_id: (status, evidence)} for this scenario."""',
+    ...checks.map((check) => `    # ${check.id}: ${thenKey(check.then)}`),
+    `    raise NotImplementedError("${TEMPLATE_MARK}: implement the Spec checks here")`, '',
+  ].join('\n');
+  writeFileSync(path.join(directory, 'tests/assess.py'), assess, { flag: 'wx' });
+}
+
 // The headings of a package's Task.md, which eval validate names when a
 // package that declares a dependency has none: eval new writes none.
 const TASK_HEADINGS = [
@@ -1364,6 +1398,10 @@ function writeShared(directory, kit) {
 // proved, never confirmed, baselined or run, until `eval rebind` binds it to
 // an export. When the Spec is exported, draft changes nothing.
 export function newEval(repo, name, options = {}) {
+  const traceInput = options.traceInput;
+  if (traceInput !== undefined && !validTracePath(traceInput)) {
+    throw new Error('--trace-input requires an absolute normalized container file path for trusted evidence, outside the agent and verifier log directories.');
+  }
   const frozen = frozenSpec(repo, name);
   const warnings = [];
   let source = frozen.handoff ? { id: frozen.handoff.id, handoff: frozen.handoff.handoff, draft: false } : null;
@@ -1404,9 +1442,11 @@ export function newEval(repo, name, options = {}) {
     mkdirSync(path.join(directory, 'environment'), { recursive: true });
     writeFileSync(path.join(directory, 'task.toml'), taskToml(name, item), { flag: 'wx' });
     writeFileSync(path.join(directory, 'environment/docker-compose.yaml'), sealedCompose, { flag: 'wx' });
-    writeFileSync(path.join(directory, 'instruction.md'), instruction(item), { flag: 'wx' });
+    const input = traceInput ? `${item.when.join('\n')}\n` : instruction(item);
+    writeFileSync(path.join(directory, 'instruction.md'), input, { flag: 'wx' });
     writeShared(directory, kit);
-    writeFileSync(path.join(directory, 'tests/test.sh'), testScript(checks), { flag: 'wx' });
+    if (traceInput) writeTracePackage(directory, traceInput, checks);
+    writeFileSync(path.join(directory, 'tests/test.sh'), traceInput ? TRACE_ENTRY : testScript(checks), { flag: 'wx' });
     chmodSync(path.join(directory, 'tests/test.sh'), 0o755);
     writeJSON(path.join(directory, 'tests/checks.json'), {
       schema_version: '1.1', status: 'confirmed',
@@ -1425,7 +1465,9 @@ export function newEval(repo, name, options = {}) {
   if (ignored) warnings.push(ignored);
   return {
     change: name, spec: source.id, draft: source.draft, directory: root, kit, created, kept, skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
-    note: `Each new package has one gating check per THEN or AND line, whose then names the line and whose expect starts as its text. Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed, and its environment is finished once environment/Dockerfile or a build for main is added. No Task.md is written.${source.draft ? ' The new packages are bound to the Spec draft: they can be validated and proved, and nothing confirms, baselines or runs them until they are bound to an export.' : ''}`,
+    note: traceInput
+      ? `Read each created package's tests/assess.py for its Spec check IDs and requirements. Implement evaluate(trace) there, returning {check_id: ("pass" | "fail" | "unknown", evidence_string)}. The caller supplies read-only JSON at ${traceInput}. The assigned environment, input reader, verdicts and output formats are generated. An agent adapter is separate from trace grading.`
+      : `Each new package has one gating check per THEN or AND line, whose then names the line and whose expect starts as its text. Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed, and its environment is finished once environment/Dockerfile or a build for main is added. No Task.md is written.${source.draft ? ' The new packages are bound to the Spec draft: they can be validated and proved, and nothing confirms, baselines or runs them until they are bound to an export.' : ''}`,
     suggestion: { command: ['eval', 'validate', name, '--repo', repo], why: 'lists what each package still needs before it can run' },
   };
 }
@@ -1462,6 +1504,14 @@ export function sharedCodeMismatches(repo, name, ids) {
     const directory = path.join(root, id);
     const helper = read(path.join(directory, 'tests/genesis.sh'));
     if (helper !== shipped) found.push({ case: id, file: 'tests/genesis.sh', expected: shipped, actual: helper });
+    if (tracePackage(directory)) {
+      const expected = digest(traceHelper());
+      const actual = read(path.join(directory, TRACE_HELPER));
+      if (actual !== expected) found.push({ case: id, file: TRACE_HELPER, expected, actual });
+      const entry = read(path.join(directory, 'tests/test.sh'));
+      const launcher = digest(TRACE_ENTRY);
+      if (entry !== launcher) found.push({ case: id, file: 'tests/test.sh', expected: launcher, actual: entry });
+    }
     const own = byFile(path.join(directory, 'tests/shared'));
     const listed = sharedIn(directory);
     const wanted = listed === null ? kit : Object.fromEntries(Object.entries(kit).filter(([file]) => sharedCovers(listed, file)));
@@ -1555,6 +1605,16 @@ export function syncEval(repo, name, options = {}) {
     if (mismatches.some((entry) => entry.file === 'tests/genesis.sh' || entry.file.startsWith('tests/shared/'))) {
       writeShared(item.directory, kitDir);
       files.push(...mismatches.filter((entry) => entry.file === 'tests/genesis.sh' || entry.file.startsWith('tests/shared/')).map((entry) => entry.file));
+    }
+    if (mismatches.some((entry) => entry.file === TRACE_HELPER)) {
+      writeFileSync(path.join(item.directory, TRACE_HELPER), traceHelper());
+      files.push(TRACE_HELPER);
+    }
+    if (mismatches.some((entry) => entry.file === 'tests/test.sh')) {
+      const launcher = path.join(item.directory, 'tests/test.sh');
+      writeFileSync(launcher, TRACE_ENTRY);
+      chmodSync(launcher, 0o755);
+      files.push('tests/test.sh');
     }
     for (const entry of mismatches.filter((found) => found.file.startsWith('steps/'))) {
       const [, step] = entry.file.split('/');
@@ -3390,6 +3450,15 @@ function validateCase(context, item, fail, warn, issue) {
   const lack = (what, why) => { missing.push(what); detail.push(`${what}: ${why}`); };
   const written = (file) => filled(path.join(directory, file));
   const inputs = steps.length ? steps.map((step) => `steps/${step}/instruction.md`) : ['instruction.md'];
+  if (tracePackage(directory)) {
+    let config;
+    try { config = readJSON(path.join(directory, TRACE_CONFIG)); } catch { /* Invalid below. */ }
+    if (config?.kind !== 'external-json-trace' || !validTracePath(config.path)) fail(`${TRACE_CONFIG} must name the trusted trace's absolute container file path.`);
+    if (list(checks.checks).some((check) => check?.kind && check.kind !== 'verifier')) {
+      fail('An external JSON trace package supports verifier checks. Use an application package for code tests and judges.');
+    }
+    if (!written('tests/assess.py')) fail('tests/assess.py is missing or still the trace template: implement evaluate(trace) for the Spec checks.');
+  }
   const unwritten = inputs.filter((file) => !written(file));
   if (unwritten.length) lack('instruction', `${unwritten.join(', ')} ${unwritten.length === 1 ? 'is' : 'are'} missing or still the template: the exact input the evaluated agent receives`);
   // The sealed docker-compose.yaml `eval new` writes builds nothing by itself.
