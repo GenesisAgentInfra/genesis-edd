@@ -119,16 +119,44 @@ warnings to see that your ids match.
 Every run is appended to `.genesis/edd/<change>/direct/runs.jsonl`, outside
 Git: the runner, its arguments (with `{report}` as written), the exit code,
 the duration, the digest of the report, the code's digest (or, at the base,
-the base commit), each test id's result and the lines. The result also gives
-the end of the runner's stdout and stderr.
+the base commit and `from_project`: each path taken from the project, why
+it was taken and the digest of what it held), each test id's result and the
+lines. The result also gives the end of the runner's stdout and stderr.
 
 - The CLI takes the code's digest before and after the run. A run during
   which the code changed counts for nothing but the budget
   (`discarded: "code_changed_during_run"`). Do not edit while tests run.
-- `--at-base` runs the tests in a temporary checkout of the change's base
-  (`genesis.json` `adoption`, see the agent-spec skill), outside the
-  project, removed afterwards. It is refused when the change records no base
-  (`base_missing`). A test the base does not have is `not_run` there.
+- `--at-base` runs the tests against the base's application code: in a
+  temporary checkout of the change's base (`genesis.json` `adoption`, see
+  the agent-spec skill), outside the project, removed afterwards, into which
+  the CLI copies, from the project as it is now, the file of every test id
+  that names one (the part before the first `::`) and every path given with
+  `--keep PATH`: a file or folder the tests need, such as
+  `tests/conftest.py` or a fixtures folder. A test id that names no file
+  (`CLASSNAME.NAME`, `NAME`) brings no file: give its test file with
+  `--keep`. Paths stay inside the project: none may be absolute, hold `..`,
+  name `.git`, or lead out of the project through a symbolic link, and a
+  folder's symbolic links are copied as written. A copy that fails is
+  refused (`base_overlay_failed`) and not counted.
+- A runner program given as a relative path with a folder in it
+  (`.venv/bin/python`) is the base's when the checkout has it, else the
+  project's (an ignored folder such as `.venv` is not in the checkout); the
+  run records `program_from_project` then. If the project is installed into
+  that environment in editable mode, the tests import the project's current
+  code rather than the base's and pass there: that run shows nothing, it is
+  not wrong.
+- `--keep` takes any path inside the project, and nothing stops it from
+  bringing application code into the base run, which then says little.
+  `loop status` warns about every path base runs took beyond their test
+  files (and the runner program, if it was the project's), and the
+  acceptance view lists them under `taken_at_base`, so the user sees them.
+  Keep only test helpers.
+- It is refused when the change records no base (`base_missing`); `--keep`
+  goes only with `--at-base`.
+
+  So when a change was under way before EDD, run its tests once with
+  `--at-base`. A test written for the change that fails on the base's code
+  and passes now gives its lines test evidence without the user's judgment.
 - `--allow-env NAME` passes one more variable. Pass it only with the user's
   consent.
 - Every run counts against the budget: discarded runs, runs at the base, and
@@ -137,7 +165,9 @@ the end of the runner's stdout and stderr.
   `edd loop budget <change> --direct --runs N --by <name> --ref <where>`.
 
 Other refusals: `runner_unknown`, `tests_missing`, `test_id_invalid`,
-`lines_missing`, `line_unknown`, `env_invalid`, `timeout_invalid` (agent);
+`lines_missing`, `line_unknown`, `env_invalid`, `timeout_invalid`,
+`keep_without_base`, `keep_invalid`, `keep_missing`, `base_overlay_failed`
+(agent);
 `export_changed` (user), when the current export is not the loop's.
 
 ## Evidence

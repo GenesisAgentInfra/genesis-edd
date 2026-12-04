@@ -331,13 +331,16 @@ Direct loop (no eval package, Docker or Harbor)
       otherwise. Refused while an eval loop is live (eval_loop_live), and
       eval confirm and the eval loop start are refused while a direct loop is
       (direct_loop_live). direct.json keeps the loop; a new export ends it.
-  loop tests NAME --run RUNNER --bind LINE[,LINE]=TEST... [--at-base] [--allow-env NAME]...
+  loop tests NAME --run RUNNER --bind LINE[,LINE]=TEST... [--at-base [--keep PATH]...] [--allow-env NAME]...
                   [--timeout SECONDS]
   loop tests NAME --run RUNNER --lines LINE[,LINE] [...] -- TEST [TEST ...]
       Runs the tests in one run: --bind binds each test to its own lines,
       --lines binds every test after -- to every line it names. Runs them
       on this machine, as the user, in the project (or, with --at-base, in a
-      checkout of the change's base outside it), with only
+      checkout of the change's base outside it, with the test files of the
+      test ids and --keep's paths taken from the project as it is now, and a
+      relative runner program such as .venv/bin/python found in the
+      project), with only
       PATH, HOME, LANG, LC_ALL, TMPDIR and the allowed variables, for at most
       900 seconds unless --timeout says otherwise. A LINE is REQ-x:S:N (the
       Nth THEN or AND line of the Sth scenario) or its key. Each test id is
@@ -433,7 +436,7 @@ const OPTIONS = {
       direct: { type: 'boolean' }, runs: { type: 'string' } },
     dispute: { check: { type: 'string' }, evidence: { type: 'string' }, resolve: { type: 'string' }, ruling: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
     tests: { command: { type: 'string' }, 'exit-code': { type: 'string' }, summary: { type: 'string' },
-      direct: { type: 'boolean' }, run: { type: 'string' }, lines: { type: 'string', multiple: true }, bind: { type: 'string', multiple: true }, 'at-base': { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+      direct: { type: 'boolean' }, run: { type: 'string' }, lines: { type: 'string', multiple: true }, bind: { type: 'string', multiple: true }, 'at-base': { type: 'boolean' }, keep: { type: 'string', multiple: true }, 'allow-env': { type: 'string', multiple: true },
       timeout: { type: 'string' } },
   },
   change: {
@@ -499,7 +502,7 @@ function endedByExport(repo, name, result) {
 
 // Options of the direct loop that an eval loop command does not take, and
 // the reverse.
-const DIRECT_ONLY = ['direct', 'runner', 'budget-runs', 'judge', 'runs', 'lines', 'bind', 'at-base', 'allow-env', 'timeout'];
+const DIRECT_ONLY = ['direct', 'runner', 'budget-runs', 'judge', 'runs', 'lines', 'bind', 'at-base', 'keep', 'allow-env', 'timeout'];
 const EVAL_ONLY = { accept: ['run'], tests: ['command', 'exit-code', 'summary'], budget: ['max-iterations', 'max-minutes', 'max-cost'],
   start: ['max-iterations', 'max-minutes', 'max-cost'] };
 function onlyOptions(values, keys, where) {
@@ -522,7 +525,7 @@ function directLoop(repo, name, action, values, tests) {
   onlyOptions(values, EVAL_ONLY[action] ?? [], 'the direct loop');
   if (action === 'start') return startDirect(repo, name, { by: values.by, ref: values.ref, runners: values.runner ?? [], budgetRuns: values['budget-runs'] });
   if (action === 'tests') {
-    return runDirectTests(repo, name, { run: values.run, bind: values.bind ?? [], lines: values.lines ?? [], tests, atBase: values['at-base'] === true, allowEnv: values['allow-env'] ?? [],
+    return runDirectTests(repo, name, { run: values.run, bind: values.bind ?? [], lines: values.lines ?? [], tests, atBase: values['at-base'] === true, keep: values.keep ?? [], allowEnv: values['allow-env'] ?? [],
       timeout: values.timeout === undefined ? undefined : Number(values.timeout) });
   }
   if (action === 'status') return directStatus(repo, name, { full: values.full === true || values.all === true });

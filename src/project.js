@@ -53,6 +53,7 @@ const PREVIOUS_SCHEMA_HASHES = [LEGACY_SCHEMA_HASH, 'sha256:196585c6747f342958a2
   'sha256:2ca194edb19cc4fc87b9d6ef6c58b31f9b75ce49bdde17b970697182d70f89fc', 'sha256:49dafa3760a7df72b9ea34ae9f5eb2479b1f04d7b807146799f2cf35da07743d'];
 const PREVIOUS_SKILL_HASHES = {
   'agent-spec/SKILL.md': [
+    'sha256:f54e5f917d112443af0a8b139f664859a03486381a83b8103c4fc80691f89b3b',
     'sha256:125c0caf12be5e2e0dac8bb9758105173260d842e9cfe144f3b4d38a1ebc7871',
     'sha256:3cf1a64417fefb329d1a099070c461172a6ae2d7d495fa1a1f1cfdb6aaad9fb5',
     'sha256:f75b8f0f8992fdeb62442b8b3c0cbac772c783a4069d9072a43722e0b307c2a5',
@@ -176,6 +177,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:f07a309ace0b4f2b536b7d4ae7edc5b4f17bb497200e733e5e767942c1a65fd6',
     'sha256:e9c49e99f64bdb767bd6eaf4e2417e153a827ef9b96a7ae28fe1db14e744fb41',
     'sha256:0ca9ca5950b07c1f246990dc8233d3896d35fa263fd892c1a866d83a8a323a66',
+  ],
+  'loop-and-implement/references/direct.md': [
+    'sha256:7638e14388654e1c6853dbfadcb650faa85a51b6dcbf0fa67caf25b7ddc5512a',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
