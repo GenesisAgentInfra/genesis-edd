@@ -1,151 +1,74 @@
 ---
 name: write-eval
-description: Turn an exported Genesis EDD Spec, or a valid Spec draft, into Harbor eval task packages, one per acceptance scenario, on top of a project kit that holds the adapter, shared stand-in services and shared verifier code. Every THEN line gets a gating check or is left to the user's judgment. Each package declares its dependencies, is sealed from the network unless it declares a live dependency, reads independent evidence, and is proved by `eval check`. In the light tier that proof is a probe with a do-nothing agent; in the full tier it is author fixtures plus reviewer counterexamples. Use once a Spec exists and before code is evaluated or changed. Running evals and implementing code are other modules.
+description: Turn an exported Genesis EDD Spec or a valid draft into Harbor evaluation packages. Generate the package and its checks from the Spec, then implement the evidence needed for each check. Supports an externally supplied JSON trace or a project that runs an agent.
 ---
 
 # Write Eval
 
-This module builds the test rig for one Spec in the user's application
-repository: one Harbor package per scenario under
-`.genesis/edd/<change>/evals/`, on a project kit, `.genesis/edd/harness/`,
-that holds how the program is started (the adapter), what stands in for its
-dependencies (`environment/`) and the shared verifier code (`verifier/`).
-You design the inputs, environments and verifiers. The CLI scaffolds,
-checks, proves the verifiers through Harbor, and works out readiness,
-coverage and the tier; an author never declares them. Nothing here runs a
-model or the application's adapter. The Spec decides what is expected; code
-and the Map never add or change an expected result.
+The Spec and the requirements it explicitly incorporates define acceptance.
+The CLI binds each scenario and its THEN/AND lines to the package. Use those
+bindings. Consult the project to find evidence, field meanings and a real
+entry point. If an ambiguity or an omitted requirement changes what passes,
+report the gap to the Spec owner and keep that expectation draft.
 
-What you read of this skill and its references in this session you need not
-read again. After the context is compacted, reread only the section of the
-step you are on.
+## Write the first package
 
-## The CLI
+1. Read the requested scenario, the caller's input contract and any existing
+   project kit. Run `edd workflow status <change> --repo <app>`. Here `edd`
+   means `node <absolute path of this installed skill>/scripts/run.mjs`.
+   Use this launcher for every command. Apply a sibling `LOCAL.md` if present.
+2. Create the package using the matching input mode:
+   - **The caller supplies an independent, read-only JSON object at a stated path.**
+     Run `edd eval new <change> --trace-input <absolute-container-path> --repo <app>`.
+     The CLI writes the offline environment, entry point, trace reader and
+     result writers. Open the new `tests/checks.json` and implement
+     `evaluate(trace)` in `tests/assess.py`. Return a mapping from each
+     declared check ID to a pair such as `("pass", "evidence from this trace")`.
+     Use `pass`, `fail` or `unknown`. EDD writes its native reports and
+     a `business.json` / `reward.txt` projection. The reader and result
+     writers already handle invalid input and missing results. A caller
+     supplies the trace when grading. An agent launcher is only needed when
+     a separate operation actually starts the agent.
+   - **The scenario exercises an application.** Run
+     `edd eval new <change> --repo <app>`. Reuse the project's actual adapter,
+     environment and shared readers in `.genesis/edd/harness/`. On first
+     integration bind the real entry point and independent evidence source.
+     Complete the package input, environment and verifier for this scenario;
+     declare each dependency and document how it is provided.
+3. Translate each bound expectation into an observable comparison. Identify
+   the relevant object, what proves the action occurred and what evidence is
+   sufficient. A recorded contradiction can establish a failure even if
+   other fields are missing. Incomplete evidence for a check gives that
+   check `unknown`. Preserve the original requirement text and its scope.
+   Use the scenario's actual input in `instruction.md` if the generated
+   text needs more detail.
+4. Run `edd eval sync <change> --repo <app>`, then
+   `edd eval validate <change> --repo <app>`. Resolve author-owned gaps.
+   Use the named gap, file or field to look up **only its relevant section**
+   below. A report of static validity describes authoring; distinguish it
+   from proof on a trial, integration and user confirmation.
 
-Start the CLI through this skill's own launcher,
-`node <absolute path of this skill>/scripts/run.mjs`; below, `edd` stands for
-that command. To keep it in a shell, define a function,
-`edd() { node "<absolute path>/scripts/run.mjs" "$@"; }`: a variable that
-holds the whole command is one word in zsh and does not run. It never uses a
-CLI on PATH or in the project, and refuses one inside the project it would
-judge (`runtime_inside_project`). A `LOCAL.md` beside this file, when
-present, holds the project's own additions to this skill: read it too.
+When asked only to write the package, report the authored files, validation
+and any remaining gaps at this point. For proof and review, follow the
+workflow's next allowed action and [prove the package](references/prove.md).
+Surface any user-owned decisions and the reviewer's `must_show` information
+before asking for confirmation. Identify manual checks, assumptions,
+dependencies that will go live, and self-reviews. The run-eval skill owns
+application runs.
 
-Every command prints JSON and takes `--repo <app>`. A refusal prints
-`{ error, code, gaps[, must_show] }` and exits 1. Each gap has a `code`, an
-`owner` (`agent` or `user`), a `layer`, a `message`, and the `case`, `path`
-or `digest` involved. A gap the user owns is cleared by the user's decision;
-editing a package does not clear it. `eval review`, `eval check` and
-`workflow status`, among others, print a short shape by default, which
-leaves out what they repeat or echo but nothing of `must_show`,
-`must_decide`, gaps or warnings; `--full` prints the whole result. The JSON
-is on one line unless stdout is a terminal. Every command, flag and gap in
-full: [references/commands.md](references/commands.md).
+## Look up a specific question
 
-## The main path
+| Current question | Reference |
+| --- | --- |
+| Which evidence, expectation, dependency or manual judgment fits this line? | [Judgment](references/judgment.md) |
+| How is a package field represented, including grouped lines or specialized checks? | [Task package](references/task-package.md) |
+| How does a real agent start or supply independently recorded evidence? | [Harbor adapter](references/harbor.md#the-adapter) |
+| How is a verifier result or a missing observation interpreted? | [Three results](references/verifier.md#three-results) |
+| How is a dependency provided, isolated, networked or built? | [Environment](references/environment.md), [live access](references/harbor-live.md), [image builds](references/harbor-images.md) |
+| What does a CLI gap, readiness gate or reviewer request mean? | [Commands](references/commands.md), [readiness](references/readiness.md), [review](references/review.md) |
 
-`edd workflow status <change> --repo <app>` lists the actions allowed now,
-each with its exact command. In the light tier the steps go in this order.
-
-1. **The kit.** When `.genesis/edd/harness/` is missing, write it:
-   `harness.json` naming the adapter, the adapter, `environment/`,
-   `verifier/` and `PROJECT.md` ([harbor.md](references/harbor.md),
-   [verifier.md](references/verifier.md),
-   [examples/reportbot](examples/reportbot/README.md)). A file a second
-   package would repeat belongs in the kit.
-2. **The packages.** `edd eval new <change>` writes one package for each
-   scenario no package names, with one gating check per THEN or AND line.
-   Write each one's `instruction.md`, environment, `tests/test.sh`,
-   `tests/checks.json` (`expect`, `dependencies`, `status`, and optionally
-   `shared`, the kit modules its tests use) and, when it declares a
-   dependency, `Task.md` ([task-package.md](references/task-package.md)).
-   Packages follow the scenarios. When the Spec has several scenarios of
-   one requirement with the same GIVEN, or a scenario for each command
-   under "existing behaviour stays", tell the user before you write
-   packages: agent-spec can merge them in a new export.
-3. **Sync and validate.** `edd eval sync <change>` copies the shipped helper
-   and the kit's `verifier/` into the packages (only the listed modules for
-   a package with `shared`); `edd eval validate <change>`
-   gives `cases`, `coverage`, `then_lines`, `tier`, `gaps` and `warnings`.
-   Fix every gap of yours.
-4. **The probes.** `edd eval check <change>` runs each package with
-   Harbor's nop agent: every gating check but a code test must come out
-   `unknown`. It prints only its final JSON on stdout and takes a few
-   seconds per call, minutes when an image builds: wait for it in one go,
-   with the longest timeout your shell tool allows, or with its stdout
-   redirected to a file you read once it has exited. Do not poll it. In the
-   light tier an author fixture is optional: write one only for a reason you
-   state, such as proving that the verifier reads its evidence.
-5. **The baseline.** Write `.genesis/edd/<change>/baseline-expectations.json`,
-   one entry per check, `{ "case", "check", "expected": "fail" | "pass" |
-   "any", "reason" }`, from what the change does, then record the baseline
-   with the command `workflow status` gives (`edd run start <change>
-   --baseline --expect <that file>`). A line whose checks fail there as
-   expected is, as a rule, proved able to fail. A base record that ended in
-   an execution error is not a baseline: fix what failed, usually the
-   adapter. The run-eval skill owns runs; read its references only when a
-   record looks wrong.
-6. **The counterexamples.** `edd eval review <change>` lists in
-   `reviewer_brief.lines` only the lines still without a proof. A reviewer
-   in a fresh context gets `reviewer_brief` and nothing else, writes a
-   counterexample for each of those lines without reading the verifier, and
-   `edd eval check <change>` proves them
-   ([review.md](references/review.md#which-lines-need-a-counterexample)).
-7. **The verdicts.** The reviewer then reads the verifier and answers every
-   line into `.genesis/edd/<change>/review.json`, written from the template
-   `edd eval review <change> --template <file>` writes (an absolute path
-   outside the project, in a temporary folder; the CLI refuses one inside
-   it). The user's confirmation follows, in run-eval.
-
-In the full tier every line a program checks needs a reviewer's
-counterexample, and a check that asserts absence or belongs to a package
-with a live dependency a fixture that leaves it `unknown` with the scenario
-run and its evidence missing, before a package is ready; the baseline comes
-after them. In a new project every line needs a counterexample.
-[references/readiness.md](references/readiness.md) gives every condition,
-the tiers and the new project.
-
-A failed `eval check`: a fixture that got another result points at the
-verifier, the environment or the fixture script; a counterexample that does
-not fail, at the verifier; a probe that judged a result, at a verifier that
-decides without evidence of the run. Read
-`checks/<case>/<fixture>/logs` and `checks/<case>/_probe/logs`, which are
-kept for a trial that did not get what it expects.
-
-## What the user must hear
-
-While you write packages, say these as they come up: a line you leave to
-the user, and why; an expectation the Spec does not state; a scenario whose
-result depends on a live dependency; that a package with a live dependency
-can reach any host during a trial, and which host variables its runs need
-the user to allow; that a stand-in model tests the code around the model,
-not its answers; whether a counterexample or a verdict comes from a
-self-review. Before the user confirms the checks, `eval review`'s
-`must_show` must be in front of them. Keep three things apart: a
-`confirmed` package status, the user's confirmation of the checks, and a
-runnable package. The wording and the number of messages are yours.
-
-## References
-
-- [judgment.md](references/judgment.md): expectations, absence, lines no
-  program can judge, code tests, dependencies, evidence, kit or package, and
-  the full list of what the user must hear.
-- [task-package.md](references/task-package.md): the layout and
-  `checks.json`. Its parts on multi-step packages, judges, code tests and
-  checks.json 1.0 matter only to a package that uses them.
-- [harbor.md](references/harbor.md): a trial, the environment, the adapter;
-  [harbor-live.md](references/harbor-live.md) for the network and host
-  variables of a live dependency; [harbor-images.md](references/harbor-images.md)
-  for builds. [verifier.md](references/verifier.md): `tests/test.sh` and
-  fixtures. Every package needs harbor.md and verifier.md.
-- [environment.md](references/environment.md): how each external dependency
-  is provided.
-- [review.md](references/review.md): the reviewer's part.
-- [commands.md](references/commands.md) and
-  [readiness.md](references/readiness.md): every command, gap and condition.
-- [examples/reportbot](examples/reportbot/README.md): a complete kit with two
-  packages; [assets/record.py](assets/record.py): a recorder for lines about
-  the program's reply.
+The [Reportbot example](examples/reportbot/README.md) shows an application
+kit and two packages if a specific integration detail needs an example.
 
 ## Rules
 

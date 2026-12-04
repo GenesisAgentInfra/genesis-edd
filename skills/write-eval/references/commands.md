@@ -66,7 +66,7 @@ own additions to this skill. Read it too. `init` never writes or changes it.
 
 ## The commands
 
-- `edd eval new <change> [--draft]` writes one package for each scenario that
+- `edd eval new <change> [--draft] [--trace-input PATH]` writes one package for each scenario that
   no package names. A new package gets these:
   - one gating check per THEN or AND line, whose `then` is the line and whose
     `expect` starts as its text;
@@ -75,6 +75,20 @@ own additions to this skill. Read it too. `init` never writes or changes it.
   - an `instruction.md` template;
   - a `tests/test.sh` template;
   - the shipped helper and a copy of the kit's `verifier/`.
+
+  Supply `--trace-input /path/in/container.json` when the caller supplies a
+  trusted JSON object read-only at that container path. New packages get a
+  sealed Python environment, an instruction from the scenario's WHEN, a
+  verifier entry point and an editable `tests/assess.py`. Implement
+  `evaluate(trace)` there, returning each Spec check ID mapped to
+  `(result, evidence)`. The runner reads `tests/checks.json` for the ordered
+  checks and writes EDD's `check-results.json` and `reward.json` plus
+  `business.json` and `reward.txt` in the verifier output directory.
+  `eval sync` restores the shipped `tests/test.sh` launcher and
+  `tests/trace.py` runner if either is missing or changed. Only
+  `tests/assess.py` implements the scenario's grading rules.
+  Supply evidence in a verifier-controlled path outside `/logs/agent` and `/logs/verifier`.
+  Live-agent integration still requires a separately configured adapter.
 
   It starts the kit's `PROJECT.md` when there is none. It never rewrites an
   existing package and never renames a folder: a scenario inserted before
