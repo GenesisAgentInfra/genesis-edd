@@ -81,8 +81,9 @@ Send one message, and let the user answer it once. It holds:
   result stays out; a business question you cannot settle stays in
   `open_questions`. The other scenarios: one line each with its requirement.
 - **The path you recommend**, direct or eval, with the one or two signals
-  that decide it and a rough estimate of what each path takes, marked as
-  your estimate. Recommend the eval path when the behaviour depends on an
+  that decide it and a rough estimate of what each path takes in time and
+  in tokens, marked as your estimate. Never give it in money: what tokens
+  cost depends on each user's model provider. Recommend the eval path when the behaviour depends on an
   external environment, the program calls a model or is otherwise not
   deterministic, the code is long-lived and many people change it, or the
   reviewer cannot read code; otherwise the direct path. Never pick for the
