@@ -1869,6 +1869,21 @@ function readCase(call, item, checks, result) {
     summary: { id: item.id, execution, gating: { pass: count('pass'), fail: count('fail'), unknown: count('unknown') }, usage } };
 }
 
+// Observations returned with --result. Only this invocation's completed
+// evidence determines the business checks; the run's comparison and its
+// acceptance status are reported separately by the ordinary run summary.
+function caseResult(directory, outcome) {
+  const { gating } = outcome.summary;
+  let verdict = 'unknown';
+  if (gating.fail > 0) verdict = 'fail';
+  else if (outcome.execution.status === 'completed' && gating.pass > 0 && gating.unknown === 0) verdict = 'pass';
+  return { ...outcome.summary, business_verdict: verdict, checks: outcome.results,
+    trials: outcome.attempts.map(({ attempt, trial, status, reason, results, reward, rewards }) => ({
+      attempt, status, ...(reason ? { reason } : {}), results, reward, ...(rewards ? { rewards } : {}),
+      trial_result: trial ? path.join(directory, outcome.id, trial, 'result.json') : null,
+    })) };
+}
+
 // Whether a package's gating checks failed in an attempt that completed: a
 // failure of the code, not of an agent or harness that stopped.
 const failedValidly = (outcome, checks) => {
@@ -3897,7 +3912,8 @@ function recordRun(repo, name, options, held) {
     ...(options.affected ? { summary: `ran ${outcomes.length} of ${outcomes.length + skipped.length} packages; ${skipped.length} not run; this is not a pass`,
       not_run: notRun, affected: affectedNow } : {}),
     is_baseline: record.is_baseline, baseline: record.baseline, base_run: record.base_run ?? null, baseline_unavailable_reason: record.baseline_unavailable_reason,
-    cases: record.cases, skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
+    cases: options.result ? outcomes.map((outcome) => caseResult(directory, outcome)) : record.cases,
+    skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
     ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
     host_env: record.host_env, ...(record.live_withheld ? { live_withheld: record.live_withheld } : {}), ...(approval ? { cost_approval: approval } : {}),
     ...(identity ? { build_digest: buildDigest, identity: identityFacts(identity.identities) } : {}),
