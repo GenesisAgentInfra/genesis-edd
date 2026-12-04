@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { baseLine } from './base.js';
@@ -424,10 +424,19 @@ function whyOf(entry) {
 // The view the user accepts on: the lines with what holds each, what the
 // change leaves outside the Spec, and the code. Its digest is the `shown`
 // an acceptance records.
-function acceptanceView(loop, states, outside, current) {
+function acceptanceView(loop, states, outside, current, runs = []) {
+  const taken = keptAtBase(runs);
   return { export: loop.export?.id ?? null, code_digest: current,
     lines: states.map((entry) => ({ line: entry.line, then: entry.then, classification: entry.classification, tests: entry.tests.map((test) => test.id),
-      ...(entry.delegated ? { shown_as: DELEGATED } : {}) })), outside_spec: outside };
+      ...(entry.delegated ? { shown_as: DELEGATED } : {}) })), outside_spec: outside, ...(taken.length ? { taken_at_base: taken } : {}) };
+}
+
+// What runs at the base took from the project beyond their test files: the
+// --keep paths, and the runner program when the checkout lacked it.
+function keptAtBase(runs) {
+  const usable = runs.filter((run) => run.base_commit && !run.discarded);
+  return [...new Set(usable.flatMap((run) => (run.from_project ?? []).filter((entry) => entry.from === 'keep').map((entry) => entry.path))
+    .concat(usable.some((run) => run.program_from_project) ? ['the runner program'] : []))];
 }
 
 // The sentence that says what an acceptance rests on. Never more.
@@ -467,6 +476,7 @@ function boundIds(run) {
 
 // A short summary of a run, as results list it.
 const runSummary = (run) => ({ id: run.id, at: run.at, runner: run.runner, ...(run.base_commit ? { base_commit: run.base_commit } : { code_digest: run.code_digest }),
+  ...(Array.isArray(run.from_project) ? { from_project: run.from_project.map((entry) => entry.path ?? entry), ...(run.program_from_project ? { program_from_project: true } : {}) } : {}),
   exit_code: run.exit_code, tests: run.tests, lines: run.line_ids ?? [], ...(isRecord(run.bindings) ? { bound: boundIds(run) } : {}), ...(run.discarded ? { discarded: run.discarded } : {}), ...(run.report_missing ? { report_missing: true } : {}),
   ...(run.timed_out ? { timed_out: true } : {}) });
 
@@ -578,6 +588,99 @@ function checkoutOf(repo, commit) {
   return { folder, remove };
 }
 
+// The project files a run at the base takes from the project as it is now,
+// so the tests written for the change run against the base's application
+// code: the file of every test id that names one (the part before the first
+// ::, when it is a file of the project) and every path given with keep
+// (a file or a folder, for test helpers such as conftest.py). A path is
+// relative to the project, normalised with / and taken only when it stays
+// inside the project once symbolic links are followed; no segment may be
+// empty, . or .., or .git in any case, and a folder may hold no symbolic
+// link that is absolute or leaves the project.
+// { paths: [{ path, from: 'test'|'keep' }], missing, invalid }.
+function overlayPaths(repo, tests, keep) {
+  const root = realpathSync(repo);
+  const within = (full) => full === root || full.startsWith(`${root}${path.sep}`);
+  const normal = (text) => {
+    const slashed = String(text).trim().split('\\').join('/').replace(/\/+$/, '');
+    if (!slashed || slashed.startsWith('/') || /^[A-Za-z]:/.test(slashed)) return null;
+    const parts = slashed.split('/');
+    if (parts.some((part) => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) return null;
+    return parts.join('/');
+  };
+  const linksStay = (full) => {
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      const target = readlinkSync(full);
+      if (path.isAbsolute(target)) return false;
+      try { return within(realpathSync(full)); } catch { return false; }
+    }
+    if (!stat.isDirectory()) return true;
+    return readdirSync(full).every((child) => child.toLowerCase() !== '.git' && linksStay(path.join(full, child)));
+  };
+  // { full } of a path inside the project, { missing: true }, or null (invalid).
+  const resolve = (relative) => {
+    if (!relative) return null;
+    const full = path.join(root, relative);
+    if (!existsSync(full)) {
+      let parent = path.dirname(full);
+      while (!existsSync(parent)) parent = path.dirname(parent);
+      return within(realpathSync(parent)) ? { missing: true } : null;
+    }
+    return within(realpathSync(full)) && linksStay(full) ? { full } : null;
+  };
+  const paths = [];
+  const missing = [];
+  const invalid = [];
+  const add = (relative, from) => { if (!paths.some((entry) => entry.path === relative)) paths.push({ path: relative, from }); };
+  for (const id of tests) {
+    const relative = id.includes('::') ? normal(id.slice(0, id.indexOf('::'))) : null;
+    const found = relative ? resolve(relative) : null;
+    if (found?.full && lstatSync(found.full).isFile()) add(relative, 'test');
+  }
+  for (const entry of keep) {
+    const relative = normal(entry);
+    const found = resolve(relative);
+    if (!found) invalid.push(entry);
+    else if (found.missing) missing.push(entry);
+    else add(relative, 'keep');
+  }
+  return { paths: paths.sort((a, b) => a.path.localeCompare(b.path)), missing, invalid };
+}
+
+// What a base run took from the project: each path with the digest of what
+// it held (a file's content; a folder's files, by path and content).
+function overlayDigests(repo, paths) {
+  const contentOf = (full, relative) => {
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) return [`${relative} -> ${readlinkSync(full)}`];
+    if (stat.isDirectory()) return readdirSync(full).sort().flatMap((child) => contentOf(path.join(full, child), `${relative}/${child}`));
+    return [`${relative} ${digest(readFileSync(full))}`];
+  };
+  return paths.map((entry) => ({ path: entry.path, from: entry.from, digest: digest(contentOf(path.join(repo, entry.path), entry.path).join('\n')) }));
+}
+
+// Copies the overlay paths from the project into the base checkout, symbolic
+// links as they are written (relative links then point into the checkout).
+function overlay(repo, folder, paths) {
+  for (const { path: relative } of paths) {
+    const target = path.join(folder, relative);
+    mkdirSync(path.dirname(target), { recursive: true });
+    cpSync(path.join(repo, relative), target, { recursive: true, force: true, verbatimSymlinks: true });
+  }
+}
+
+// The runner's program, as spawned: a relative path with a folder in it
+// (.venv/bin/python) that the folder the run happens in lacks is the
+// project's, so a run in the base checkout, which lacks ignored folders such
+// as .venv, still finds it; one the checkout has (a tracked script) is the
+// base's. The recorded argv keeps it as written. { program, fromProject }.
+function programOf(repo, program, cwd) {
+  if (path.isAbsolute(program) || !/[\\/]/.test(program)) return { program, fromProject: false };
+  if (cwd !== repo && existsSync(path.join(cwd, program))) return { program: path.join(cwd, program), fromProject: false };
+  return { program: path.join(repo, program), fromProject: cwd !== repo };
+}
+
 const tail = (text) => (typeof text === 'string' && text.length > 2000 ? `…${text.slice(-2000)}` : text ?? '');
 
 // The runner runs in a process group of its own, under a small Node process
@@ -631,7 +734,9 @@ function runRunner(argv, { cwd, env, seconds }) {
 // loop tests (direct): runs the project's tests with a runner of the loop,
 // on the code now or, with atBase, on a checkout of the base, and records
 // what each test id came to. options: { run, bind, lines, tests, atBase,
-// allowEnv, timeout (seconds) }. bind (LINE[,LINE]=TEST, repeatable) binds
+// keep, allowEnv, timeout (seconds) }. At the base the run takes the test
+// files (and keep's paths) from the project as it is now, so the change's
+// tests run against the base's application code. bind (LINE[,LINE]=TEST, repeatable) binds
 // each test to its own lines; lines binds the tests given after -- to every
 // line it names. One run can do both.
 export function runDirectTests(repo, name, options = {}) {
@@ -674,6 +779,11 @@ export function runDirectTests(repo, name, options = {}) {
   if (!(timeout > 0)) gaps.push(gap('timeout_invalid', 'agent', '--timeout is a number of seconds.'));
   const base = loop.base?.base_commit ?? null;
   if (options.atBase && !base) gaps.push(gap('base_missing', 'agent', 'This change records no base (genesis.json adoption), so there is no base to run the tests at.', {}, 'code'));
+  const keep = (Array.isArray(options.keep) ? options.keep : options.keep ? [options.keep] : []).map((entry) => String(entry)).filter((entry) => entry.trim());
+  if (keep.length && !options.atBase) gaps.push(gap('keep_without_base', 'agent', '--keep names project files a run at the base takes from the project as it is now; it goes with --at-base.'));
+  const overlaid = options.atBase ? overlayPaths(repo, tests, keep) : { paths: [], missing: [], invalid: [] };
+  if (overlaid.invalid.length) gaps.push(gap('keep_invalid', 'agent', `--keep takes paths inside the project, relative to it, outside .git: ${overlaid.invalid.join(', ')}.`));
+  if (overlaid.missing.length) gaps.push(gap('keep_missing', 'agent', `--keep names paths the project does not have: ${overlaid.missing.join(', ')}.`));
   const { spent } = readRunRecords(repo, name, loop);
   const budget = budgetFacts(loop, spent);
   if (budget.used >= budget.runs) {
@@ -684,22 +794,33 @@ export function runDirectTests(repo, name, options = {}) {
   localRecords(repo, name);
   const reportFolder = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-report-'));
   const report = path.join(reportFolder, 'report.xml');
-  const argv = [...runner.map((entry) => entry.split(REPORT).join(report)), ...tests];
+  const filled = [...runner.map((entry) => entry.split(REPORT).join(report)), ...tests];
   let checkout = null;
   const before = options.atBase ? null : codeNow(repo);
+  const taken = options.atBase ? overlayDigests(repo, overlaid.paths) : [];
   const started = Date.now();
   let spawned;
+  let program = { program: filled[0], fromProject: false };
+  let xml = null;
   try {
-    if (options.atBase) checkout = checkoutOf(repo, base);
-    spawned = runRunner(argv, { cwd: checkout ? checkout.folder : repo, env: runnerEnvironment(allowed), seconds: timeout });
+    if (options.atBase) {
+      checkout = checkoutOf(repo, base);
+      try {
+        overlay(repo, checkout.folder, overlaid.paths);
+      } catch (error) {
+        throw refuseOne(gap('base_overlay_failed', 'agent', `The base checkout could not take ${overlaid.paths.map((entry) => entry.path).join(', ')} from the project: ${error.message}. Nothing ran and no run is counted.`, {}, 'machine'));
+      }
+    }
+    const cwd = checkout ? checkout.folder : repo;
+    program = programOf(repo, filled[0], cwd);
+    spawned = runRunner([program.program, ...filled.slice(1)], { cwd, env: runnerEnvironment(allowed), seconds: timeout });
+    try { xml = readFileSync(report, 'utf8'); } catch { /* no report */ }
   } finally {
     checkout?.remove();
+    rmSync(reportFolder, { recursive: true, force: true });
   }
   const duration = Math.round((Date.now() - started) / 100) / 10;
   const after = options.atBase ? null : codeNow(repo);
-  let xml = null;
-  try { xml = readFileSync(report, 'utf8'); } catch { /* no report */ }
-  rmSync(reportFolder, { recursive: true, force: true });
   const parsed = xml === null ? null : parseJUnit(xml);
   const reportMissing = xml === null || !parsed.readable;
   const outcomes = Object.fromEntries(tests.map((id) => [id, reportMissing ? 'not_run' : testOutcome(parsed.cases, id)]));
@@ -710,7 +831,8 @@ export function runDirectTests(repo, name, options = {}) {
   const fields = {
     loop: loop.id, at: new Date(started).toISOString(),
     ...(options.atBase ? { base_commit: base } : { code_digest: before.digest, commit: before.snapshot.commit ?? null }),
-    runner: options.run.trim(), argv: [...runner, ...tests], cwd: options.atBase ? 'base checkout' : 'project', exit_code: spawned.status ?? null,
+    runner: options.run.trim(), argv: [...runner, ...tests], cwd: options.atBase ? 'base checkout' : 'project',
+    ...(options.atBase ? { from_project: taken, ...(program.fromProject ? { program_from_project: true } : {}) } : {}), exit_code: spawned.status ?? null,
     ...(spawned.signal ? { signal: spawned.signal } : {}), ...(timedOut ? { timed_out: true } : {}), ...(spawned.interrupted ? { interrupted: true } : {}),
     ...(spawned.start_error ? { start_error: spawned.start_error } : {}),
     duration_s: duration, report_digest: xml === null ? null : digest(xml), tests: results, ...(unmatchedIds.length ? { unmatched: unmatchedIds } : {}),
@@ -742,13 +864,15 @@ export function directStatus(repo, name, { full = false } = {}) {
   const state = stateOf(repo, name, loop);
   const counts = Object.fromEntries(CLASSES.map((key) => [key, state.states.filter((entry) => entry.classification === key).length]));
   const exceptions = state.states.filter((entry) => entry.classification !== 'test_evidence').map((entry) => ({ ...entry, why: whyOf(entry) }));
-  const view = acceptanceView(loop, state.states, state.outside, state.code.digest);
+  const view = acceptanceView(loop, state.states, state.outside, state.code.digest, state.runs);
   const outdated = state.accepted ? state.accepted.code_digest !== state.code.digest : false;
   const frozen = frozenSpec(repo, name);
   const warnings = [];
   if (frozen.handoff?.id !== loop.export?.id) warnings.push(`The current export is not ${short(loop.export?.id)}, the one this direct loop runs on.`);
   const discarded = state.runs.filter((run) => run.discarded).length;
   if (discarded) warnings.push(`${plural(discarded, 'run')} of this loop counted for nothing: the code changed while they ran.`);
+  const taken = keptAtBase(state.runs);
+  if (taken.length) warnings.push(`Runs at the base took more than their test files from the project as it is now: ${taken.join(', ')}. A failure there counts as seen failing; if one of these is application code, that failure says little.`);
   if (state.broken.length) warnings.push(`direct/${RUNS_FILE} has lines that are not runs as the CLI records them (${state.broken.join(', ')}): they count for nothing.`);
   if (state.problems.length) warnings.push(`direct.json was changed outside the CLI: ${state.problems.join('; ')}. No more runs or an acceptance are recorded for this loop (direct_record_changed); the user ends it and starts a new one.`);
   const judgment = state.states.filter((entry) => entry.classification === 'needs_judgment');
@@ -820,7 +944,7 @@ export function acceptDirect(repo, name, options = {}) {
   const evidenceTests = new Set(state.states.filter((entry) => entry.classification === 'test_evidence').flatMap((entry) => entry.tests.map((test) => test.id)));
   const usedRuns = usable.filter((run) => Object.keys(run.tests).some((id) => evidenceTests.has(id)
     && ((!run.base_commit && run.code_digest === current) || run.tests[id] === 'failed')));
-  const view = acceptanceView(loop, state.states, state.outside, current);
+  const view = acceptanceView(loop, state.states, state.outside, current, state.runs);
   let earlier = [];
   try {
     const previous = existsSync(acceptedFile(repo, name)) ? readJSON(acceptedFile(repo, name)) : null;
@@ -836,7 +960,7 @@ export function acceptDirect(repo, name, options = {}) {
       ...(judged.has(entry.line) && ['failing', 'not_run'].includes(entry.classification) ? { overrode: entry.classification } : {}),
       ...(entry.delegated ? { shown_as: DELEGATED } : {}) })),
     runs: usedRuns.map((run) => ({ id: run.id, runner: run.runner, argv: run.argv, report_digest: run.report_digest, tests: run.tests,
-      ...(run.base_commit ? { base_commit: run.base_commit } : { code_digest: run.code_digest }) })),
+      ...(run.base_commit ? { base_commit: run.base_commit, from_project: run.from_project ?? [], ...(run.program_from_project ? { program_from_project: true } : {}) } : { code_digest: run.code_digest }) })),
     outside_spec: state.outside, shown: digest(JSON.stringify(view)), by: options.by.trim(), ref: options.ref.trim(), at,
     strength: { sentence: strengthOf(state.states, new Set([...judged].filter(([, verdict]) => verdict === 'pass').map(([line]) => line))), note: SEEN_FAILING_NOTE },
   };

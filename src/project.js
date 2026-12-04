@@ -173,6 +173,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:e9c49e99f64bdb767bd6eaf4e2417e153a827ef9b96a7ae28fe1db14e744fb41',
     'sha256:0ca9ca5950b07c1f246990dc8233d3896d35fa263fd892c1a866d83a8a323a66',
   ],
+  'loop-and-implement/references/direct.md': [
+    'sha256:7638e14388654e1c6853dbfadcb650faa85a51b6dcbf0fa67caf25b7ddc5512a',
+  ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
     'sha256:fed6186d87e5e8b7682cb726639ae9337248b3284834f4a5ba4f5c3df64005a3',

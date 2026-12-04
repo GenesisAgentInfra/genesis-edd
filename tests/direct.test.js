@@ -6,7 +6,7 @@
 // what each test id comes to, so changing it changes the code.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,7 +24,7 @@ import {
 import { inLoop } from './helpers/loop.js';
 
 const RUNNER_SCRIPT = String.raw`import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const [report, ...ids] = process.argv.slice(2);
 const outcomes = JSON.parse(readFileSync('app/outcomes.json', 'utf8'));
 if (outcomes.$hang) {
@@ -42,6 +42,8 @@ for (const id of ids) {
   if (id.startsWith('env:')) outcome = process.env[id.slice(4)] === undefined ? 'fail' : 'pass';
   if (id.startsWith('flaky:')) outcome = process.env.FLAKY === 'fail' ? 'fail' : 'pass';
   if (outcome === 'absent') continue;
+  // A test whose file the folder lacks is not collected, as a real runner would not.
+  if (outcomes.$require_files && id.includes('::') && !existsSync(id.split('::')[0])) continue;
   if (outcome === 'fail' || outcome === 'error') failed = true;
   const parts = id.includes('::') ? id.split('::') : ['', id];
   const file = parts[0];
@@ -56,6 +58,7 @@ const RUNNER = `unit=${JSON.stringify([process.execPath, 'tools/junit-runner.mjs
 const [L1, L2, L3] = ['REQ-submit-failure:1:1', 'REQ-submit-success:1:1', 'REQ-submit-success:1:2'];
 const T_FAILURE = 'tests/test_notify.py::test_failure';
 const T_SUCCESS = 'tests/test_notify.py::test_success_one';
+const T_NEW = 'tests/test_new.py::test_overdue';
 const REVISED = SPECS.two.replace('revision: 1', 'revision: 2');
 const codes = (gaps) => (gaps ?? []).map((entry) => entry.code);
 const gapOf = (error, code) => error.gaps.find((entry) => entry.code === code);
@@ -602,4 +605,91 @@ test('one run binds each test to its own lines with --bind: two runs, before and
   const viaCli = cli(['loop', 'tests', CHANGE, '--run', 'unit', '--bind', `${L1}=${T_FAILURE}`, '--repo', repo]);
   assert.equal(viaCli.status, 0, viaCli.stderr || viaCli.stdout);
   assert.deepEqual(JSON.parse(viaCli.stdout).run.bound, { [T_FAILURE]: [L1] });
+});
+
+test('at the base, the change\'s test files and --keep paths come from the project as it is now, and a relative runner program is the project\'s', (t) => {
+  const { repo, base } = directProject(t, { branch: true, baseOutcomes: { $require_files: true, [T_NEW]: 'fail' }, outcomes: { $require_files: true } });
+  // The change's test file and helper exist only on the branch; the runner's
+  // program sits in an ignored folder, as a virtual environment does.
+  mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  writeFileSync(path.join(repo, 'tests/test_new.py'), 'test file of the change\n');
+  writeFileSync(path.join(repo, 'tests/helper.txt'), 'helper\n');
+  writeFileSync(path.join(repo, '.gitignore'), '.venv/\n');
+  commit(repo, 'Write the change tests');
+  mkdirSync(path.join(repo, '.venv/bin'), { recursive: true });
+  symlinkSync(process.execPath, path.join(repo, '.venv/bin/node'));
+  startDirect(repo, CHANGE, { ...CONSENT, runners: [`unit=${JSON.stringify(['.venv/bin/node', 'tools/junit-runner.mjs', '{report}'])}`] });
+  assert.equal(readDirect(repo, CHANGE).base.base_commit, base);
+
+  // The base lacks tests/test_new.py; the run takes it from the project, so the
+  // test is collected and fails on the base's code.
+  const atBase = runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], atBase: true });
+  assert.equal(atBase.run.start_error, undefined, JSON.stringify(atBase.run));
+  assert.deepEqual(atBase.run.from_project, ['tests/test_new.py']);
+  const recorded = JSON.parse(readFileSync(path.join(repo, '.genesis/edd', CHANGE, 'direct/runs.jsonl'), 'utf8').trim().split('\n')[0]).from_project;
+  assert.deepEqual(recorded.map(({ path: file, from }) => [file, from]), [['tests/test_new.py', 'test']]);
+  assert.match(recorded[0].digest, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(atBase.run.program_from_project, true, 'the checkout has no .venv, so the program is the project\'s');
+  assert.equal(atBase.run.tests[T_NEW], 'failed');
+  // --keep takes a helper the tests need from the project too.
+  const kept = runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], atBase: true, keep: ['tests/helper.txt'] });
+  assert.equal(kept.run.tests[T_NEW], 'failed');
+  assert.deepEqual(kept.run.from_project, ['tests/helper.txt', 'tests/test_new.py']);
+  assert.equal(git(repo, ['worktree', 'list']).split('\n').length, 1);
+  runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`] });
+  const status = directStatus(repo, CHANGE, { full: true });
+  assert.equal(lineOf(status, L1).classification, 'test_evidence');
+  assert.equal(lineOf(status, L1).tests[0].seen_failing, true);
+  // The recorded argv keeps the program as written, so the run is not counted as forged.
+  assert.equal(status.runs.used, 3);
+  assert.deepEqual(status.runs.broken ?? [], []);
+  // What the base runs took beyond their test files is shown, and is part of what the user accepts on.
+  assert.ok(status.warnings.some((warning) => warning.includes('tests/helper.txt') && warning.includes('the runner program')), JSON.stringify(status.warnings));
+
+  refused(() => runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], keep: ['tests/helper.txt'] }), 'keep_without_base', 'agent');
+  refused(() => runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], atBase: true, keep: ['../outside'] }), 'keep_invalid', 'agent');
+  refused(() => runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], atBase: true, keep: ['tests/nope.txt'] }), 'keep_missing', 'agent');
+  const accepted = acceptDirect(repo, CHANGE, { ...CONSENT, judge: [`${L2}=pass`, `${L3}=pass`] });
+  const record = readJSON(path.join(repo, '.genesis/edd', CHANGE, 'direct-accepted.json'));
+  assert.ok(record.runs.some((entry) => entry.base_commit && entry.from_project.some((taken) => taken.path === 'tests/helper.txt' && taken.from === 'keep')), JSON.stringify(record.runs));
+  assert.ok(accepted);
+});
+
+test('a base run refuses paths that leave the project or name .git, copies relative links as written, prefers a program the base has, and refuses a failed copy without counting it', (t) => {
+  const { repo, base } = directProject(t, { branch: true, baseOutcomes: { $require_files: true, [T_NEW]: 'fail' }, outcomes: { $require_files: true } });
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(path.join(outside, 'secret.txt'), 'secret\n');
+  mkdirSync(path.join(repo, 'tests/fix'), { recursive: true });
+  writeFileSync(path.join(repo, 'tests/test_new.py'), 'test file of the change\n');
+  writeFileSync(path.join(repo, 'app/data.txt'), 'NEW app data\n');
+  symlinkSync('../../app/data.txt', path.join(repo, 'tests/fix/data.txt'));
+  symlinkSync(outside, path.join(repo, 'outlink'));
+  commit(repo, 'Write the change tests');
+  start(repo);
+  const refusedKeep = (keep, code) => refused(() => runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], atBase: true, keep: [keep] }), code, 'agent');
+  for (const keep of ['outlink/secret.txt', './.git', '.GIT', '.git/hooks', 'tests/../app', '/etc/hosts', 'C:\\x']) refusedKeep(keep, 'keep_invalid');
+  // A test id naming a file through a link that leaves the project takes nothing.
+  const throughLink = runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=outlink/secret.txt::t`], atBase: true });
+  assert.deepEqual(throughLink.run.from_project, []);
+
+  // A folder with a relative link is copied with the link as written, so it reads the base's file.
+  const folder = runDirectTests(repo, CHANGE, { run: 'unit', bind: [`${L1}=${T_NEW}`], atBase: true, keep: ['tests/fix/'] });
+  assert.deepEqual(folder.run.from_project, ['tests/fix', 'tests/test_new.py']);
+  // The runner (node, absolute) needed nothing from the project.
+  assert.equal(folder.run.program_from_project, undefined);
+  assert.equal(git(repo, ['worktree', 'list']).split('\n').length, 1);
+
+  // A path that is a file at the base and a folder now cannot be copied: refused, nothing counted or left behind.
+  const used = directStatus(repo, CHANGE).runs.used;
+  const reports = () => readdirSync(os.tmpdir()).filter((entry) => entry.startsWith('genesis-edd-report-')).length;
+  const reportsBefore = reports();
+  rmSync(path.join(repo, 'app/outcomes.json'));
+  mkdirSync(path.join(repo, 'app/outcomes.json'));
+  writeFileSync(path.join(repo, 'app/outcomes.json/inner.txt'), 'x\n');
+  refusedKeep('app/outcomes.json', 'base_overlay_failed');
+  assert.equal(directStatus(repo, CHANGE).runs.used, used);
+  assert.equal(git(repo, ['worktree', 'list']).split('\n').length, 1);
+  assert.equal(reports(), reportsBefore);
+  assert.equal(base.length, 40);
 });
