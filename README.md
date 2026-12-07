@@ -1,32 +1,46 @@
-# Genesis EDD: an open-source framework for eval-driven development of software products
+<p align="center">
+  <img src="assets/readme/favicon.svg" alt="Genesis icon" width="52" height="52" align="middle">&nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/wordmark-dark.svg">
+    <img src="assets/readme/wordmark-light.svg" alt="Genesis EDD" width="390" align="middle">
+  </picture>
+</p>
 
-Genesis EDD is a **spec-driven development** plugin for Claude Code and Codex.
+<h1 align="center">Turn your spec into evals.<br>See what your agent's change fixed.</h1>
 
-When a coding agent says a change is done, you mostly have to take its word
-for it. With Genesis EDD, you describe what a feature should do, and the
-agent turns that into acceptance tests before it touches the code. It runs
-the same tests before and after the change, so you can see what got fixed and
-what still works.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/GenesisAgentInfra/genesis-edd/stargazers"><img src="https://img.shields.io/github/stars/GenesisAgentInfra/genesis-edd?style=flat-square" alt="GitHub stars"></a>
+  <a href="https://github.com/GenesisAgentInfra/genesis-edd/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/GenesisAgentInfra/genesis-edd/test.yml?branch=main&amp;style=flat-square&amp;label=tests" alt="Tests"></a>
+  <a href="https://discord.gg/gvMxA4X7bv"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Join the Genesis Discord"></a>
+</p>
 
-## Example: Reportbot
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-dark.svg">
+    <img src="assets/readme/result-light.svg" width="860" alt="Two evals for Reportbot, run before and after the fix. Submission rejected (HTTP 503), no success notification: fail with 1 sent before, pass with 0 sent after. Submission accepted (HTTP 201), one success notification: pass with 1 sent before, pass with 1 sent after.">
+  </picture>
+</p>
 
-Reportbot told the team their report was submitted, even when the reporting
-service had rejected it. The fix had to stop that message and keep the one
-people expect after a real submission. Two evals ran before the fix and again
-after it.
+Genesis EDD is an open-source framework for eval-driven development, built as
+a **spec-driven development** plugin for Claude Code and Codex. You describe
+what a feature should do, and your coding agent turns that into acceptance
+tests before it touches the code. It runs the same tests before and after the
+change, so you can see what got fixed and what still works.
 
-| What the team should see | Before the fix | After the fix |
-| --- | --- | --- |
-| No success notification when the submission is rejected (HTTP 503) | Fail · 1 sent | Pass · 0 sent |
-| One success notification when the submission is accepted (HTTP 201) | Pass · 1 sent | Pass · 1 sent |
+The result above comes from Reportbot, a small example project. It told the
+team their report was submitted, even when the reporting service had rejected
+it. The fix had to stop that message and keep the one people expect after a
+real submission.
 
 A bot that never submits anything also sends zero notifications, which would
 look like a pass. So the check reads the service's own record of submissions
 and notifications, and Genesis records that case as `unknown`.
+[See the example and its recorded run](skills/write-eval/examples/reportbot/README.md#what-ran).
 
-[See the worked example and its recorded run](skills/write-eval/examples/reportbot/README.md#what-ran).
+## Quick start
 
-## Install
+### 1. Install
 
 You need Node.js 22.20.0 or later.
 
@@ -45,15 +59,13 @@ codex plugin add genesis-edd@genesis-edd
 ```
 
 The first time you use it, the plugin installs its pinned npm dependencies.
-Codex may ask for permission to write them.
+Codex may ask for permission to write them. If your agent has no plugin
+support, [install from a checkout](guide/setup.md#install-into-one-project-from-a-checkout).
 
-If your agent has no plugin support, or you want to pin a version per
-project, [install from a checkout](guide/setup.md#install-into-one-project-from-a-checkout).
+### 2. Describe the change
 
-## Try it
-
-Open your project in Claude Code or Codex. Tell the agent one behavior you
-want to change and one you want to keep. For Reportbot, that would be:
+Open your project and tell the agent one behavior you want to change and one
+you want to keep. For Reportbot, that would be:
 
 ```text
 When a report submission fails, nobody should get a success notification.
@@ -69,12 +81,12 @@ under `openspec/changes/`. Before it goes further, it sends you one message:
 - the scenarios it plans to test
 - the path it recommends, and why
 
-Answer once to confirm or correct, and the CLI records your words. This part
+Answer once to confirm or correct, and the CLI records your words. This step
 needs only the plugin.
 
-## Two paths
+### 3. Check the change
 
-After the spec, the agent recommends one of two paths and says why. You pick.
+The agent recommends one of two paths, and you pick.
 
 | | Direct path | Eval path |
 | --- | --- | --- |
@@ -140,20 +152,13 @@ The guide has [the full list](guide/how-it-works.md#your-decisions).
 | Read | For |
 | --- | --- |
 | [How it works](guide/how-it-works.md) | The two paths and the two tiers in detail, one small change step by step, and every decision point |
-| [Setup](guide/setup.md) | Docker and Harbor options, using it with [Genesis Map](https://github.com/GenesisAgentInfra/genesis), and installing from a checkout |
+| [Setup](guide/setup.md) | Docker and Harbor options, using it with [Genesis Map](https://github.com/GenesisAgentInfra/genesis), installing from a checkout, and updating |
 | [Reference](guide/reference.md) | Every command, and every file it writes in your project |
-| [Changelog](CHANGELOG.md) | What changed in each version |
+| [Changelog](CHANGELOG.md) | What changed in each version. Some versions change a file format, so read it before you update a project with work in progress |
 
-## Update
-
-- In Claude Code, run `/plugin marketplace update genesis-edd`, then start a
-  new session.
-- For Codex, run `codex plugin marketplace upgrade genesis-edd`, then start a
-  new session.
-- For a checkout, see [Update](guide/setup.md#update).
-
-Some versions change a file format, so check the [changelog](CHANGELOG.md)
-before you update a project with work in progress.
+To update, run `/plugin marketplace update genesis-edd` in Claude Code or
+`codex plugin marketplace upgrade genesis-edd` for Codex, then start a new
+session.
 
 ## License
 
