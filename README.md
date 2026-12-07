@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-<h1 align="center">Turn your spec into evals.<br>See what your agent's change fixed.</h1>
+<h1 align="center">The eval-driven development framework.<br>Make your agent prove its change.</h1>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"></a>
@@ -22,11 +22,11 @@
   </picture>
 </p>
 
-Genesis EDD is an open-source framework for eval-driven development, built as
-a **spec-driven development** plugin for Claude Code and Codex. You describe
-what a feature should do, and your coding agent turns that into acceptance
-tests before it touches the code. It runs the same tests before and after the
-change, so you can see what got fixed and what still works.
+Genesis EDD is an open-source **spec-driven development** plugin for Claude
+Code and Codex. You describe what a feature should do, and your coding agent
+turns that into acceptance tests before it touches the code. It runs the same
+tests before and after the change, so you can see what got fixed and what
+still works.
 
 The result above comes from Reportbot, a small example project. It told the
 team their report was submitted, even when the reporting service had rejected
