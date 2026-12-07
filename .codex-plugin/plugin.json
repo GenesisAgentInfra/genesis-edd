@@ -23,6 +23,8 @@
       "Write evals for the exported spec.",
       "Record the baseline, then implement the change until the evals pass."
     ],
+    "composerIcon": "./assets/readme/favicon.svg",
+    "logo": "./.claude-plugin/icon.png",
     "websiteURL": "https://github.com/GenesisAgentInfra/genesis-edd"
   }
 }
