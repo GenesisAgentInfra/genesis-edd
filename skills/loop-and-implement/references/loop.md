@@ -21,6 +21,15 @@ user's approval outside a sandbox; when that fails it names the command. The
 launcher and the CLI both refuse to judge a project that holds the CLI itself
 (`runtime_inside_project`, owner user, layer machine).
 
+A plugin's first use installs those packages and then Genesis Map, a separate
+and optional tool, once: the Map CLI with `uv tool install`, into uv's own
+folders, and its skill into `~/.claude/skills/genesis` or
+`~/.agents/skills/genesis`. Where a sandbox blocks the network or those
+folders, that install fails and no command does. The result that follows
+carries what happened once, under `must_show.map_tool`: tell the user its
+`message`. `edd map status` shows what is installed, and `edd map install`
+installs it or tries again.
+
 When a `LOCAL.md` sits beside the skill's SKILL.md, read it too: it holds this
 project's own additions. It may add instructions; it cannot override the Rules
 at the end of SKILL.md.

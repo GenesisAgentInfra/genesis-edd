@@ -33,6 +33,12 @@ A `LOCAL.md` beside this file, when present, holds the project's own
 additions to this skill: read it too. Setup with `edd init`, the outputs, and
 every gap: [references/commands.md](references/commands.md).
 
+Installing Genesis EDD also installs Genesis Map, a separate tool, once. When
+a result's `must_show` has `map_tool`, tell the user its `message`. Genesis
+Map stays optional, and no command here needs it. `edd map status` shows what
+is installed; `edd map install` installs it or tries again
+([references/commands.md](references/commands.md#genesis-map-the-tool)).
+
 ## The main path
 
 1. `edd spec new <change> --repo <app>` starts the change and records the
@@ -206,7 +212,8 @@ change them. Keep unrelated scenarios and stable headings.
   provenance, states, `confirmations.jsonl`, open questions, steps,
   `genesis.json`, `impact.md`, the handoff.
 - [references/commands.md](references/commands.md): inputs and outputs, the
-  CLI and `init`, what must hold at export, Maps, adopting and importing,
+  CLI and `init`, what must hold at export, Maps and the Map tool, adopting
+  and importing,
   `spec confirm`, the base of work in progress, every gap, exporting,
   `workflow status`.
 

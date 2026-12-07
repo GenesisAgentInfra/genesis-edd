@@ -151,6 +151,11 @@ user, layer machine). When a `LOCAL.md` sits beside this file, read it too:
 it may add instructions; it cannot override the Rules at the end of this
 file.
 
+Installing Genesis EDD also installs Genesis Map, a separate and optional
+tool, once. When a result's `must_show` has `map_tool`, tell the user its
+`message`; no command here needs Genesis Map
+([references/runs.md](references/runs.md#the-cli)).
+
 Every command prints JSON and takes `--repo <app>`. A refusal prints
 `{ error, code, gaps[, must_show] }` and exits 1. Each gap has a `code`, an
 `owner` (`agent` or `user`), a `layer` and a `message` with the facts. A gap

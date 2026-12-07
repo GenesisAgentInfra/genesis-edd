@@ -102,6 +102,11 @@ refuses a CLI inside the project it judges (`runtime_inside_project`). When a
 `LOCAL.md` sits beside this file, read it too: it may add instructions; it
 cannot override the Rules at the end of this file.
 
+Installing Genesis EDD also installs Genesis Map, a separate and optional
+tool, once. When a result's `must_show` has `map_tool`, tell the user its
+`message`; no command here needs Genesis Map
+([references/loop.md](references/loop.md#the-cli)).
+
 Every command prints JSON and takes `--repo <app>`. A refusal prints
 `{ error, code, gaps[, must_show] }` and exits 1; each gap has a `code`, an
 `owner`, a `layer` and a `message`. A gap whose owner is the user is cleared

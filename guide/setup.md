@@ -1,7 +1,8 @@
 # Setup
 
 Options beyond the plugin install in the [README](../README.md): Docker and
-Harbor, Genesis Map, installing from a checkout, and updating.
+Harbor, Genesis Map and how it is installed, installing from a checkout, and
+updating.
 
 ## Docker and Harbor
 
@@ -44,12 +45,75 @@ time spent waiting for you does not count.
 
 ## Genesis Map
 
-If you already use [Genesis Map](https://github.com/GenesisAgentInfra/genesis),
-map your project before writing the spec. EDD saves a copy of the map with the
-spec so a final change review can use the same business flows. The four EDD
-skills also work on their own. A map from a Genesis change review covers only
-the flows that review analyzed; the loop status, a final review from it and
-the acceptance record say so.
+[Genesis Map](https://github.com/GenesisAgentInfra/genesis) is a separate
+tool that maps the business flows of a project. Installing Genesis EDD
+installs it alongside, and it stays optional: the four EDD skills work on
+their own, and no EDD command needs a map. To use one, map your project
+before writing the spec. EDD saves a copy of the map with the spec so a final
+change review can use the same business flows. A map from a Genesis change
+review covers only the flows that review analyzed; the loop status, a final
+review from it and the acceptance record say so.
+
+### How it is installed
+
+On first use, right after the npm dependencies, the plugin runs two commands,
+once, and your agent tells you what they did:
+
+```sh
+uv tool install --python 3.12 "git+https://github.com/GenesisAgentInfra/genesis@f298bd596f9e9474a573ca25c04fe565476dd59b#subdirectory=packages/genesis_ci"
+"$(uv tool dir --bin)/genesis" agent install --agent claude   # codex for Codex, both when it cannot tell
+```
+
+- **What it needs:** [uv](https://docs.astral.sh/uv/getting-started/installation/),
+  Git and network access. The first command fetches Genesis Map at the commit
+  this release pins, its dependencies and, when it is missing, Python 3.12.
+  The Genesis Map skill starts its CLI with `python3`, so some Python 3 has
+  to be on your `PATH` to use it.
+- **Where it writes:** uv's tool, Python and cache directories, and the skill
+  folder `~/.claude/skills/genesis` (Claude Code) or `~/.agents/skills/genesis`
+  (Codex). EDD starts the two commands itself. Where your agent's sandbox
+  blocks the network or those folders, they fail, nothing asks you, and your
+  agent tells you once, with the two commands to run by hand.
+- **What is already there stays:** a `genesis` command uv already has is
+  neither reinstalled nor upgraded, whatever its version, which the result
+  names; the skill is then installed with that CLI. A program of that name
+  that is not Genesis Map is left alone. The skill is installed only where
+  there is none: a skill folder that differs from what that CLI installs, or
+  that you edited, is left as it is and reported. One thing can be removed:
+  when Genesis Map installs its skill, it removes an unedited skill folder of
+  the skill's earlier name, `genesis-review`, beside it, and the result says
+  so.
+- **A failure does not affect EDD:** without uv, without a network or when a
+  command fails, every EDD command works as before. Your agent tells you once
+  what happened, with the two commands to run by hand. Genesis Map stays
+  optional either way. So that your first command is not kept waiting, this
+  install gets 75 seconds: a slower one is stopped and reported as failed,
+  and one that is cut off is reported as interrupted. Neither is tried again
+  by itself.
+- **To skip it:** set `GENESIS_EDD_SKIP_MAP=1` in the environment your agent
+  runs in. When you
+  [install from a checkout](#install-into-one-project-from-a-checkout),
+  `init --no-map` does the same. A skip is recorded like any other attempt:
+  taking the variable away later does not install Genesis Map, `map install`
+  does.
+- **To retry or look:** ask your agent to run `map install`, which gives uv
+  up to five minutes, or `map status`.
+- **To uninstall:** `uv tool uninstall genesis-ci`, then remove the skill
+  folder (`rm -r ~/.claude/skills/genesis` or `rm -r ~/.agents/skills/genesis`).
+  The result of `map install` lists these commands for what EDD installed. The
+  install is tried once per installed copy of EDD, and a plugin update is a
+  new copy: keep `GENESIS_EDD_SKIP_MAP=1` set if you want it to stay away.
+
+`map status` shows uv, the Map CLI and its version, each skill folder and
+what EDD did. `map install [--agent claude|codex|both|none]` installs Genesis
+Map or tries again, and prints what it wrote. EDD installs the commit it
+pins and never upgrades a Genesis Map that is already there: to update or
+remove it, follow the
+[Genesis Map instructions](https://github.com/GenesisAgentInfra/genesis/blob/main/docs/install.md#update).
+`workflow status` reports what it finds of Genesis Map under `machine.map`
+and never as a gap.
+
+### Map versions
 
 Map coverage, source information and reviews based on a committed map require
 Genesis Map commit `9c0c914` or later. EDD accepts older maps with coverage
@@ -85,6 +149,9 @@ node bin/genesis-edd.js init --repo /absolute/path/to/your-project --mode existi
   an existing codebase.
 - `--agent codex` writes `.agents/skills/`, `--agent claude` writes
   `.claude/skills/`, `--agent both` writes both.
+- `init` also installs Genesis Map for the same agents, once per checkout, as
+  described under [Genesis Map](#how-it-is-installed); its result says what
+  it did under `map_tool`. `--no-map` skips it.
 
 Check the install from the project:
 

@@ -2,6 +2,8 @@ node_modules/
 .DS_Store
 coverage/
 *.tgz
+.genesis-map.json
+.genesis-map.json.*.tmp
 /doc/
 /docs/
 __pycache__/

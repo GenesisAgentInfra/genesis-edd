@@ -3,6 +3,18 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.9.0
+
+**Genesis Map alongside:** version 0.9.0 installs Genesis Map with EDD,
+once: at a plugin's first use after the update, and at the next `init` from
+a checkout ([Setup](guide/setup.md#how-it-is-installed)). A Genesis Map you
+already have is left as it is. `GENESIS_EDD_SKIP_MAP=1` or `init --no-map`
+skips it, `map install` and `map status` are new, `workflow status` gains
+`machine.map`, and the first result after the attempt carries
+`must_show.map_tool`. A copy of EDD keeps the record of its attempt in
+`.genesis-map.json` in its own folder. No project file changes, and earlier
+records stay valid.
+
 ## 0.8.0
 
 **Direct path, recorded confirmations, work in progress:** version 0.8.0

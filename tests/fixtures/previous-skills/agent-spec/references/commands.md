@@ -2,8 +2,8 @@
 
 The detail behind the main path of [SKILL.md](../SKILL.md): what this module
 reads and writes, the CLI, what must hold at export, Maps, other ways in,
-what the CLI refuses, what an export does, and `workflow status`. Read the
-part you need.
+confirmations, the base of work in progress, what the CLI refuses, what an
+export does, and `workflow status`. Read the part you need.
 
 ## Inputs and outputs
 
@@ -20,7 +20,8 @@ Outputs are in `openspec/changes/<change>/`, all committed:
 | File | What it holds |
 | --- | --- |
 | `specs/<capability>/spec.md` | Requirements with provenance, and their scenarios ([spec-format.md](spec-format.md)) |
-| `genesis.json` | What `spec new` recorded: project mode, the code (commit, changed files, content digest), the Map or why there is none, a baseline not run. Only the CLI writes it. The code includes `.dockerignore`: when eval packages will build from the project root, its `.genesis` line belongs there before `spec new`, which warns when it is missing. |
+| `genesis.json` | What `spec new` recorded: project mode, the code (commit, changed files, content digest), the Map or why there is none, a baseline not run, the release that started the change (`edd_version`) and, on work in progress, its base (`adoption`). Only the CLI writes it. The code includes `.dockerignore`: when eval packages will build from the project root, its `.genesis` line belongs there before `spec new`, which warns when it is missing. |
+| `confirmations.jsonl` | One line per requirement the user confirmed with `spec confirm`: their words, who, where, and the digest of the text they were shown. Only the CLI appends to it. |
 | `business-map.json` | A byte copy of the Map, when one was given |
 | `impact.md` | In an existing project: the entries the request changes or may affect |
 | `handoffs/<hex>.json` | One export: the accepted requirements with their sources, states, statements and scenarios split into `given`, `when` and `then`; the excluded requirements; the checked impact; the context; the Spec files with their digests |
@@ -81,7 +82,10 @@ sets up a project: the OpenSpec config, the Spec schema and the skills.
   step is written `- **KEYWORD** text`.
 - Each THEN or AND line states one observable result.
 - Every `explicit` or `confirmed` requirement, and every scenario line under
-  it, is covered by the words quoted or the confirmation recorded.
+  it, is covered by the words quoted or the confirmation recorded. In a
+  change whose `genesis.json` records `edd_version` (started by 0.8.0 or
+  later), every confirmed requirement the export holds has a line in
+  `confirmations.jsonl` for its text as it reads now.
 - A requirement with no accepted source is `proposed`. A business question
   still open is in `open_questions`, attached to the requirements it holds
   back.
@@ -143,7 +147,101 @@ paths, entry points or a runnable baseline.
   of version 2 written elsewhere, such as from an issue or a PRD. The CLI
   checks it with the same rules for IDs, sources, states, scenarios and steps
   and makes it the current export, with source `import`. Its own `context` is
-  ignored: the import records the one the CLI reads from the project.
+  ignored: the import records the one the CLI reads from the project. In a
+  change that records `edd_version`, a warning names each confirmed
+  requirement of the file that `confirmations.jsonl` has no line for: the
+  import takes the file's word for it, so show the user those requirements.
+
+## Confirmations
+
+`edd spec confirm <change> --rules REQ-a,REQ-b --by <name> --ref <where>
+--quote "<the user's words>" [--delegated]` records the user's answer. For
+each requirement named, in a spec file with Genesis frontmatter and in state
+`proposed` or `confirmed`, it:
+
+- appends to `confirmations.jsonl` a line `{ id, requirement, text_digest,
+  quote, by, ref, delegated, at }`, where `text_digest` is the digest of the
+  requirement as the CLI shows it (its name, statement, and each scenario's
+  name and GIVEN, WHEN and THEN lines) and `id` the digest of the other
+  fields;
+- writes `state: confirmed` and `confirmation: { by, ref, quote }` into the
+  frontmatter, with `delegated: true` under `--delegated`;
+- raises the file's `revision` when the current export holds the file.
+
+An `explicit` requirement is left as it is and listed under
+`already_explicit`. Nothing is written unless every requirement named can be
+confirmed. It refuses with `SPEC_CONFIRM_BLOCKED`:
+
+| Gap | Owner | Meaning |
+| --- | --- | --- |
+| `confirmation_incomplete` | agent | `--by`, `--ref` or `--quote` is missing: ask the user and record what they said |
+| `quote_not_a_confirmation` | agent | The quote answers nothing: every clause of it is "I don't know", "not sure", "no idea", "随便", "不知道", "不确定" and the like, or a filler, with sentence particles left out ("不知道啊", "idk lol"); or it is only punctuation, or a question back in one clause. Ask again |
+| `quote_delegates` | agent | A clause of the quote leaves the choice to the agent ("you decide", "up to you", "你决定吧", "I don't know, you decide" and the like): record it with `--delegated`, or ask what the rule should be |
+| `rules_missing`, `requirement_unknown` | agent | No `--rules`, or a requirement the change's specs do not have |
+| `spec_without_frontmatter` | agent | The requirement is in a file without Genesis frontmatter, which has nowhere to record its state |
+| `state_invalid`, `source_invalid`, `spec_invalid` | agent | The requirement's state is not proposed or confirmed, its source is unknown, or the frontmatter does not parse |
+
+`--delegated` means the user let you choose. The export's `must_show` then
+gives the requirement `shown_as: "agent's choice, authorised by the user"`,
+never plainly confirmed, and the handoff's `confirmation` carries
+`delegated: true`.
+
+`spec validate` and `spec export` compare each confirmed requirement with
+`confirmations.jsonl`:
+
+| Gap | Meaning |
+| --- | --- |
+| `confirmation_unrecorded` | The requirement is confirmed and no line records the user's words for it |
+| `confirmation_stale` | Its name, statement or scenarios changed after the user confirmed it |
+| `confirmation_mismatch` | The frontmatter's `by`, `ref` or `quote`, which the export shows, is not what the line for its text records |
+| `confirmation_delegated_hidden` | The user delegated it, and the frontmatter does not say so |
+
+In a change that records `edd_version` they are errors (owner agent) and
+block the export, as they do when `edd_version` was taken out of a
+`genesis.json` whose export or committed version records it; for a requirement no export holds, and in a change started
+before 0.8.0, they are warnings. A line of the file that does not read, or
+whose `id` does not match its content, confirms nothing and gives a warning.
+
+## Work already in progress
+
+`spec new` (and `spec new --adopt`) looks for work already done: HEAD off the
+default branch's tip with commits of its own, commits not on the default
+branch, or uncommitted changes to the application. The default branch is
+`origin/HEAD` when it is set, else a local `main`, else `master`.
+
+- With work found, it records in `genesis.json` the base the change counts
+  from, `adoption`: by default the merge-base of HEAD and the default branch,
+  or HEAD itself when only the working tree differs (`base_by: "default"`).
+- `--base <commit> --base-by <name> --base-ref <where>` records the commit
+  the user chose (`base_by: "flag"`). It must be HEAD or an ancestor of it.
+  It combines with `--adopt`.
+- On a clean default branch's tip, outside Git, on a repository with no
+  commit, or with HEAD behind the default branch and nothing of its own,
+  nothing is recorded, as before 0.8.0. With a clean working tree and no
+  default branch to tell, nothing is recorded either, and a warning says so:
+  if commits already belong to the change, ask the user and use `spec base`.
+- Leftovers such as `.DS_Store`, `Thumbs.db` or an editor's swap file do not
+  count as uncommitted changes.
+
+The result's `base`, and the export's `must_show.base`, is one line: the
+base's short commit, how it was chosen, and how many commits, and whether
+the uncommitted changes, count as this change. `context.code` keeps its
+meaning: the code as it was at `spec new`.
+
+`edd spec base <change> --commit <commit> --by <name> --ref <where>`
+corrects the base with the user's word. The earlier base stays under
+`adoption.earlier`. The current export keeps the base it was exported with
+until the next `spec export`, and the result warns of that.
+
+Both refuse with `SPEC_BASE_BLOCKED`:
+
+| Gap | Owner | Meaning |
+| --- | --- | --- |
+| `base_unknown` | user | Uncommitted changes and no default branch to tell, or HEAD shares no commit with the default branch: ask the user for the base and pass `--base` |
+| `base_consent_missing` | user | `--base` without `--base-by` and `--base-ref`, or `spec base` without `--by` and `--ref` |
+| `base_invalid` | agent | The commit does not exist, or is not HEAD or an ancestor of it |
+| `base_missing`, `base_unavailable` | agent | `--base-by` or `--base-ref` without `--base`, `spec base` without `--commit`, or no Git commit to count from |
+| `loop_live` | user | `spec base` while an eval loop or a direct loop of the change is live |
 
 ## What the CLI checks and refuses
 
@@ -202,7 +300,13 @@ When the draft is already the current export, it writes nothing
   `spec import` decide it from the loop's status: a loop that is live or
   closing on another export is ended by the export; one that already ended
   or that the user accepted is not. `loop` gives the loop's start, its
-  export, its phase, whether it was accepted and, once ended, why.
+  export, its phase, whether it was accepted and, once ended, why. A live
+  direct loop on another export ends too (`export_changed`): the result
+  gives it under `direct_loop_ended`, and `must_show.loop_ended` lists it
+  with `kind: "direct"`.
+- `must_show.base` states the base on work in progress, and a delegated
+  requirement carries `shown_as`. A requirement's `confirmation` carries
+  the user's `quote`, and `delegated` when they delegated it.
 
 What a new export does to the stages after it:
 
@@ -213,7 +317,8 @@ What a new export does to the stages after it:
   lock. Whether to go on is the user's decision, so they hear this before you
   export. The export records nobody's decision: when it follows the user's
   refusal of a passing run, `loop decline` records that refusal, before the
-  export or after it.
+  export or after it. A direct loop on the previous export ends too, without
+  a lock; a new one starts with the user's consent.
 - Packages written for the previous export become stale. `eval rebind`
   re-binds those whose scenario reads the same.
 - The checks confirmation covers one export, so the new export needs a new
@@ -233,7 +338,16 @@ exits 0. Its `spec` layer gives these facts:
 - the Map's facts;
 - the draft's validation, when the draft is not the current export.
 
+Its `direct` layer gives the change's direct loop: its state, export,
+consent, runners, budget, the count of each class of line and the
+acceptance.
+
 Its `actions` list every command allowed now. Each action says who takes it,
 the gaps that block it (`blocked_by`) and its effect: `ends_loop` when it
 would end a running loop. At most one `suggestion` comes with them. The
-order is yours.
+order is yours. On an export with no eval package, no checks confirmation
+and no loop, the suggestion is the user's choice of path: `{ decision:
+"path", by: "user", why, options }`, with the command each path starts with.
+While a direct loop is live, its commands are listed, the eval path's are
+not needed, `eval confirm` and the eval `loop start` are blocked
+(`direct_loop_live`), and Docker and Harbor are not reported missing.

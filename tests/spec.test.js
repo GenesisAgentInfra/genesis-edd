@@ -1180,8 +1180,9 @@ test('init updates the released skills, their references and example files inclu
   // The files as the last release shipped them.
   const previous = path.join(ROOT, 'tests/fixtures/previous-skills');
   const example = 'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals';
-  const files = ['agent-spec/SKILL.md', 'agent-spec/references/spec-format.md', 'agent-spec/references/commands.md', 'loop-and-implement/SKILL.md', 'loop-and-implement/references/causes.md', 'loop-and-implement/references/direct.md', 'run-eval/SKILL.md',
-    'run-eval/references/run-records.md', 'write-eval/SKILL.md', 'write-eval/references/task-package.md', 'write-eval/references/verifier.md', 'write-eval/references/environment.md',
+  const files = ['agent-spec/SKILL.md', 'agent-spec/references/spec-format.md', 'agent-spec/references/commands.md', 'loop-and-implement/SKILL.md', 'loop-and-implement/references/causes.md', 'loop-and-implement/references/direct.md',
+    'loop-and-implement/references/loop.md', 'run-eval/SKILL.md', 'run-eval/references/runs.md',
+    'run-eval/references/run-records.md', 'write-eval/SKILL.md', 'write-eval/references/commands.md', 'write-eval/references/task-package.md', 'write-eval/references/verifier.md', 'write-eval/references/environment.md',
     'write-eval/references/harbor.md', 'write-eval/examples/reportbot/README.md', `${example}/submit-failure-s1/tests/checks.json`,
     `${example}/submit-success-s1/tests/checks.json`];
   for (const file of files) {

@@ -24,7 +24,8 @@ edd --version
 
 | Group | Commands | What they do |
 | --- | --- | --- |
-| Project | `init` | Installs the OpenSpec project files, the Spec schema and the skills. |
+| Project | `init` | Installs the OpenSpec project files, the Spec schema and the skills, and Genesis Map unless `--no-map` is given. |
+| Genesis Map | `map install`, `map status` | Install Genesis Map beside EDD, or try again, leaving a Genesis Map that is there as it is; see uv, the Map CLI, its skill folders and what EDD did. Neither takes a change or a project. |
 | Spec | `spec new`, `spec confirm`, `spec base`, `spec import`, `spec remap`, `spec instructions`, `spec status`, `spec validate`, `spec export` | Start a change, or adopt an existing OpenSpec change (`--adopt`), on work in progress with its base (`--base`); record your confirmation of requirements with your words; correct the base; take a handoff written elsewhere; replace the Map before the first export; check the draft; export a content-addressed handoff of the accepted requirements, listing the ones left out. |
 | Eval packages | `eval new`, `eval validate`, `eval rebind`, `eval sync`, `eval check` | Write one Harbor task per scenario, also against a Spec draft (`--draft`); check structure and coverage; bind packages whose scenario did not change to a new export; write the shared verifier code into packages; prove each package. |
 | Confirmation | `eval review`, `eval confirm` | List what you decide on, and record your confirmation of the checks and the run plan. |
@@ -55,6 +56,10 @@ edd --version
 | `.genesis/edd/<change>/direct-accepted.json` | your acceptance on the direct path: each line with its tests or your judgment, the runs it rests on and what you were shown | yes |
 | `.dockerignore` | a `.genesis` line, which the agent adds when a package builds from the project root, so expected results stay out of the image. The file decides what enters the image, so it counts as application code: added after `spec new`, it shows at confirmation as a code change before the baseline. Other lines in it are your call. One to consider is `.git`: an image that copies the whole project holds that folder unless the file leaves it out, and then every commit changes the image, so `run start --affected` runs its packages again | yes |
 | `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | the four Genesis EDD skills, installed from a checkout by `init`, each with the same launcher, and your `LOCAL.md` if you add one | no |
+
+Outside your project, Genesis EDD writes only what installing it writes: its
+npm dependencies and `.genesis-map.json` in its own folder, and Genesis Map
+where [Setup](setup.md#how-it-is-installed) says.
 
 The paths marked no belong to this machine. A fresh clone has no package
 proofs, no runs, the baseline among them, and no loop, and its packages lack

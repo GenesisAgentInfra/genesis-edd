@@ -62,6 +62,14 @@ The first time you use it, the plugin installs its pinned npm dependencies.
 Codex may ask for permission to write them. If your agent has no plugin
 support, [install from a checkout](guide/setup.md#install-into-one-project-from-a-checkout).
 
+That first use also installs
+[Genesis Map](https://github.com/GenesisAgentInfra/genesis), a separate tool
+that maps the business flows of a project, and your agent tells you when it
+has. It needs [uv](https://docs.astral.sh/uv/getting-started/installation/)
+and stays optional: Genesis EDD works the same when the install fails or you
+skip it with `GENESIS_EDD_SKIP_MAP=1`. Setup says
+[what it installs, where, and how to remove it](guide/setup.md#genesis-map).
+
 ### 2. Describe the change
 
 Open your project and tell the agent one behavior you want to change and one

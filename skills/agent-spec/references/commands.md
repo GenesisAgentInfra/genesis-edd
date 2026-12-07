@@ -1,9 +1,9 @@
 # Commands, conditions and gaps
 
 The detail behind the main path of [SKILL.md](../SKILL.md): what this module
-reads and writes, the CLI, what must hold at export, Maps, other ways in,
-confirmations, the base of work in progress, what the CLI refuses, what an
-export does, and `workflow status`. Read the part you need.
+reads and writes, the CLI, what must hold at export, Maps, the Map tool,
+other ways in, confirmations, the base of work in progress, what the CLI
+refuses, what an export does, and `workflow status`. Read the part you need.
 
 ## Inputs and outputs
 
@@ -50,8 +50,9 @@ It never looks the CLI up on PATH or in the project. It refuses to run a CLI
 that sits inside the project it would judge (`runtime_inside_project`, layer
 machine, owner user). The fix is an install outside the project. In a plugin
 install, the first run may install the pinned npm dependencies inside the
-Genesis EDD package. That needs network access, and outside a sandbox it may
-need the user's approval.
+Genesis EDD package, and then Genesis Map
+([Genesis Map, the tool](#genesis-map-the-tool)). That needs network access,
+and outside a sandbox it may need the user's approval.
 
 Every command prints JSON and takes `--repo <app>`. A refusal prints
 `{ error, code, gaps[, must_show] }` and exits 1. Each gap has these fields:
@@ -62,9 +63,11 @@ recorded where the Spec records decisions. Editing files does not clear it.
 A `LOCAL.md` beside the skill's SKILL.md, when present, holds the project's
 own additions to this skill. Read it too. `init` never writes or changes it.
 
-`edd init --repo <app> --mode new|existing [--agent codex|claude|both|none]`
-sets up a project: the OpenSpec config, the Spec schema and the skills.
-`--agent none` installs no skills.
+`edd init --repo <app> --mode new|existing [--agent codex|claude|both|none]
+[--no-map]` sets up a project: the OpenSpec config, the Spec schema and the
+skills. `--agent none` installs no skills. Unless `--no-map` is given it also
+installs Genesis Map for the same agents, once; its result says what was done
+under `map_tool`.
 
 ## What must exist and hold at export
 
@@ -105,9 +108,11 @@ does three things:
 - it records the copy in `genesis.json`;
 - it warns about what limits the Map.
 
-Genesis Map is a separate tool; use it when it is installed. A Map whose
-analysis is partial, stale or unavailable is a limit to record, not a
-blocker. Never fabricate one.
+Genesis Map is a separate tool, installed beside Genesis EDD
+([below](#genesis-map-the-tool)). A Map is still optional: use one when the
+project has it or the user wants it, and do not make mapping a step of every
+change. A Map whose analysis is partial, stale or unavailable is a limit to
+record, not a blocker. Never fabricate one.
 
 - The CLI works out the Map's facts from the copy itself at `spec new`,
   `spec remap`, `spec validate` and `spec export`, and an export records what
@@ -135,6 +140,68 @@ read as evidence. It describes expected impact, not current behavior. Flow
 IDs and evidence that do not check out are warnings, and the export records
 them. In a new project, describe observable behavior without inventing code
 paths, entry points or a runnable baseline.
+
+## Genesis Map, the tool
+
+Installing Genesis EDD also installs Genesis Map, once: at a plugin's first
+use, right after its npm dependencies, and at `init`. Two commands run, with
+the commit this release pins:
+
+```sh
+uv tool install --python 3.12 "git+https://github.com/GenesisAgentInfra/genesis@<commit>#subdirectory=packages/genesis_ci"
+"$(uv tool dir --bin)/genesis" agent install --agent <claude|codex|both>
+```
+
+- They need uv, Git and network access, and the Map skill starts its CLI
+  with `python3`, so some Python 3 has to be on `PATH`. They write to uv's
+  tool, Python and cache folders and to `~/.claude/skills/genesis` or
+  `~/.agents/skills/genesis`. The EDD CLI starts them itself, so a sandbox
+  that blocks the network or those folders asks nothing: the install fails,
+  and the user is told once, with the two commands. `edd map install`, run
+  where the user allows both, tries again.
+- A Genesis Map that is there stays as it is. A `genesis` command uv
+  already has is neither reinstalled nor upgraded, whatever its version,
+  which the outcome gives; a program of that name that is not Genesis Map
+  is left alone. The skill is installed only where the Map CLI reports
+  none; one that differs from what that CLI installs, or that was edited,
+  is left as it is and reported. One thing can be removed: the Map CLI,
+  when it installs its skill, removes an unedited skill folder of the
+  skill's earlier name, `genesis-review`, beside it, and the outcome lists
+  it under `removed`.
+- Nothing depends on it. A failed or skipped install fails no command, and
+  no gap is ever raised for a missing Map.
+- `GENESIS_EDD_SKIP_MAP=1` in the environment, or `init --no-map`, skips it.
+  The skip is then the attempt on record: taking the variable away does not
+  install Genesis Map later, `edd map install` does.
+
+The attempt is recorded in `.genesis-map.json` in the Genesis EDD package's
+own folder before anything is started, and is not made again by itself: one
+that was killed half way stays on record as `interrupted`. It gets 75
+seconds in all, so the command it runs in front of is not kept waiting; a
+slower install is stopped and reported as failed. After an attempt that
+installed something, failed, was skipped or left a differing skill as it
+is, the next result that is a JSON object carries it once under
+`must_show.map_tool` (`init` carries its own): tell the user its `message`.
+The rest of it is there when they ask. Where the package's folder cannot be
+written, the attempt is not made (`no_record`), and a notice that cannot be
+marked as told comes again with the next result.
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `installed` (EDD installed the CLI, a skill, or both), `present` (already there, nothing done, and no notice unless a differing skill was left as it is), `skipped`, `failed` |
+| `reason`, `detail` | `uv_missing`; `install_failed` and `skill_install_failed` with the end of what the installer printed; `interrupted` (started, and not ended); `skipped_by_env`; `skipped_by_flag`; `no_record` |
+| `cli`, `skill` | The Map CLI's path, its `version` when it was there already, each skill folder with its state (`installed`, `present`, `different`, `failed`), and whether EDD installed each |
+| `pinned`, `commands` | The repository and commit, and the two commands to run by hand |
+| `wrote`, `removed`, `uninstall` | What this attempt wrote, what the Map CLI removed, and the commands that remove what EDD installed |
+
+`edd map install [--agent claude|codex|both|none]` is the user's own retry:
+it always runs, prints the same outcome and exits 1 when it failed. It gives
+uv up to five minutes, so give the command that long.
+`edd map status` is read-only: uv, the Map CLI and its version
+(`recognized: false` for a `genesis` command that is not Genesis Map's),
+each skill folder as the Map CLI reports it, what EDD did, and the pinned
+commit. Neither takes a change name. To update Genesis Map or remove it, follow its
+own instructions; EDD does neither.
 
 ## Other ways in
 
@@ -341,6 +408,11 @@ exits 0. Its `spec` layer gives these facts:
 Its `direct` layer gives the change's direct loop: its state, export,
 consent, runners, budget, the count of each class of line and the
 acceptance.
+
+Its `machine` layer gives, under `map`, what files show of Genesis Map
+without starting it: the Map CLI's path or `false`, each agent's skill
+folder or `false`, and the state of EDD's own attempt. It is a fact and
+never a gap.
 
 Its `actions` list every command allowed now. Each action says who takes it,
 the gaps that block it (`blocked_by`) and its effect: `ends_loop` when it
