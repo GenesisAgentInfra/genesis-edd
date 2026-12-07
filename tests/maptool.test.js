@@ -32,9 +32,9 @@ test('the pinned Genesis Map is one commit of the public repository, and the rec
   assert.equal(MAP_REPOSITORY, 'https://github.com/GenesisAgentInfra/genesis');
   assert.match(MAP_COMMIT, /^[0-9a-f]{40}$/);
   assert.ok(readFileSync(path.join(ROOT, '.gitignore'), 'utf8').split('\n').includes(MAP_STATE_FILE));
-  // The README and --help give the command with the commit that is installed.
+  // The setup guide and --help give the command with the commit that is installed.
   const command = `uv tool install --python 3.12 "${SOURCE}"`;
-  assert.ok(readFileSync(path.join(ROOT, 'README.md'), 'utf8').includes(command));
+  assert.ok(readFileSync(path.join(ROOT, 'guide/setup.md'), 'utf8').includes(command));
   const help = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), '--help'], { encoding: 'utf8', env: { PATH: '' } });
   assert.ok(help.stdout.includes(command), help.stdout.slice(0, 200));
 });
