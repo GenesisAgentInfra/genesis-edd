@@ -52,6 +52,56 @@ codex plugin add genesis-edd@genesis-edd
 On first use the plugin installs its pinned npm dependencies. Codex may ask for
 permission to write them into the plugin directory.
 
+Installing Genesis EDD also installs
+[Genesis Map](https://github.com/GenesisAgentInfra/genesis), a separate tool
+that maps the business flows of a project, and your agent tells you when it
+has. On first use, right after the npm dependencies, the plugin runs two
+commands, once:
+
+```sh
+uv tool install --python 3.12 "git+https://github.com/GenesisAgentInfra/genesis@f298bd596f9e9474a573ca25c04fe565476dd59b#subdirectory=packages/genesis_ci"
+"$(uv tool dir --bin)/genesis" agent install --agent claude   # codex for Codex, both when it cannot tell
+```
+
+- **What it needs:** [uv](https://docs.astral.sh/uv/getting-started/installation/),
+  Git and network access. The first command fetches Genesis Map at the commit
+  this release pins, its dependencies and, when it is missing, Python 3.12.
+  The Genesis Map skill starts its CLI with `python3`, so some Python 3 has
+  to be on your `PATH` to use it.
+- **Where it writes:** uv's tool, Python and cache directories, and the skill
+  folder `~/.claude/skills/genesis` (Claude Code) or `~/.agents/skills/genesis`
+  (Codex). EDD starts the two commands itself. Where your agent's sandbox
+  blocks the network or those folders, they fail, nothing asks you, and your
+  agent tells you once, with the two commands to run by hand.
+- **What is already there stays:** a `genesis` command uv already has is
+  neither reinstalled nor upgraded, whatever its version, which the result
+  names; the skill is then installed with that CLI. A program of that name
+  that is not Genesis Map is left alone. The skill is installed only where
+  there is none: a skill folder that differs from what that CLI installs, or
+  that you edited, is left as it is and reported. One thing can be removed:
+  when Genesis Map installs its skill, it removes an unedited skill folder of
+  the skill's earlier name, `genesis-review`, beside it, and the result says
+  so.
+- **A failure does not affect EDD:** without uv, without a network or when a
+  command fails, every EDD command works as before. Your agent tells you once
+  what happened, with the two commands to run by hand. Genesis Map stays
+  optional either way. So that your first command is not kept waiting, this
+  install gets 75 seconds: a slower one is stopped and reported as failed,
+  and one that is cut off is reported as interrupted. Neither is tried again
+  by itself.
+- **To skip it:** set `GENESIS_EDD_SKIP_MAP=1` in the environment your agent
+  runs in. When you install from a checkout ([Setup options](#genesis-map)),
+  `init --no-map` does the same. A skip is recorded like any other attempt:
+  taking the variable away later does not install Genesis Map, `map install`
+  does.
+- **To retry or look:** ask your agent to run `map install`, which gives uv
+  up to five minutes, or `map status`.
+- **To uninstall:** `uv tool uninstall genesis-ci`, then remove the skill
+  folder (`rm -r ~/.claude/skills/genesis` or `rm -r ~/.agents/skills/genesis`).
+  The result of `map install` lists these commands for what EDD installed. The
+  install is tried once per installed copy of EDD, and a plugin update is a
+  new copy: keep `GENESIS_EDD_SKIP_MAP=1` set if you want it to stay away.
+
 ### Use
 
 Open your project in Claude Code or Codex. Give it one behavior you want to
@@ -305,12 +355,22 @@ time spent waiting for you does not count.
 
 ### Genesis Map
 
-If you already use [Genesis Map](https://github.com/GenesisAgentInfra/genesis),
-map your project before writing the spec. EDD saves a copy of the map with the
-spec so a final change review can use the same business flows. The four EDD
-skills also work on their own. A map from a Genesis change review covers only
-the flows that review analyzed; the loop status, a final review from it and
-the acceptance record say so.
+[Genesis Map](https://github.com/GenesisAgentInfra/genesis) is installed
+alongside Genesis EDD ([Install](#install)) and stays optional: the four EDD
+skills work on their own, and no EDD command needs a map. To use one, map
+your project before writing the spec. EDD saves a copy of the map with the
+spec so a final change review can use the same business flows. A map from a
+Genesis change review covers only the flows that review analyzed; the loop
+status, a final review from it and the acceptance record say so.
+
+`map status` shows uv, the Map CLI and its version, each skill folder and
+what EDD did. `map install [--agent claude|codex|both|none]` installs Genesis
+Map or tries again, and prints what it wrote. EDD installs the commit it
+pins and never upgrades a Genesis Map that is already there: to update or
+remove it, follow the
+[Genesis Map instructions](https://github.com/GenesisAgentInfra/genesis/blob/main/docs/install.md#update).
+`workflow status` reports what it finds of Genesis Map under `machine.map`
+and never as a gap.
 
 Map coverage, source information and reviews based on a committed map require
 Genesis Map commit `9c0c914` or later. EDD accepts older maps with coverage
@@ -347,6 +407,9 @@ node bin/genesis-edd.js init --repo /absolute/path/to/your-project --mode existi
   an existing codebase.
 - `--agent codex` writes `.agents/skills/`, `--agent claude` writes
   `.claude/skills/`, `--agent both` writes both.
+- `init` also installs Genesis Map for the same agents, once per checkout, as
+  described under [Install](#install); its result says what it did under
+  `map_tool`. `--no-map` skips it.
 
 Check the install from the project:
 
@@ -394,7 +457,8 @@ edd --version
 
 | Group | Commands | What they do |
 | --- | --- | --- |
-| Project | `init` | Installs the OpenSpec project files, the Spec schema and the skills. |
+| Project | `init` | Installs the OpenSpec project files, the Spec schema and the skills, and Genesis Map unless `--no-map` is given. |
+| Genesis Map | `map install`, `map status` | Install Genesis Map beside EDD, or try again, leaving a Genesis Map that is there as it is; see uv, the Map CLI, its skill folders and what EDD did. Neither takes a change or a project. |
 | Spec | `spec new`, `spec confirm`, `spec base`, `spec import`, `spec remap`, `spec instructions`, `spec status`, `spec validate`, `spec export` | Start a change, or adopt an existing OpenSpec change (`--adopt`), on work in progress with its base (`--base`); record your confirmation of requirements with your words; correct the base; take a handoff written elsewhere; replace the Map before the first export; check the draft; export a content-addressed handoff of the accepted requirements, listing the ones left out. |
 | Eval packages | `eval new`, `eval validate`, `eval rebind`, `eval sync`, `eval check` | Write one Harbor task per scenario, also against a Spec draft (`--draft`); check structure and coverage; bind packages whose scenario did not change to a new export; write the shared verifier code into packages; prove each package. |
 | Confirmation | `eval review`, `eval confirm` | List what you decide on, and record your confirmation of the checks and the run plan. |
@@ -425,6 +489,10 @@ edd --version
 | `.genesis/edd/<change>/direct-accepted.json` | your acceptance on the direct path: each line with its tests or your judgment, the runs it rests on and what you were shown | yes |
 | `.dockerignore` | a `.genesis` line, which the agent adds when a package builds from the project root, so expected results stay out of the image. The file decides what enters the image, so it counts as application code: added after `spec new`, it shows at confirmation as a code change before the baseline. Other lines in it are your call. One to consider is `.git`: an image that copies the whole project holds that folder unless the file leaves it out, and then every commit changes the image, so `run start --affected` runs its packages again | yes |
 | `.agents/skills/<skill>/`, `.claude/skills/<skill>/` | the four Genesis EDD skills, installed from a checkout by `init`, each with the same launcher, and your `LOCAL.md` if you add one | no |
+
+Outside your project, Genesis EDD writes only what installing it writes: its
+npm dependencies and `.genesis-map.json` in its own folder, and Genesis Map
+where [Install](#install) says.
 
 The paths marked no belong to this machine. A fresh clone has no package
 proofs, no runs, the baseline among them, and no loop, and its packages lack
@@ -593,6 +661,15 @@ keep other output under `.genesis/` out of Git, ignore `.genesis/*` and add
   records the base the change counts from (`adoption`), and `spec base`
   corrects it. Eval packages, runs and the eval loop are unchanged, and
   earlier records stay valid.
+
+- **Genesis Map alongside:** version 0.9.0 installs Genesis Map with EDD, once:
+  at a plugin's first use after the update, and at the next `init` from a
+  checkout ([Install](#install)). A Genesis Map you already have is left as
+  it is. `GENESIS_EDD_SKIP_MAP=1` or `init --no-map` skips it, `map install`
+  and `map status` are new, `workflow status` gains `machine.map`, and the
+  first result after the attempt carries `must_show.map_tool`. A copy of EDD
+  keeps the record of its attempt in `.genesis-map.json` in its own folder.
+  No project file changes, and earlier records stay valid.
 
 ## License
 

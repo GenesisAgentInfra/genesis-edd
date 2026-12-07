@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 // CLI in runtime.json beside it, and init writes both files again on every
 // run. A plugin install has no runtime.json: the skills sit inside the
 // package itself. The CLI is never looked up on PATH.
+const runtime = new URL('./runtime.json', import.meta.url);
 function locate() {
-  const runtime = new URL('./runtime.json', import.meta.url);
   if (existsSync(runtime)) return JSON.parse(readFileSync(runtime, 'utf8')).cli;
   return fileURLToPath(new URL('../../../bin/genesis-edd.js', import.meta.url));
 }
@@ -48,14 +48,29 @@ function outside(cli, repo) {
 
 // A plugin is fetched without its npm dependencies. Install the pinned ones
 // once, inside the package; a later plugin update starts from a fresh folder.
+// Returns whether it installed them now.
 function dependencies(root) {
-  if (['yaml', '@fission-ai/openspec'].every((name) => existsSync(path.join(root, 'node_modules', name, 'package.json')))) return;
+  if (['yaml', '@fission-ai/openspec'].every((name) => existsSync(path.join(root, 'node_modules', name, 'package.json')))) return false;
   const command = 'npm ci --ignore-scripts --omit=dev --no-audit --no-fund';
   console.error(`Genesis EDD: installing its pinned dependencies once, in ${root}`);
   const result = spawnSync(command, { cwd: root, shell: true, stdio: ['ignore', process.stderr, process.stderr] });
   if (result.status !== 0) {
     throw new Error(`its dependencies are not installed: \`${command}\` in ${root} failed. It needs network access and writes only there.`);
   }
+  return true;
+}
+
+// Installing the plugin also installs Genesis Map, a separate and optional
+// tool: once, at the moment the dependencies were installed, so never from a
+// package that already has them, and never from a project install, where
+// init did it. The CLI does it, says on stderr what it installs and where,
+// records the attempt before it starts and what became of it, and tells the
+// user with its next result. It gives itself little more than a minute, so
+// this command is not kept waiting long; the limit here only stops a CLI
+// that does not end. All of its output goes to stderr, and the command goes
+// on whatever happens.
+function mapTool(cli) {
+  spawnSync(process.execPath, [cli, 'map', 'install', '--auto'], { stdio: ['ignore', process.stderr, process.stderr], timeout: 2 * 60_000 });
 }
 
 try {
@@ -63,7 +78,7 @@ try {
   if (typeof cli !== 'string' || !path.isAbsolute(cli) || !existsSync(cli)) throw new Error('the Genesis EDD package is not where the skill expects it: runtime.json names no CLI that exists, and init writes it again.');
   const args = process.argv.slice(2);
   if (!judgesNothing(args)) outside(cli, projectOf(args));
-  dependencies(path.dirname(path.dirname(cli)));
+  if (dependencies(path.dirname(path.dirname(cli))) && !existsSync(runtime)) mapTool(cli);
   const result = spawnSync(process.execPath, [cli, ...args], { stdio: 'inherit' });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

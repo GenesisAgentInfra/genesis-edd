@@ -16,6 +16,12 @@ import { checkEval, startRun } from '../../src/run.js';
 import { confirmEval, reviewEval } from '../../src/confirm.js';
 import { startLoop as startLoopOf } from '../../src/loop.js';
 
+// No test installs Genesis Map: every CLI and launcher a test starts takes
+// its environment from this process, and with this set the automatic install
+// is recorded as skipped and starts nothing. tests/maptool.test.js starts
+// its own with an environment that holds only fakes (helpers/map.js).
+process.env.GENESIS_EDD_SKIP_MAP = '1';
+
 export const CHANGE = 'report-notifications';
 // Who made a user's decision in these tests, and where they said so. Every
 // decision the CLI records as the user's (checks confirmation, loop start,

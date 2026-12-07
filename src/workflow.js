@@ -13,6 +13,7 @@ import {
 import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
 import { readDecisions } from './records.js';
 import { directFacts } from './direct.js';
+import { mapFacts as mapToolFacts } from './maptool.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
 // its own; these names only say which one an action is about.
@@ -65,6 +66,9 @@ export function workflowStatus(repo, name) {
   // The project itself.
   let project = null;
   const machineGaps = [];
+  // Genesis Map, the tool, as files show it: a fact, and never a gap. EDD
+  // works without it. (spec.map below is the Map a change recorded.)
+  const map = mapToolFacts();
   try { project = requireProject(repo); } catch (error) {
     if (error?.code === 'RUNTIME_INSIDE_PROJECT') throw error;
     machineGaps.push({ code: 'project_uninitialized', kind: 'technical', owner: 'agent', layer: 'machine', message: error.message, path: 'openspec/' });
@@ -72,7 +76,7 @@ export function workflowStatus(repo, name) {
   if (!project) {
     action(['init', '--repo', repo, '--mode', '<new|existing>'], { satisfies: [], needs: ['the project mode: new or existing'] });
     return { schema: 'genesis-edd.workflow-status/1', change: name,
-      layers: { spec: null, packages: null, confirmation: null, baseline: null, loop: null, ledger: null, direct: null, machine: { project: null, gaps: machineGaps } },
+      layers: { spec: null, packages: null, confirmation: null, baseline: null, loop: null, ledger: null, direct: null, machine: { project: null, map, gaps: machineGaps } },
       gaps: machineGaps, must_show: {}, actions, suggestion: { command: actions[0].command, why: 'Genesis EDD is not initialized in this project.' } };
   }
 
@@ -154,7 +158,7 @@ export function workflowStatus(repo, name) {
   if (!directRunning) machineGaps.push(...tools.gaps.map(clean));
   const code = codeSnapshot(repo).snapshot;
   if (code.changed_files === null) machineGaps.push({ code: 'git_missing', kind: 'technical', owner: 'user', layer: 'machine', message: 'This project is not a Git repository, so no run can pin its code.' });
-  const machine = { project: { mode: project.mode }, harbor: tools.harbor ?? null, docker: tools.docker, git: code.changed_files !== null, gaps: machineGaps };
+  const machine = { project: { mode: project.mode }, harbor: tools.harbor ?? null, docker: tools.docker, git: code.changed_files !== null, map, gaps: machineGaps };
   const toolCodes = codes(tools.gaps);
 
   // Loop: the latest loop of the change, whatever export it ran for.

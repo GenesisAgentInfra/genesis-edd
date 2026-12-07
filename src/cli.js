@@ -14,6 +14,7 @@ import {
   acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
 } from './direct.js';
 import { shortAccept, shortCheck, shortConfirm, shortLoopStatus, shortReview, shortStatus, writeTemplate } from './output.js';
+import { AUTOMATIC_BUDGET, MAP_AGENTS, MAP_COMMIT, MAP_REPOSITORY, installMap, mapNoticeDue, mapStatus, markMapAnnounced, takeMapNotice } from './maptool.js';
 
 // The version is read from package.json, so the CLI and the plugin manifests
 // that carry the same number cannot drift apart.
@@ -34,11 +35,15 @@ next is the caller's choice. Decisions that are the user's take --by NAME and
 --ref REF, which record who decided and where they said so.
 
 Project
-  init --mode new|existing [--agent codex|claude|both|none]
+  init --mode new|existing [--agent codex|claude|both|none] [--no-map]
       Installs the OpenSpec project files, the Spec schema and the skills
       (default --agent both). A shipped skill file the project edited is kept
       and listed under conflicts; a skill's LOCAL.md is never touched. Each
       skill gets its own launcher and runtime.json, written again every time.
+      Unless --no-map is given, it also installs Genesis Map for the same
+      agents, once (see map install); the result says what was done under
+      map_tool, and must_show.map_tool holds it when the user has not been
+      told yet. Whatever becomes of that, init itself is done.
   The CLI refuses to work on a project that holds its own installation
   (runtime_inside_project): install it outside the project it judges.
 
@@ -367,10 +372,53 @@ Direct loop (no eval package, Docker or Harbor)
       commands go to the direct loop when it is the change's latest loop, or
       with --direct.
 
+Genesis Map (a separate, optional tool; these commands take no NAME)
+  map install [--agent claude|codex|both|none] [--auto]
+      Installs Genesis Map beside Genesis EDD and prints what it did. Its CLI,
+      where uv has no genesis command yet:
+        uv tool install --python 3.12 "git+${MAP_REPOSITORY}@${MAP_COMMIT}#subdirectory=packages/genesis_ci"
+      and its skill, where that CLI reports none (agent status):
+        "$(uv tool dir --bin)/genesis" agent install --agent AGENT
+      --agent none installs the CLI alone; without --agent it is the agent
+      this package was installed for, else both. It needs uv, Git and the
+      network, and writes to uv's tool, Python and cache folders and to
+      ~/.claude/skills/genesis or ~/.agents/skills/genesis. A genesis
+      command uv already has is neither reinstalled nor upgraded, whatever
+      its version, which the result gives (cli.version); a program of that
+      name that is not Genesis Map is left alone. A skill that differs from
+      the one that CLI installs, or that was edited, is left as it is and
+      reported. The one thing removed is what the Map CLI itself removes
+      when it installs its skill: an unedited skill folder of the skill's
+      earlier name, genesis-review, beside it (removed). The result: state
+      (installed, present, skipped or failed), reason (uv_missing,
+      install_failed, skill_install_failed, interrupted, skipped_by_env,
+      skipped_by_flag or no_record) with detail, cli, skill, pinned, the
+      commands to run by hand, wrote, the commands that uninstall what EDD
+      installed, and message. The installers' output goes to stderr. uv gets
+      up to five minutes, so give this command that long. Exits 1 when it
+      failed.
+      --auto is the attempt EDD makes by itself, at a plugin's first use and
+      at init. It is made once per installed package and recorded in
+      .genesis-map.json in the package's folder before anything is started,
+      so an attempt that is killed half way is on record as interrupted and
+      is not made again. It gets ${AUTOMATIC_BUDGET / 1000} seconds in all, is not made where that
+      record cannot be written (no_record), and exits 0 whatever happens.
+      With GENESIS_EDD_SKIP_MAP=1 set it is recorded as skipped, and after
+      that, as after every attempt on record, only map install installs.
+      After an attempt that did or could not do something, the next command
+      whose result is a JSON object carries it once, under
+      must_show.map_tool. No command of Genesis EDD needs Genesis Map or
+      fails without it.
+  map status
+      Read-only. uv, the Map CLI with its version (recognized: false for a
+      genesis command that is not Genesis Map's), what its agent status says
+      of each skill folder, what EDD did (edd), and the pinned commit.
+
 Status
   workflow status NAME [--full]
       Read-only. The facts of every layer (spec, packages, confirmation,
-      baseline, loop, ledger, direct, machine), every gap, must_show for the decisions
+      baseline, loop, ledger, direct, machine; machine.map says what files
+      show of Genesis Map, which raises no gap), every gap, must_show for the decisions
       pending now, and every action the CLI would take now, each with who
       takes it, the rules it is about, the consent it needs, whether it ends
       a running loop, and the gaps that refuse it (blocked_by). The text of
@@ -385,7 +433,7 @@ exports.jsonl, the packages, spec-drafts/, baseline-expectations.json,
 review.json, confirmed.json, reports/, accepted.json, direct.json and
 direct-accepted.json.
 Harbor 0.27.0 and Docker are separate tools that runs need on this machine.
-Genesis Map is a separate tool.
+Genesis Map is a separate tool, installed beside Genesis EDD and optional.
 `;
 
 // The options every command of a group may take, by action.
@@ -543,10 +591,52 @@ function status(argv, stage, name) {
   return values.full ? result : shortStatus(result);
 }
 
+// map install and map status: Genesis Map on this machine, for no project.
+// --repo is taken and not read, since every other command takes it.
+function mapTool(action, argv) {
+  if (!['install', 'status'].includes(action)) throw new Error('map takes install or status; genesis-edd --help lists the commands.');
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, ...(action === 'install' ? { agent: { type: 'string' }, auto: { type: 'boolean' } } : {}) },
+    strict: true, allowPositionals: false });
+  if (action === 'status') return mapStatus();
+  if (values.agent !== undefined && !MAP_AGENTS.includes(values.agent)) throw new Error('--agent must be claude, codex, both or none.');
+  const outcome = installMap({ agent: values.agent, automatic: values.auto === true });
+  // The user's own retry exits 1 when it failed; the automatic attempt never does.
+  if (outcome.state === 'failed' && values.auto !== true) process.exitCode = 1;
+  return outcome;
+}
+
+// What init says of Genesis Map: the automatic attempt, made now unless one
+// is on record, and must_show.map_tool when the user has not been told of it.
+// An attempt made now is told from what it returned, not from its record,
+// which a package folder that cannot be written does not keep.
+function mapAtInit(result, agent, noMap) {
+  const untold = takeMapNotice();
+  const outcome = installMap({ agent, automatic: true, skip: noMap ? 'skipped_by_flag' : null });
+  const made = outcome.retried !== false;
+  if (made) markMapAnnounced();
+  const notice = made && mapNoticeDue(outcome) ? outcome : untold;
+  return { ...result, map_tool: outcome, ...(notice ? { must_show: { ...result.must_show, map_tool: notice } } : {}) };
+}
+
+// The one place a result leaves the CLI. After an automatic attempt to
+// install Genesis Map that did or could not do something, the first command
+// whose result is an object carries it, once, under must_show.map_tool. A
+// command that fails, or whose result is no object, leaves it for the next.
 export function main(argv) {
+  const result = dispatch(argv);
+  const [command] = argv;
+  if (command === 'map' || command === 'init' || command === '--version' || process.exitCode) return result;
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
+  if (result.must_show !== undefined && (result.must_show === null || typeof result.must_show !== 'object' || Array.isArray(result.must_show))) return result;
+  const notice = takeMapNotice();
+  return notice ? { ...result, must_show: { ...result.must_show, map_tool: notice } } : result;
+}
+
+function dispatch(argv) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(help); return; }
   if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.1.0' };
   const [command, action, name] = argv;
+  if (command === 'map') return mapTool(action, argv.slice(2));
   if (command === 'workflow') {
     // workflow status NAME, workflow check NAME, or workflow check STAGE NAME.
     if (!['status', 'check'].includes(action) || !name || name.startsWith('-')) throw new Error('workflow takes status NAME, or check [STAGE] NAME, and the name of a change.');
@@ -565,7 +655,7 @@ export function main(argv) {
     throw new Error('Unknown command; genesis-edd --help lists the commands.');
   }
   const options = { repo: { type: 'string' },
-    ...(init ? { mode: { type: 'string' }, agent: { type: 'string', default: 'both' } } : group[action]) };
+    ...(init ? { mode: { type: 'string' }, agent: { type: 'string', default: 'both' }, 'no-map': { type: 'boolean' } } : group[action]) };
   // loop tests of a direct loop takes the test ids after --.
   let rest = argv.slice(init ? 1 : 3);
   let tests = [];
@@ -575,7 +665,9 @@ export function main(argv) {
   }
   const { values } = parseArgs({ args: rest, options, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
-  if (init) return initProject(repo, values.mode, values.agent);
+  // Genesis Map is installed here, not in initProject, which installs
+  // nothing outside the project.
+  if (init) return mapAtInit(initProject(repo, values.mode, values.agent), values.agent, values['no-map'] === true);
   const timeout = values.timeout === undefined || command === 'loop' ? undefined : Number(values.timeout);
   if (timeout !== undefined && !(timeout > 0)) throw new Error('--timeout is a number of minutes.');
   if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');

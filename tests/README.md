@@ -46,6 +46,21 @@ iterating, and run `npm test` before a commit.
   (`--affected`): what they leave out, which earlier run counts as a
   package's reference, and what they are refused with. Shared helpers are in
   `helpers/run.js`.
+- `maptool.test.js` covers Genesis Map beside Genesis EDD: `map install` and
+  `map status`, what `init` and a plugin's first use install and record, the
+  one notice under `must_show.map_tool`, `machine.map` of `workflow status`
+  and the launchers; an attempt that is killed half way, one that is still
+  running, the time the automatic one gets, a package folder that cannot be
+  written, and a `genesis` command that is not Genesis Map's. The fake uv
+  hangs on `{ "install": "hang" }`, and a test of a killed attempt starts
+  the launcher in a process group of its own and kills the group. It never
+  starts the real `uv` or the real Map CLI:
+  `helpers/map.js` gives a fake of each (`fake-map-tools.mjs`) on a `PATH`
+  that holds nothing else, a fake home, a fake `npm`, and a copy of the
+  package to run the CLI and the launchers from, so the checkout keeps no
+  `.genesis-map.json`. `helpers/edd.js`, which every test file that starts
+  the CLI or a launcher imports, sets `GENESIS_EDD_SKIP_MAP=1` in the
+  environment they take, so no other test can install Genesis Map.
 - `helpers/edd.js` holds the synthetic project, the fake Harbor and the fake
   Docker. `readyProject` builds each distinct set of options once per test
   process and gives every test its own copy of that project.

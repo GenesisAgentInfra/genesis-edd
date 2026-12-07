@@ -6,9 +6,11 @@ Keep public documentation limited to installation, usage, supported behavior,
 contribution instructions and resources required by the shipped skills.
 
 This repository owns requirements and the evaluation-driven development loop.
-Genesis Map is a separate tool, not a dependency: EDD uses a Map when one
-exists and works without it. OpenSpec is a pinned dependency; do not vendor or
-modify its source.
+Genesis Map is a separate tool, not a dependency: installing EDD installs it
+alongside by default, at the commit `src/maptool.js` pins, and tells the user;
+EDD uses a Map when one exists and still works without it. A failed or skipped
+Map install never fails an EDD command. OpenSpec is a pinned dependency; do
+not vendor or modify its source.
 
 Keep the user interaction short. Ask only about ambiguity that changes business
 acceptance. Existing code and maps describe facts, not requirements. Preserve the
@@ -21,7 +23,9 @@ vendor Harbor. Keep baseline unavailability and blocked execution distinct from
 a failing business check.
 
 Use Node's built-in test runner. Exercise the real pinned OpenSpec CLI in
-integration tests. No model credentials, runtime evidence, private project data
+integration tests. No test runs the real `uv` or the real Genesis Map CLI:
+tests of the Map install use the fakes of `tests/helpers/map.js`. No model
+credentials, runtime evidence, private project data
 or machine-specific paths belong in Git.
 
 While iterating, run `npm run check`, then only the tests of the area you

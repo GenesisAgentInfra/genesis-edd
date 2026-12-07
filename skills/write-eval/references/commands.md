@@ -50,6 +50,15 @@ plugin install, the first run may install the pinned npm dependencies inside
 the Genesis EDD package. That needs network access, and outside a sandbox it
 may need the user's approval.
 
+A plugin's first use installs those packages and then Genesis Map, a separate
+and optional tool, once: the Map CLI with `uv tool install`, into uv's own
+folders, and its skill into `~/.claude/skills/genesis` or
+`~/.agents/skills/genesis`. Where a sandbox blocks the network or those
+folders, that install fails and no command does. The result that follows
+carries what happened once, under `must_show.map_tool`: tell the user its
+`message`. `edd map status` shows what is installed, and `edd map install`
+installs it or tries again.
+
 Every command prints JSON and takes `--repo <app>`. A refusal prints
 `{ error, code, gaps[, must_show] }` and exits 1. Each gap has these fields:
 `code`, `owner` (`agent` or `user`), `layer` (`spec`, `package`, `kit`,

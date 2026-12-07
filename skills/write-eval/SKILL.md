@@ -56,6 +56,11 @@ before asking for confirmation. Identify manual checks, assumptions,
 dependencies that will go live, and self-reviews. The run-eval skill owns
 application runs.
 
+Installing Genesis EDD also installs Genesis Map, a separate and optional
+tool, once. When a result's `must_show` has `map_tool`, tell the user its
+`message`; no command here needs Genesis Map
+([Commands](references/commands.md#running-the-cli)).
+
 ## Look up a specific question
 
 | Current question | Reference |
