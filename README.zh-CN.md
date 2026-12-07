@@ -11,7 +11,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="许可证：Apache-2.0"></a>
   <a href="https://github.com/GenesisAgentInfra/genesis-edd/stargazers"><img src="https://img.shields.io/github/stars/GenesisAgentInfra/genesis-edd?style=flat-square" alt="GitHub stars"></a>
-  <a href="https://github.com/GenesisAgentInfra/genesis-edd/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/GenesisAgentInfra/genesis-edd/test.yml?branch=main&amp;style=flat-square&amp;label=tests" alt="测试状态"></a>
+  <a href="https://github.com/GenesisAgentInfra/genesis-edd/actions/workflows/test.yml"><img src="https://github.com/GenesisAgentInfra/genesis-edd/actions/workflows/test.yml/badge.svg?branch=main" alt="测试状态"></a>
   <a href="https://discord.gg/gvMxA4X7bv"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="加入 Genesis Discord"></a>
 </p>
 
