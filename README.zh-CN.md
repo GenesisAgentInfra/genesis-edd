@@ -1,0 +1,140 @@
+<p align="center">
+  <img src="assets/readme/favicon.svg" alt="Genesis 图标" width="52" height="52" align="middle">&nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/wordmark-dark.svg">
+    <img src="assets/readme/wordmark-light.svg" alt="Genesis EDD" width="390" align="middle">
+  </picture>
+</p>
+
+<h1 align="center">评测驱动开发框架<br>让 agent 证明自己改对了</h1>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="许可证：Apache-2.0"></a>
+  <a href="https://github.com/GenesisAgentInfra/genesis-edd/stargazers"><img src="https://img.shields.io/github/stars/GenesisAgentInfra/genesis-edd?style=flat-square" alt="GitHub stars"></a>
+  <a href="https://github.com/GenesisAgentInfra/genesis-edd/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/GenesisAgentInfra/genesis-edd/test.yml?branch=main&amp;style=flat-square&amp;label=tests" alt="测试状态"></a>
+  <a href="https://discord.gg/gvMxA4X7bv"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="加入 Genesis Discord"></a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-dark.svg">
+    <img src="assets/readme/result-light.svg" width="860" alt="Reportbot 的两个评测，在修复前后各跑一次。提交被拒绝（HTTP 503），不应有成功通知：修复前失败，发出 1 条；修复后通过，发出 0 条。提交被接受（HTTP 201），应有一条成功通知：修复前通过，发出 1 条；修复后通过，发出 1 条。">
+  </picture>
+</p>
+
+Genesis EDD 是一个开源的**规格驱动开发**（spec-driven development）插件，用在 Claude Code 和 Codex 里。你描述一个功能应该怎么表现，编码 agent 先把它写成验收测试，再去动代码。同一批测试在改动前后各跑一次，哪些修好了、哪些没被改坏，你都看得到。
+
+上面的结果来自一个小示例项目 Reportbot。它原来有个毛病：报告服务已经拒绝了提交，它还是通知团队“报告已提交”。修复要去掉这条错误通知，同时保留提交成功后大家该收到的那一条。
+
+一个从不提交任何东西的机器人也会发出零条通知，看上去同样是通过。所以检查读的是服务自己的提交和通知记录，Genesis 会把这种情况记为 `unknown`。[查看示例和它的运行记录](skills/write-eval/examples/reportbot/README.md#what-ran)。
+
+## 快速开始
+
+### 1. 安装
+
+需要 Node.js 22.20.0 或更高版本。
+
+在 Claude Code 的会话里输入下面两行，然后新开一个会话。
+
+```text
+/plugin marketplace add GenesisAgentInfra/genesis-edd
+/plugin install genesis-edd@genesis-edd
+```
+
+用 Codex 的话，在终端里运行下面两行，然后新开一个会话。
+
+```sh
+codex plugin marketplace add GenesisAgentInfra/genesis-edd
+codex plugin add genesis-edd@genesis-edd
+```
+
+第一次使用时，插件会安装它锁定版本的 npm 依赖，Codex 可能会请你允许写入。如果你的 agent 不支持插件，可以[从源码目录安装](guide/setup.md#install-into-one-project-from-a-checkout)。
+
+第一次使用时还会安装 [Genesis Map](https://github.com/GenesisAgentInfra/genesis)，这是一个独立的工具，用来梳理项目的业务流程，装好后 agent 会告诉你。它需要 [uv](https://docs.astral.sh/uv/getting-started/installation/)，而且是可选的：安装失败，或者你用 `GENESIS_EDD_SKIP_MAP=1` 跳过，Genesis EDD 都照常工作。Setup 文档写了[它装了什么、装在哪、怎么卸载](guide/setup.md#genesis-map)。
+
+### 2. 描述改动
+
+打开你的项目，告诉 agent 一个想改的行为和一个想保留的行为。拿 Reportbot 来说：
+
+```text
+报告提交失败时，任何人都不应该收到成功通知。
+提交成功时，团队仍然应该正好收到一条。
+先为这两种情况写出规格和验收场景，再改代码。
+```
+
+agent 会在 `openspec/changes/` 下写一份 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 变更。继续之前，它会发给你一条消息，里面有：
+
+- 它猜出来、会影响结果的规则，每条都注明出处和建议的答案
+- 它打算测试的场景
+- 它推荐走哪条路径，以及原因
+
+你回复一次，确认或纠正，CLI 会记下你的原话。这一步只需要插件。
+
+### 3. 检查改动
+
+agent 会从两条路径里推荐一条，由你来选。
+
+| | 直接路径 | 评测路径 |
+| --- | --- | --- |
+| 适合 | 审阅者读得懂的小型确定性改动：规则、格式、错误处理 | 依赖外部环境或模型的行为，以及很多人长期改动的代码 |
+| 靠什么检查 | 项目自己的测试，由 CLI 运行 | 每个场景一个评测，改动前后各跑一次 |
+| 你需要 | Git，以及一条能输出 JUnit XML 报告的测试命令 | Git、Docker 和 [Harbor](https://docs.harborframework.com) |
+
+走直接路径时，agent 实现改动，CLI 运行计划里列出的测试，然后由你接受或拒绝。测试在你的机器上运行，没有容器隔离，也没有网络隔离。
+
+走评测路径时，先启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor，然后在同一个会话里继续：
+
+```text
+为确认过的规格编写评测，并用已知结果验证这些评测。
+在当前代码上跑一遍，记录基线。然后实现修复，再跑一遍同样的评测。
+最多跑五次，然后告诉我有哪些变化。
+```
+
+一个上下文全新的审阅者会写出反例，检查必须拒绝这些反例。循环开始前，你会看到每个预期结果和它的检查、审阅者的结论、尝试次数和预算，循环等你确认后才开始。
+
+循环运行期间，规格、检查、基线和计划都保持不变。其中任何一项变了，循环就会结束并告诉你原因。改动前后的报告在 `.genesis/edd/<change>/reports/` 里。
+
+Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-works.md#work-already-in-progress)。
+
+## 四个技能
+
+| 技能 | 做什么 |
+| --- | --- |
+| [agent-spec](skills/agent-spec/SKILL.md) | 写规格：每条需求和它的出处，加上验收场景。 |
+| [write-eval](skills/write-eval/SKILL.md) | 把每个场景变成一个 Harbor 任务，并证明它的检查会拒绝错误结果。 |
+| [run-eval](skills/run-eval/SKILL.md) | 运行评测：基线、试运行，以及与改动后代码的逐项对比。 |
+| [loop-and-implement](skills/loop-and-implement/SKILL.md) | 实现改动，或评判已经写好的代码，每次完整运行都出一份报告。 |
+
+每个技能都能单独使用，顺序由 agent 决定。想自己指定的话，在 Claude Code 里用 `/genesis-edd:agent-spec`，在 Codex 里输入 `$` 然后选 `agent-spec`。
+
+Genesis 用你的编码 agent 做推理，所以不需要另外的 Genesis 服务或模型密钥。
+
+## 由你决定的事
+
+- agent 推断出的规则，要你确认后才算数。回答“我不知道”不算确认。
+- 运行通过后，接受还是拒绝由你决定，代码也由你来提交。
+- 任何会调用模型的运行，Genesis EDD 都会先等你同意。循环到了你确认的预算就停。
+- 环境变量（比如模型密钥）只有在你按名字放行后，才会传给评测。
+
+指南里有[完整列表](guide/how-it-works.md#your-decisions)。
+
+## 了解更多
+
+下面这些文档目前只有英文。
+
+| 文档 | 内容 |
+| --- | --- |
+| [How it works](guide/how-it-works.md) | 两条路径和两个档位的细节、一个小改动的完整过程、每个需要你决定的环节 |
+| [Setup](guide/setup.md) | Docker 和 Harbor 的选项、与 [Genesis Map](https://github.com/GenesisAgentInfra/genesis) 一起使用、从源码目录安装、更新 |
+| [Reference](guide/reference.md) | 所有命令，以及它在你项目里写入的所有文件 |
+| [Changelog](CHANGELOG.md) | 每个版本的变化。有些版本会改文件格式，项目里有进行中的工作时，更新前先读一下 |
+
+更新时，在 Claude Code 里运行 `/plugin marketplace update genesis-edd`，Codex 用 `codex plugin marketplace upgrade genesis-edd`，然后新开一个会话。
+
+## 许可证
+
+Apache-2.0。基于 OpenSpec 构建，见[第三方声明](THIRD_PARTY_NOTICES.md)。

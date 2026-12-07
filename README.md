@@ -16,6 +16,10 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-dark.svg">
     <img src="assets/readme/result-light.svg" width="860" alt="Two evals for Reportbot, run before and after the fix. Submission rejected (HTTP 503), no success notification: fail with 1 sent before, pass with 0 sent after. Submission accepted (HTTP 201), one success notification: pass with 1 sent before, pass with 1 sent after.">
