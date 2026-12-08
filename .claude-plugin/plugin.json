@@ -1,0 +1,15 @@
+{
+  "name": "genesis-edd",
+  "displayName": "Genesis EDD",
+  "version": "0.9.0",
+  "description": "Turn a feature request into a testable spec and eval packages, then implement it in a loop until its checks pass against a baseline",
+  "author": {
+    "name": "Genesis Agent Infra",
+    "url": "https://github.com/GenesisAgentInfra"
+  },
+  "homepage": "https://github.com/GenesisAgentInfra/genesis-edd",
+  "repository": "https://github.com/GenesisAgentInfra/genesis-edd",
+  "license": "Apache-2.0",
+  "keywords": ["evals", "eval-driven-development", "specs", "harbor", "agents"],
+  "skills": "./skills/"
+}

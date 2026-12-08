@@ -1,0 +1,776 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { assertOutsideRepo, initProject, projectRoot } from './project.js';
+import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
+import { newEval, rebindEval, syncEval, validateEval } from './eval.js';
+import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
+import { confirmEval, reviewEval } from './confirm.js';
+import {
+  abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
+} from './loop.js';
+import { checkWorkflow, workflowStatus } from './workflow.js';
+import {
+  acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
+} from './direct.js';
+import { shortAccept, shortCheck, shortConfirm, shortLoopStatus, shortReview, shortStatus, writeTemplate } from './output.js';
+import { AUTOMATIC_BUDGET, MAP_AGENTS, MAP_COMMIT, MAP_REPOSITORY, installMap, mapNoticeDue, mapStatus, markMapAnnounced, takeMapNotice } from './maptool.js';
+
+// The version is read from package.json, so the CLI and the plugin manifests
+// that carry the same number cannot drift apart.
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
+const help = `Genesis EDD ${VERSION} — requirements and evals for evaluation-driven development
+
+Every command prints JSON and takes --repo PATH (default: the current folder).
+The JSON is indented on a terminal and on one line otherwise. eval review, eval
+confirm, eval check, loop status, loop accept and workflow status print a
+short shape by default, which leaves out what they repeat or echo but nothing
+of must_show, must_decide, gaps or warnings; --full prints the whole result,
+the shape of 0.6.3. Refusals print { error, code, gaps[, must_show] } and exit 1. A gap names its
+layer (spec, package, kit, confirmation, baseline, loop, ledger, machine or
+code), its owner (agent or user), the file or digest involved and the facts.
+Results state facts and carry at most one suggestion; which command comes
+next is the caller's choice. Decisions that are the user's take --by NAME and
+--ref REF, which record who decided and where they said so.
+
+Project
+  init --mode new|existing [--agent codex|claude|both|none] [--no-map]
+      Installs the OpenSpec project files, the Spec schema and the skills
+      (default --agent both). A shipped skill file the project edited is kept
+      and listed under conflicts; a skill's LOCAL.md is never touched. Each
+      skill gets its own launcher and runtime.json, written again every time.
+      Unless --no-map is given, it also installs Genesis Map for the same
+      agents, once (see map install); the result says what was done under
+      map_tool, and must_show.map_tool holds it when the user has not been
+      told yet. Whatever becomes of that, init itself is done.
+  The CLI refuses to work on a project that holds its own installation
+  (runtime_inside_project): install it outside the project it judges.
+
+Spec
+  spec new NAME [--mode new|existing] [--map PATH] [--adopt]
+               [--base COMMIT --base-by NAME --base-ref REF]
+      Creates a change and records its context: the code (commit, changed
+      files, content digest), the release (edd_version) and, with --map, a
+      copy of a Genesis business-map.json. A change-review Map is accepted as
+      partial coverage. --adopt records Genesis state for an existing
+      OpenSpec change instead; its requirements read as proposed. On work
+      already done (HEAD off the default branch's tip, commits not on it, or
+      uncommitted changes) it records the base the change counts from under
+      adoption: the merge-base of HEAD and the default branch (origin/HEAD,
+      else main, else master), or the commit the user gave with --base. With
+      uncommitted changes and no default branch to tell it is refused
+      (base_unknown); with a clean tree it records no base and warns.
+  spec base NAME --commit COMMIT --by NAME --ref REF
+      Corrects the base of a change. Refused while a loop of it is live.
+  spec confirm NAME --rules REQ-a,REQ-b --by NAME --ref REF --quote TEXT [--delegated]
+      Records the user's confirmation of proposed or confirmed requirements:
+      a line in confirmations.jsonl with the digest of the requirement's text
+      as the CLI shows it, and state confirmed in the frontmatter. Explicit
+      requirements are left as they are. A quote that answers nothing ("not
+      sure") is refused; one that leaves the choice to the agent needs
+      --delegated, and the requirement then shows as the agent's choice,
+      authorised by the user. In a change that records edd_version, a
+      confirmed requirement without a record of its current text blocks the
+      export (confirmation_unrecorded, confirmation_stale).
+  spec remap NAME --map PATH
+      Replaces the Map of a change that has never been exported.
+  spec instructions NAME | spec status NAME
+      What OpenSpec asks for next, and the change with its current export.
+  spec validate NAME
+      Checks the draft: requirement sources and states, scenarios (every
+      requirement has one, with a GIVEN or WHEN step and a THEN step, each
+      written "- **GIVEN|WHEN|THEN|AND** text"; a step-like line in another
+      form is an error), the Map against its copy, recomputed now, and impact.md.
+      OpenSpec findings that do not affect how requirements, scenarios or
+      sources are read are warnings. Exits 1 when the draft is invalid.
+  spec export NAME
+      Writes a content-addressed handoff of the accepted requirements and
+      appends it to exports.jsonl. Proposed requirements and requirements an
+      open question names are left out and listed (excluded); an open question
+      that names no requirement blocks the export. Returns must_show (what the
+      user sees of each requirement) and ends_loop: whether the export ends a
+      loop that runs on the previous one. Exporting an unchanged draft writes
+      nothing.
+  spec import NAME --handoff FILE
+      Takes a genesis.spec-handoff (version 2) written elsewhere, checked
+      with the same rules for sources, states and scenarios, as the current
+      export.
+  Later commands read the current export by digest only.
+
+Eval packages
+  eval new NAME [--draft] [--trace-input PATH]
+      Writes one Harbor task package per scenario that has none, under
+      .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
+      a sealed docker-compose.yaml. It never rewrites an existing package.
+      --trace-input PATH prepares a Python verifier for a caller-supplied,
+      read-only JSON file at that absolute container path. Implement tests/assess.py.
+      --draft writes packages against a valid Spec draft when nothing is
+      exported; those can be validated and proved, not confirmed or run.
+  eval validate NAME
+      Read-only. Structure, coverage of every THEN line across the packages of
+      its scenario (a gating check, or scenario.manual), whether each package
+      is sealed or declares a live dependency, shared code against the kit,
+      exposure of expected results to the program, readiness and the tier.
+      Warns when a package's tests use a module of the kit's verifier/ that
+      its shared list leaves out. Exits 1 when the packages, or the Spec
+      they are read against, are invalid.
+  eval rebind NAME
+      Binds packages to the current export when their requirement and
+      scenario read the same, and lists the stale ones. Exits 1 when one is
+      stale.
+  eval sync NAME [--case ID]...
+      Writes the shipped helper and the kit's verifier code into packages
+      where they differ. This changes the packages. A package whose
+      checks.json lists shared (files or folders of the kit's verifier/)
+      gets only those, and its digests count only those of the verifier;
+      one without the field gets the whole folder.
+  eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N] [--keep-logs]
+                  [--yes | --allow-env NAME[,NAME]] [--full]
+      Proves finished packages, each by itself: their fixtures through Harbor
+      with the real verifier, and, for checks.json 1.1 in both tiers, a probe
+      with Harbor's nop agent under which every gating check must come out
+      unknown. Up to --jobs Harbor calls run at the same time, as in run
+      start: by default the CPUs Docker reports, at most 4, and a package
+      with a live dependency alone. stdout holds only the final JSON; the
+      progress of each package goes to stderr. A fixture or a probe that got
+      what it expects keeps its results beside check.json under checks/ and
+      drops Harbor's logs, unless --keep-logs; one that failed or did not
+      complete keeps them. A package that changed while it was checked keeps
+      no proof; a package whose shared code differs from the kit is refused. A host
+      variable a package declares reaches Harbor, and the Compose it runs,
+      only with --yes (every declared one) or --allow-env (the ones named).
+      One that is left out takes the default its declaration gives
+      (\${NAME:-default}), so fixtures and a probe that stand in for a
+      dependency need no secret; one declared without a default and left
+      out is refused before anything runs (host_env_withheld), and so is
+      one the user allowed that has no default and is not set
+      (host_env_unset). Declared is what Harbor resolves, read from
+      task.toml as TOML, and every host variable Compose reads for the
+      package: what its environment/docker-compose.yaml and the .env
+      beside it name, what a longer text of [environment.env] names, and
+      the same for the tests/ folder of a verifier with an environment of
+      its own; but not a name the environment table of that Compose call
+      gives a value for. A name only such a file declares is empty or
+      unset when left out, and refused only where Compose would stop: as
+      \${NAME:?message}, or filling a secret or a config a service
+      mounts. A declared variable Harbor and Docker run with themselves,
+      such as PATH, is refused until it is allowed (host_env_in_use).
+      Harbor is started without COMPOSE_ENV_FILES unless --allow-env names
+      it. A task.toml that does not read as TOML and holds a $ is refused
+      (host_env_unparsed).
+      By default each package is one entry: whether it passed and was
+      recorded, the fixtures that ran (ran) and were kept (kept), only the
+      fixtures that did not get what they expect (failed), the probe as
+      { ok } unless it did not, and usage without the fields nothing
+      reported; the digests and times are in check.json. --full prints each
+      package as check.json records it.
+      Exits 1 unless every checked package passed.
+
+Confirmation
+  eval review NAME [--template FILE] [--full]
+      Read-only, but for --template. Every THEN line with its checks, verdict, baseline result and
+      the proof that its checks can fail; must_decide (the user's decisions);
+      must_show (what the user sees before confirming, with shown, its digest);
+      the reviewer's brief and answer template; and the proposed run plan
+      with its tier and the reasons. The plan names each package that is not
+      sealed (open_network): it can reach any host during a trial. A package
+      eval rebind bound to this export whose scenario reads the same in
+      both exports, and whose THEN lines and content, fixtures included,
+      are as the confirmation of an earlier export recorded them, is
+      carried over with its verdicts and the proofs of its fixtures and
+      probe (a baseline proves its lines again for this export):
+      must_show.carried lists it with where it came from (carried_from),
+      and it is no package_rebound decision; the user's confirmation still
+      covers it.
+      By default each line is shown once, in must_show.lines; lines keeps,
+      in the same order, only what that does not hold (the counterexamples
+      written for the line and the reviewer's note), fixtures lists the
+      fixtures of each package, and must_decide is in must_show only. The
+      reviewer's give and withhold name packages, each_package (paths in
+      which * is each of those packages) and files. review_template gives
+      its file and its number of lines: --template FILE writes it there,
+      outside the project (in a temporary folder). --full prints
+      the whole result, with lines, must_decide and review_template.
+  eval confirm NAME --verdicts FILE --by NAME --ref REF [--reason TEXT]
+               [--tier light|full] [--attempts N] [--agent NAME|module:Class]
+               [--model MODEL] [--max-iterations N] [--max-minutes M] [--max-cost USD]
+               [--start-loop] [--stop-on-stuck] [--judge-gating CASE:THEN]...
+               [--accept-verdict CASE:THEN --accept-reason TEXT]... [--full]
+      Records the user's confirmation of the checks and the run plan in
+      confirmed.json, with the must_decide items and the digest of must_show
+      at that moment, and the packages carried over from an earlier
+      confirmation (carried, each with carried_from). --start-loop records that the same words start a loop;
+      --stop-on-stuck that a stuck loop stops; --judge-gating makes a judge
+      check's line gating; --accept-verdict accepts, with the user's reason,
+      a line whose checks the reviewer found weaker or stronger than it. The light tier refuses --agent and --model, and
+      lines with no proof that their checks can fail. A package that can reach
+      outside networks without declaring a live dependency is refused.
+      Prints the file and a summary of the record (id, spec, shown, who
+      confirmed, packages, lines, verdicts, run plan, carried), and the
+      rest of the result; --full echoes the whole record (confirmation).
+
+Runs
+  run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+                 [--at-start] [--case ID]... [--affected] [--attempts N]
+                 [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
+                 [--yes | --allow-env NAME[,NAME]] [--approved-by NAME --ref REF]
+                 [--all-packages] [--jobs N] [--result]
+      --result also returns the observed gating verdict, check evidence and
+      each attempt's raw Harbor result path and verifier reward for every case run.
+      Runs ready packages with Harbor in local Docker and writes one record
+      under runs/, listed in runs/index.jsonl before Harbor starts and after
+      it ends. A run whose folder or run.json is gone counts as a failure of
+      its gating checks on its code. --baseline records the code before a
+      change, with the expected results of baseline-expectations.json
+      (--expect); --unavailable records that nothing could run. --at-start
+      runs on the pinned start code, rebuilt outside the project. --trial
+      runs structurally valid packages, ready or not; a trial is never a
+      baseline, a loop run, an accepted run or a proof, and its failures
+      count. A model-calling run before any confirmation needs the user's cost
+      approval (--approved-by, --ref). Inside a loop the plan is fixed:
+      values that differ from it are refused. After a loop ended without
+      acceptance, head runs and trials of the application code are refused
+      until a new loop starts or the change is abandoned (change_locked). A
+      pass outside a loop is not acceptance. Before a run starts, the CLI
+      builds the image of every package it could run (docker build, each
+      distinct build twice to see that it gives the same image) and records
+      each package's build identity: those images and the host files its
+      environment mounts. The builds count in the run's minutes.
+      --affected makes a head run or a trial of the affected packages only:
+      those whose build identity does not decide, or that have no earlier
+      run with complete results under it. Like --case it is a partial run
+      that never passes, and a package it leaves out (not_run) gets no
+      result from it: the run named as its reference holds results of the
+      code that run ran (same_code says whether that is this code). With no
+      package affected, or every ready one, it runs nothing and writes no
+      record. A package with a live dependency is affected every time: what
+      the dependency answers is part of no build, so --affected leaves out
+      only packages without one. Every full run checks that choice
+      against its own results (selection_check). --all-packages lets a final
+      run go on after a failing package. Up to --jobs packages run at the same
+      time: by default the CPUs Docker reports, at most 4, and 1 when Docker
+      does not say; --jobs 1 runs one after another. A package with a live
+      dependency runs alone unless --jobs is given, and so does one whose
+      compose file publishes host ports, names a container, a volume, a
+      network or a built image, uses the host network or mounts a host path
+      writable; the record lists them. A failure counts whatever else ran
+      beside it. Harbor stops every container without a grace period, except
+      a service that sets its own stop_grace_period. Progress goes to stderr
+      (GENESIS_EDD_PROGRESS=0 turns it off), and stdout holds only the final
+      JSON. Host variables reach Harbor as
+      in eval check: only with --yes or --allow-env, a variable left out
+      takes its default, and a run that would leave out one declared without
+      a default is refused before anything starts and counts as no run
+      (host_env_withheld), as is one that would pass an allowed variable
+      without a default that is not set (host_env_unset). The run records
+      which were declared, where (task.toml, a file Compose fills), and
+      which were allowed and withheld (host_env), and warns when
+      a package with a live dependency ran without a variable it declares
+      (live_withheld). Exits 1 when execution did not complete.
+  run list NAME [--side base|head|trial] | run show NAME --run ID
+  run compare NAME --run ID [--against ID]
+      Read-only views of the runs; compare uses the latest valid baseline
+      unless --against names one.
+  run cleanup NAME --run ID
+      Removes the Docker containers, networks and volumes of that run's
+      Harbor projects only.
+
+Loop
+  loop start NAME [--by NAME --ref REF] [--max-iterations N] [--max-minutes M] [--max-cost USD]
+      Fixes the Spec, the baseline, the start code (the baseline's code), the
+      packages, the plan, the tier and the budget of one loop. Needs the
+      user's consent (--by, --ref) unless the latest confirmation recorded
+      --start-loop and no loop started since; a budget above the confirmed one
+      needs it too. The working tree may already hold the change: what moved
+      and the runs made before the loop are recorded.
+  loop status NAME [--all | --full]
+      Read-only. The phase (live, closing, ended, done), the situation, the
+      runs, the budget, regressions, stops, the gates the CLI holds, the
+      obligations it cannot check, must_show when a user decision is pending,
+      and at most one suggestion. checks lists by default only the checks
+      that did not pass in a run of the loop or at the baseline, and
+      checks_omitted counts the others; --all or --full lists every check.
+  loop review NAME --run ID --answers FILE --reviewer subagent|human|genesis|self [--by NAME]
+      Records the final review of a passing run: which change explains each
+      check that went from not passing to passing, whether the change
+      special-cases an eval input, whether it changes anything the Spec
+      does not ask for, and whether it has a side effect no check covers.
+      Acceptance needs one for the accepted code.
+  loop report NAME [--run ID]
+      Writes a run's report (Result and Changes from the records, free Notes).
+  loop accept NAME --run ID --by NAME --ref REF [--full]
+      Records the user's acceptance of a passing run of the loop. Refusals
+      carry must_show. The result lists the files still to commit, as code
+      and as records, and warns when the final review recorded findings. It
+      gives the file and a summary of accepted.json; --full echoes the
+      whole record (accepted).
+  loop decline NAME --by NAME --ref REF [--reason TEXT]
+      Records that the user declined, with the run they refused; ends the
+      loop when it still runs.
+  loop end NAME --reason TEXT [--by NAME --ref REF]
+      Ends the running loop.
+  loop budget NAME [--max-iterations N] [--max-minutes M] [--max-cost USD] --by NAME --ref REF
+      Revises the budget of a running loop, or lets a loop that stopped only
+      on its budget go on.
+  loop dispute NAME --check CASE:CHECK --evidence FILE
+  loop dispute NAME --resolve ID --ruling accept|reject --by NAME --ref REF
+      Records evidence that a check is wrong, and the user's ruling. Only a
+      package change, which the ruling may agree to, ends the loop.
+  loop tests NAME --command TEXT --exit-code N [--summary TEXT]
+      Records a run of the project's own tests, shown at acceptance as the
+      agent's record.
+  change abandon NAME --by NAME --ref REF --reason TEXT
+      Records that the user abandoned the change: ends a running loop, a live
+      direct loop included, and releases the pinned start code and the change
+      lock.
+
+Direct loop (no eval package, Docker or Harbor)
+  loop start NAME --direct --by NAME --ref REF --runner 'RUNNER=["program", "arg", "{report}"]'...
+                  [--budget-runs N]
+      Starts a direct loop on the current export with the user's consent:
+      the project's own tests, run by the CLI, decide each THEN line, and the
+      user accepts. A runner is a JSON array run without a shell; it holds
+      {report} once, where it writes a JUnit XML report, and test ids are
+      appended to it. The budget is 20 test runs unless --budget-runs says
+      otherwise. Refused while an eval loop is live (eval_loop_live), and
+      eval confirm and the eval loop start are refused while a direct loop is
+      (direct_loop_live). direct.json keeps the loop; a new export ends it.
+  loop tests NAME --run RUNNER --bind LINE[,LINE]=TEST... [--at-base [--keep PATH]...] [--allow-env NAME]...
+                  [--timeout SECONDS]
+  loop tests NAME --run RUNNER --lines LINE[,LINE] [...] -- TEST [TEST ...]
+      Runs the tests in one run: --bind binds each test to its own lines,
+      --lines binds every test after -- to every line it names. Runs them
+      on this machine, as the user, in the project (or, with --at-base, in a
+      checkout of the change's base outside it, with the test files of the
+      test ids and --keep's paths taken from the project as it is now, and a
+      relative runner program such as .venv/bin/python found in the
+      project), with only
+      PATH, HOME, LANG, LC_ALL, TMPDIR and the allowed variables, for at most
+      900 seconds unless --timeout says otherwise. A LINE is REQ-x:S:N (the
+      Nth THEN or AND line of the Sth scenario) or its key. Each test id is
+      matched to a testcase of the report: passed, failed, or not_run when
+      none matched or it was skipped. A run during which the code changed
+      counts for nothing but the budget. Records go to direct/runs.jsonl,
+      outside Git.
+  loop status NAME [--full]
+      Each line on the code as it is now: test_evidence (its tests pass and
+      each failed before, at the base or on other code of the loop before a
+      run on this code), needs_judgment
+      (no test, or a test never seen failing), failing (a failure on this
+      code, which a later pass does not cancel) or not_run. By default the
+      counts and the lines that are not test_evidence; --full lists all.
+      Also the runs and budget, the requirements left out of the export, and
+      accepted_outdated once the code differs from the accepted code.
+  loop accept NAME --by NAME --ref REF [--judge LINE=pass|fail]...
+      Records the user's acceptance in direct-accepted.json: every line holds
+      by test evidence or by the user's pass judgment. No eval run is part
+      of it, and its strength sentence says so.
+  loop decline NAME --by NAME --ref REF | loop end NAME [--reason TEXT] [--by NAME --ref REF]
+  loop budget NAME --direct --runs N --by NAME --ref REF
+      Ends the direct loop, or sets its budget of test runs. Other loop
+      commands go to the direct loop when it is the change's latest loop, or
+      with --direct.
+
+Genesis Map (a separate, optional tool; these commands take no NAME)
+  map install [--agent claude|codex|both|none] [--auto]
+      Installs Genesis Map beside Genesis EDD and prints what it did. Its CLI,
+      where uv has no genesis command yet:
+        uv tool install --python 3.12 "git+${MAP_REPOSITORY}@${MAP_COMMIT}#subdirectory=packages/genesis_ci"
+      and its skill, where that CLI reports none (agent status):
+        "$(uv tool dir --bin)/genesis" agent install --agent AGENT
+      --agent none installs the CLI alone; without --agent it is the agent
+      this package was installed for, else both. It needs uv, Git and the
+      network, and writes to uv's tool, Python and cache folders and to
+      ~/.claude/skills/genesis or ~/.agents/skills/genesis. A genesis
+      command uv already has is neither reinstalled nor upgraded, whatever
+      its version, which the result gives (cli.version); a program of that
+      name that is not Genesis Map is left alone. A skill that differs from
+      the one that CLI installs, or that was edited, is left as it is and
+      reported. The one thing removed is what the Map CLI itself removes
+      when it installs its skill: an unedited skill folder of the skill's
+      earlier name, genesis-review, beside it (removed). The result: state
+      (installed, present, skipped or failed), reason (uv_missing,
+      install_failed, skill_install_failed, interrupted, skipped_by_env,
+      skipped_by_flag or no_record) with detail, cli, skill, pinned, the
+      commands to run by hand, wrote, the commands that uninstall what EDD
+      installed, and message. The installers' output goes to stderr. uv gets
+      up to five minutes, so give this command that long. Exits 1 when it
+      failed.
+      --auto is the attempt EDD makes by itself, at a plugin's first use and
+      at init. It is made once per installed package and recorded in
+      .genesis-map.json in the package's folder before anything is started,
+      so an attempt that is killed half way is on record as interrupted and
+      is not made again. It gets ${AUTOMATIC_BUDGET / 1000} seconds in all, is not made where that
+      record cannot be written (no_record), and exits 0 whatever happens.
+      With GENESIS_EDD_SKIP_MAP=1 set it is recorded as skipped, and after
+      that, as after every attempt on record, only map install installs.
+      After an attempt that did or could not do something, the next command
+      whose result is a JSON object carries it once, under
+      must_show.map_tool. No command of Genesis EDD needs Genesis Map or
+      fails without it.
+  map status
+      Read-only. uv, the Map CLI with its version (recognized: false for a
+      genesis command that is not Genesis Map's), what its agent status says
+      of each skill folder, what EDD did (edd), and the pinned commit.
+
+Status
+  workflow status NAME [--full]
+      Read-only. The facts of every layer (spec, packages, confirmation,
+      baseline, loop, ledger, direct, machine; machine.map says what files
+      show of Genesis Map, which raises no gap), every gap, must_show for the decisions
+      pending now, and every action the CLI would take now, each with who
+      takes it, the rules it is about, the consent it needs, whether it ends
+      a running loop, and the gaps that refuse it (blocked_by). The text of
+      each rule an action names in satisfies is in rules, with --full only.
+  workflow check [STAGE] NAME
+      The same as workflow status; STAGE is ignored.
+
+Records outside Git, for this machine only: runs/, checks/, loop.json,
+loop-start.patch, decisions.jsonl and direct/ under .genesis/edd/NAME/.
+Committed with the change: the Spec folder with its handoffs and
+exports.jsonl, the packages, spec-drafts/, baseline-expectations.json,
+review.json, confirmed.json, reports/, accepted.json, direct.json and
+direct-accepted.json.
+Harbor 0.27.0 and Docker are separate tools that runs need on this machine.
+Genesis Map is a separate tool, installed beside Genesis EDD and optional.
+`;
+
+// The options every command of a group may take, by action.
+const OPTIONS = {
+  spec: {
+    new: { mode: { type: 'string' }, map: { type: 'string' }, adopt: { type: 'boolean' }, base: { type: 'string' }, 'base-by': { type: 'string' }, 'base-ref': { type: 'string' } },
+    confirm: { rules: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, quote: { type: 'string' }, delegated: { type: 'boolean' } },
+    base: { commit: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
+    import: { handoff: { type: 'string' } },
+    remap: { map: { type: 'string' } },
+    instructions: {}, status: {}, validate: {}, export: {},
+  },
+  eval: {
+    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' } },
+    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' } }, rebind: {},
+    sync: { case: { type: 'string', multiple: true } },
+    check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+      'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
+    confirm: {
+      verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
+      attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' },
+      'max-cost': { type: 'string' }, 'start-loop': { type: 'boolean' }, 'stop-on-stuck': { type: 'boolean' }, 'judge-gating': { type: 'string', multiple: true }, 'accept-verdict': { type: 'string', multiple: true }, 'accept-reason': { type: 'string', multiple: true },
+      full: { type: 'boolean' },
+    },
+  },
+  run: {
+    start: {
+      baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
+      case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
+      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
+      'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' }, result: { type: 'boolean' },
+    },
+    list: { side: { type: 'string' } },
+    show: { run: { type: 'string' } },
+    compare: { run: { type: 'string' }, against: { type: 'string' } },
+    cleanup: { run: { type: 'string' } },
+  },
+  loop: {
+    start: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
+      direct: { type: 'boolean' }, runner: { type: 'string', multiple: true }, 'budget-runs': { type: 'string' } },
+    status: { full: { type: 'boolean' }, all: { type: 'boolean' }, direct: { type: 'boolean' } },
+    report: { run: { type: 'string' } },
+    review: { run: { type: 'string' }, answers: { type: 'string' }, reviewer: { type: 'string' }, by: { type: 'string' } },
+    accept: { run: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, full: { type: 'boolean' }, direct: { type: 'boolean' }, judge: { type: 'string', multiple: true } },
+    decline: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, direct: { type: 'boolean' } },
+    end: { reason: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, direct: { type: 'boolean' } },
+    budget: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
+      direct: { type: 'boolean' }, runs: { type: 'string' } },
+    dispute: { check: { type: 'string' }, evidence: { type: 'string' }, resolve: { type: 'string' }, ruling: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
+    tests: { command: { type: 'string' }, 'exit-code': { type: 'string' }, summary: { type: 'string' },
+      direct: { type: 'boolean' }, run: { type: 'string' }, lines: { type: 'string', multiple: true }, bind: { type: 'string', multiple: true }, 'at-base': { type: 'boolean' }, keep: { type: 'string', multiple: true }, 'allow-env': { type: 'string', multiple: true },
+      timeout: { type: 'string' } },
+  },
+  change: {
+    abandon: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' } },
+  },
+};
+
+// The project a command works on (--repo, else the working directory),
+// refused when it holds this CLI.
+function projectOf(value) {
+  const repo = projectRoot(value ?? '.');
+  try { assertOutsideRepo(repo); } catch (error) {
+    // Without --repo the project is the working directory, which may be a
+    // folder above the project rather than the project itself.
+    if (value === undefined && error?.code === 'RUNTIME_INSIDE_PROJECT') {
+      const hint = ` No --repo was given, so the project is the working directory ${path.resolve(repo)}: pass --repo with the project's folder, or run from inside the project.`;
+      error.message += hint;
+      for (const gap of error.gaps ?? []) gap.message += hint;
+    }
+    throw error;
+  }
+  return repo;
+}
+
+const number = (value) => (value === undefined ? undefined : Number(value));
+
+// The phase of the change's latest loop as it stands before an export or an
+// import: null when no loop has started (loop status refuses with
+// loop_missing only), undefined when its status cannot be read.
+function phaseBefore(repo, name) {
+  let status;
+  try { status = loopStatus(repo, name); } catch (error) {
+    const noLoop = Array.isArray(error?.gaps) && error.gaps.length > 0 && error.gaps.every((gap) => gap?.code === 'loop_missing');
+    return noLoop ? null : undefined;
+  }
+  if (!status?.loop) return null;
+  try { return loopPhase(status); } catch { return undefined; }
+}
+
+// A refusal the CLI's dispatch makes itself, in the shape of the others.
+function dispatchBlocked(message, code, owner, facts = {}) {
+  return Object.assign(new Error(message), { code: 'LOOP_INPUT_BLOCKED', gaps: [{ code, kind: owner === 'user' ? 'business' : 'artifact', owner, layer: 'loop', message, ...facts }] });
+}
+
+// Refused while the change's direct loop is live: the eval path's
+// confirmation and loop start.
+function refuseWhileDirect(repo, name, what) {
+  if (!directLive(repo, name)) return;
+  const loop = readDirect(repo, name);
+  throw dispatchBlocked(`${what} is refused while the direct loop started at ${loop.started_at} is live. The user ends or declines it first (\`loop end\`, \`loop decline\`).`,
+    'direct_loop_live', 'user', { direct_loop: loop.id });
+}
+
+// What an export or an import does to a live direct loop: a new export ends
+// it (export_changed), and the result says so in ends_loop and must_show.
+function endedByExport(repo, name, result) {
+  const loop = readDirect(repo, name);
+  if (loop?.state !== 'live' || !result?.id || loop.export?.id === result.id) return result;
+  const ended = endDirect(repo, name, { kind: 'export_changed', reason: `The export changed from ${loop.export?.id} to ${result.id}.` });
+  return { ...result, ends_loop: true, direct_loop_ended: ended,
+    must_show: { ...result.must_show, loop_ended: [...(result.must_show?.loop_ended ?? []), { kind: 'direct', started_at: ended.started_at, export: ended.export }] } };
+}
+
+// Options of the direct loop that an eval loop command does not take, and
+// the reverse.
+const DIRECT_ONLY = ['direct', 'runner', 'budget-runs', 'judge', 'runs', 'lines', 'bind', 'at-base', 'keep', 'allow-env', 'timeout'];
+const EVAL_ONLY = { accept: ['run'], tests: ['command', 'exit-code', 'summary'], budget: ['max-iterations', 'max-minutes', 'max-cost'],
+  start: ['max-iterations', 'max-minutes', 'max-cost'] };
+function onlyOptions(values, keys, where) {
+  const given = keys.filter((key) => values[key] !== undefined && key !== 'direct');
+  if (given.length) throw new Error(`${given.map((key) => `--${key}`).join(', ')} ${given.length === 1 ? 'is' : 'are'} not taken by ${where}.`);
+}
+
+// The loop commands: the direct loop's when --direct is given or the
+// change's latest loop is direct (see routesToDirect), else the eval loop's
+// as before.
+function directLoop(repo, name, action, values, tests) {
+  const explicit = values.direct === true;
+  if (action === 'start') {
+    if (!explicit) return undefined;
+  } else if (action === 'tests') {
+    if (!explicit && values.run === undefined && values.bind === undefined && !directLive(repo, name)) return undefined;
+  } else if (!['status', 'accept', 'decline', 'end', 'budget'].includes(action) || !routesToDirect(repo, name, explicit)) {
+    return undefined;
+  }
+  onlyOptions(values, EVAL_ONLY[action] ?? [], 'the direct loop');
+  if (action === 'start') return startDirect(repo, name, { by: values.by, ref: values.ref, runners: values.runner ?? [], budgetRuns: values['budget-runs'] });
+  if (action === 'tests') {
+    return runDirectTests(repo, name, { run: values.run, bind: values.bind ?? [], lines: values.lines ?? [], tests, atBase: values['at-base'] === true, keep: values.keep ?? [], allowEnv: values['allow-env'] ?? [],
+      timeout: values.timeout === undefined ? undefined : Number(values.timeout) });
+  }
+  if (action === 'status') return directStatus(repo, name, { full: values.full === true || values.all === true });
+  if (action === 'accept') return acceptDirect(repo, name, { by: values.by, ref: values.ref, judge: values.judge ?? [], full: values.full === true });
+  if (action === 'decline') return declineDirect(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+  if (action === 'end') return endDirectLoop(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+  return budgetDirect(repo, name, { runs: values.runs, by: values.by, ref: values.ref });
+}
+
+// Read-only status of a change; it exits 0 whatever the change lacks.
+function status(argv, stage, name) {
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
+  const repo = projectOf(values.repo);
+  const result = stage ? checkWorkflow(repo, stage, name) : workflowStatus(repo, name);
+  return values.full ? result : shortStatus(result);
+}
+
+// map install and map status: Genesis Map on this machine, for no project.
+// --repo is taken and not read, since every other command takes it.
+function mapTool(action, argv) {
+  if (!['install', 'status'].includes(action)) throw new Error('map takes install or status; genesis-edd --help lists the commands.');
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, ...(action === 'install' ? { agent: { type: 'string' }, auto: { type: 'boolean' } } : {}) },
+    strict: true, allowPositionals: false });
+  if (action === 'status') return mapStatus();
+  if (values.agent !== undefined && !MAP_AGENTS.includes(values.agent)) throw new Error('--agent must be claude, codex, both or none.');
+  const outcome = installMap({ agent: values.agent, automatic: values.auto === true });
+  // The user's own retry exits 1 when it failed; the automatic attempt never does.
+  if (outcome.state === 'failed' && values.auto !== true) process.exitCode = 1;
+  return outcome;
+}
+
+// What init says of Genesis Map: the automatic attempt, made now unless one
+// is on record, and must_show.map_tool when the user has not been told of it.
+// An attempt made now is told from what it returned, not from its record,
+// which a package folder that cannot be written does not keep.
+function mapAtInit(result, agent, noMap) {
+  const untold = takeMapNotice();
+  const outcome = installMap({ agent, automatic: true, skip: noMap ? 'skipped_by_flag' : null });
+  const made = outcome.retried !== false;
+  if (made) markMapAnnounced();
+  const notice = made && mapNoticeDue(outcome) ? outcome : untold;
+  return { ...result, map_tool: outcome, ...(notice ? { must_show: { ...result.must_show, map_tool: notice } } : {}) };
+}
+
+// The one place a result leaves the CLI. After an automatic attempt to
+// install Genesis Map that did or could not do something, the first command
+// whose result is an object carries it, once, under must_show.map_tool. A
+// command that fails, or whose result is no object, leaves it for the next.
+export function main(argv) {
+  const result = dispatch(argv);
+  const [command] = argv;
+  if (command === 'map' || command === 'init' || command === '--version' || process.exitCode) return result;
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
+  if (result.must_show !== undefined && (result.must_show === null || typeof result.must_show !== 'object' || Array.isArray(result.must_show))) return result;
+  const notice = takeMapNotice();
+  return notice ? { ...result, must_show: { ...result.must_show, map_tool: notice } } : result;
+}
+
+function dispatch(argv) {
+  if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(help); return; }
+  if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.1.0' };
+  const [command, action, name] = argv;
+  if (command === 'map') return mapTool(action, argv.slice(2));
+  if (command === 'workflow') {
+    // workflow status NAME, workflow check NAME, or workflow check STAGE NAME.
+    if (!['status', 'check'].includes(action) || !name || name.startsWith('-')) throw new Error('workflow takes status NAME, or check [STAGE] NAME, and the name of a change.');
+    const staged = action === 'check' && argv[3] && !argv[3].startsWith('-');
+    return staged ? status(argv.slice(4), name, argv[3]) : status(argv.slice(3), null, name);
+  }
+  // Earlier releases took a stage name as the command; it reads the status.
+  if (['write-eval', 'run-eval', 'loop-and-implement'].includes(command)) {
+    if (!action || action.startsWith('-')) throw new Error(`${command} NAME reads the workflow status of a change, and takes its name.`);
+    return status(argv.slice(2), command, action);
+  }
+  if (command === 'prepare') throw new Error('prepare is planned and not implemented.');
+  const init = command === 'init';
+  const group = OPTIONS[command];
+  if (!init && (!group || !Object.hasOwn(group, action ?? '') || !name || name.startsWith('-'))) {
+    throw new Error('Unknown command; genesis-edd --help lists the commands.');
+  }
+  const options = { repo: { type: 'string' },
+    ...(init ? { mode: { type: 'string' }, agent: { type: 'string', default: 'both' }, 'no-map': { type: 'boolean' } } : group[action]) };
+  // loop tests of a direct loop takes the test ids after --.
+  let rest = argv.slice(init ? 1 : 3);
+  let tests = [];
+  if (command === 'loop' && action === 'tests' && rest.includes('--')) {
+    tests = rest.slice(rest.indexOf('--') + 1);
+    rest = rest.slice(0, rest.indexOf('--'));
+  }
+  const { values } = parseArgs({ args: rest, options, strict: true, allowPositionals: false });
+  const repo = projectOf(values.repo);
+  // Genesis Map is installed here, not in initProject, which installs
+  // nothing outside the project.
+  if (init) return mapAtInit(initProject(repo, values.mode, values.agent), values.agent, values['no-map'] === true);
+  const timeout = values.timeout === undefined || command === 'loop' ? undefined : Number(values.timeout);
+  if (timeout !== undefined && !(timeout > 0)) throw new Error('--timeout is a number of minutes.');
+  if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');
+
+  if (command === 'spec') {
+    if (action === 'new') return newSpec(repo, name, values);
+    if (action === 'confirm') return confirmSpec(repo, name, { rules: values.rules, by: values.by, ref: values.ref, quote: values.quote, delegated: values.delegated === true });
+    if (action === 'base') {
+      const phase = phaseBefore(repo, name);
+      return rebaseSpec(repo, name, { commit: values.commit, by: values.by, ref: values.ref, loops: { eval: ['live', 'closing'].includes(phase), direct: directLive(repo, name) } });
+    }
+    if (action === 'import') return endedByExport(repo, name, importSpec(repo, name, { handoff: values.handoff, loopPhase: phaseBefore(repo, name) }));
+    if (action === 'remap') return remapSpec(repo, name, { map: values.map });
+    if (action === 'instructions') return specInstructions(repo, name);
+    if (action === 'status') return specStatus(repo, name);
+    if (action === 'export') return endedByExport(repo, name, exportSpec(repo, name, { loopPhase: phaseBefore(repo, name) }));
+    const result = validateSpec(repo, name);
+    if (!result.valid) process.exitCode = 1;
+    const { specs, ...summary } = result;
+    return { ...summary, specs: specs.map(({ content, ...spec }) => spec) };
+  }
+
+  if (command === 'eval') {
+    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'] });
+    // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
+    if (action === 'review') {
+      const result = reviewEval(repo, name);
+      const template = values.template === undefined ? null : writeTemplate(repo, values.template, result);
+      return values.full ? result : shortReview(result, { template });
+    }
+    if (action === 'confirm') {
+      refuseWhileDirect(repo, name, 'eval confirm');
+      const result = confirmEval(repo, name, { verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
+        model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
+        maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
+        judgeGating: values['judge-gating'] ?? [], acceptVerdict: values['accept-verdict'] ?? [], acceptReason: values['accept-reason'] ?? [] });
+      return values.full ? result : shortConfirm(result);
+    }
+    if (action === 'rebind') {
+      const result = rebindEval(repo, name);
+      if (result.stale?.length) process.exitCode = 1;
+      return result;
+    }
+    if (action === 'sync') return syncEval(repo, name, { cases: values.case });
+    if (action === 'check') {
+      const result = checkEval(repo, name, { case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
+        keepLogs: values['keep-logs'] === true });
+      if (!result.passed) process.exitCode = 1;
+      return values.full ? result : shortCheck(result);
+    }
+    const result = validateEval(repo, name);
+    if (!result.valid) process.exitCode = 1;
+    return result;
+  }
+
+  if (command === 'run') {
+    if (action === 'list') return listRuns(repo, name, { side: values.side });
+    if (action === 'show') return showRun(repo, name, { run: values.run });
+    if (action === 'compare') return compareRuns(repo, name, { run: values.run, against: values.against });
+    if (action === 'cleanup') {
+      const result = cleanupRun(repo, name, { run: values.run });
+      if (result.errors?.length) process.exitCode = 1;
+      return result;
+    }
+    const { 'at-start': atStart, 'allow-env': allowEnv, 'approved-by': approvedBy, 'all-packages': allPackages, ...rest } = values;
+    const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
+      approvedBy, ref: values.ref, allowEnv, allPackages: allPackages === true });
+    if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
+    return result;
+  }
+
+  if (command === 'loop') {
+    const direct = directLoop(repo, name, action, values, tests);
+    if (direct !== undefined) return direct;
+    onlyOptions(values, DIRECT_ONLY, 'an eval loop; a direct loop takes them (loop start --direct)');
+    if (tests.length) throw new Error('Test ids after -- are for a direct loop; an eval loop records the project\'s tests with --command and --exit-code.');
+    const budget = { maxIterations: number(values['max-iterations']), maxMinutes: number(values['max-minutes']), maxCost: number(values['max-cost']) };
+    if (action === 'start') {
+      refuseWhileDirect(repo, name, 'loop start');
+      return startLoop(repo, name, { iterations: budget.maxIterations, minutes: budget.maxMinutes, maxCost: budget.maxCost, by: values.by, ref: values.ref });
+    }
+    if (action === 'report') return writeReport(repo, name, { run: values.run });
+    if (action === 'review') return reviewLoop(repo, name, { run: values.run, answers: values.answers, reviewer: values.reviewer, by: values.by });
+    if (action === 'accept') {
+      const result = acceptLoop(repo, name, { run: values.run, by: values.by, ref: values.ref });
+      return values.full ? result : shortAccept(result);
+    }
+    if (action === 'decline') return declineLoop(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+    if (action === 'end') return endLoop(repo, name, { reason: values.reason, by: values.by, ref: values.ref });
+    if (action === 'budget') return budgetLoop(repo, name, { ...budget, by: values.by, ref: values.ref });
+    if (action === 'dispute') {
+      return disputeLoop(repo, name, { check: values.check, evidence: values.evidence, resolve: values.resolve, ruling: values.ruling, by: values.by, ref: values.ref });
+    }
+    if (action === 'tests') return recordTests(repo, name, { command: values.command, exitCode: number(values['exit-code']), summary: values.summary });
+    const result = loopStatus(repo, name);
+    return values.full || values.all ? result : shortLoopStatus(result);
+  }
+
+  if (command === 'change' && action === 'abandon') {
+    // The live direct loop ends with the change, once the abandonment is recorded.
+    const result = abandonChange(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
+    const ended = endDirect(repo, name, { kind: 'change_abandon', reason: values.reason, by: values.by, ref: values.ref });
+    return ended ? { ...result, direct_loop_ended: ended } : result;
+  }
+  throw new Error('Unknown command; genesis-edd --help lists the commands.');
+}
