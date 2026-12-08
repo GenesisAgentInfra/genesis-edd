@@ -19,3 +19,63 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
+      - name: Test the Claude directory bundle
+        env:
+          GENESIS_EDD_SKIP_MAP: '1'
+        run: |
+          bundle="$RUNNER_TEMP/claude-bundle"
+          bash .github/scripts/build-claude-directory.sh "$bundle"
+          test -s "$bundle/.claude-plugin/icon.png"
+          (cd "$bundle" && npm ci --ignore-scripts --omit=dev)
+          for launcher in "$bundle"/skills/*/scripts/run.mjs; do
+            node "$launcher" --version
+          done
+          project=$(mktemp -d)
+          git -C "$project" init -q -b main
+          git -C "$project" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m fixture
+          node "$bundle/skills/agent-spec/scripts/run.mjs" init --repo "$project" --mode existing --agent claude
+          node "$project/.claude/skills/agent-spec/scripts/run.mjs" spec new directory-smoke --repo "$project" --mode existing
+
+  publish-claude-directory:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-claude-directory
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the tested main commit to claude-directory
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          # A rerun or slower test job must never publish an older main.
+          main_ref=$(git ls-remote --exit-code origin refs/heads/main)
+          if [[ "${main_ref%%[[:space:]]*}" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping this snapshot."
+            exit 0
+          fi
+
+          bundle="$RUNNER_TEMP/claude-bundle"
+          bash .github/scripts/build-claude-directory.sh "$bundle"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/bundle.index"
+          git --work-tree="$bundle" add --force --all -- "$bundle"
+          tree=$(git write-tree)
+
+          parent=()
+          release_ref=$(git ls-remote origin refs/heads/claude-directory)
+          if [[ -n "$release_ref" ]]; then
+            git fetch --depth=1 origin refs/heads/claude-directory
+            if [[ "$(git log -1 --format='%(trailers:key=Source-Commit,valueonly)' FETCH_HEAD)" == "$GITHUB_SHA" ]]; then
+              echo "This main commit was already published."
+              exit 0
+            fi
+            parent=(-p FETCH_HEAD)
+          fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "Sync Claude directory from ${GITHUB_SHA:0:12}" -m "Source-Commit: $GITHUB_SHA")
+          git push origin "${commit}:refs/heads/claude-directory"
