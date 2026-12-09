@@ -104,8 +104,12 @@ runs made outside a loop or in an earlier one), `budget`, `pre_loop`,
 `old_package_failures`, `same_build_failures` (a gating check that failed on
 other code with the same build identity), `selection_misses` (a result that
 changed in a full run although the build identity of its package did not),
-`baseline_varied`, `final_runs_of_change` and `unknown_attempts`, each when
-it has entries. Put
+`baseline_varied`, `final_runs_of_change`, `unknown_attempts` and
+`blocked_checks` (checks of the run an outside service blocked, each with
+its `run_id`, `case`, `check`, `role`, `cause` and, over several attempts,
+`attempts`; only diagnostic checks,
+since a blocked gating check leaves the run unverified), each when it has
+entries. Put
 every one in front of the user; the wording and how many messages it takes
 are yours. For a `manual` line, show what the evaluated agent produced, from
 the case's `logs/` in every attempt of the accepted run, and accept only when
@@ -120,8 +124,11 @@ edd loop accept <change> --repo <app> --run <id> --by <name> --ref <where they s
 
 It refuses, with the current `must_show`, a run that is a trial
 (`trial_not_acceptable`), made outside a loop (`outside_loop`), not of this
-loop (`run_unknown`, `run_unreadable`), not passing (`not_passing`), a screen
-run where a final run is needed (`not_final`), of another plan
+loop (`run_unknown`, `run_unreadable`), not passing (`not_passing`; a
+gating check an outside service blocked leaves a run `unverified`, so it is
+refused here), made without credentials a live dependency needs, as the user
+chose with `--without-env` (`live_withheld`, owner user, with the cases and
+the names), a screen run where a final run is needed (`not_final`), of another plan
 (`loop_plan_differs`), one during which the code or packages changed
 (`code_changed_during_run`, `packages_changed_during_run`), code that failed a
 gating check in any other run (`unstable`, owner user), packages that changed

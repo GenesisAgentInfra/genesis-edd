@@ -50,8 +50,10 @@ before you classify a check that does not hold.
    `final_run_due`, `acceptable`), `checks` (by default only those that did
    not pass in a run of the loop or at the baseline; `--all` lists every
    check), `loop` with the budget and what is used, `gates`, `obligations`
-   and `must_show`. Each full head run writes `reports/<run>.md`; add your
-   notes there: the cause of an open check, what was tried.
+   and `must_show`. Each full head run writes `reports/<run>.md`, which also
+   names the checks an outside service blocked and the credentials a run
+   went without; add your notes there: the cause of an open check, what was
+   tried.
 5. **Repeat** steps 2 to 4 until the run is `acceptable`, or the loop stops
    or ends. Record a run of the project's own tests with `edd loop tests
    <change> --command <text> --exit-code <n> [--summary <text>]`.
@@ -71,7 +73,8 @@ before you classify a check that does not hold.
    `edd loop accept <change> --repo <app> --run <id> --by <name> --ref <where
    they said so>`. Its result gives the file, a `summary`, and the files
    still to commit (`uncommitted_code`, `uncommitted_records`); committing is
-   the user's call.
+   the user's call. A run made without credentials a live dependency needs
+   (`--without-env`, recorded as `live_withheld`) is never accepted.
    [references/review-and-accept.md](references/review-and-accept.md#acceptance)
    lists every `must_show` key and refusal.
 
@@ -120,8 +123,11 @@ stdout is a terminal.
 run can take minutes, so wait for it in one go: give it the longest timeout
 your shell tool allows, or redirect its stdout to a file and read that file
 once the command has exited. Do not poll it while it runs. A suggested run
-never carries `--allow-env` or `--yes`: add only the names the user allowed,
-on every run that should pass them. Settings, host variables and leftover
+never carries `--allow-env`, `--without-env` or `--yes`: add only the names
+the user allowed, on every run that should pass them. A run in which a
+package with a live dependency would go without a credential it needs is
+refused (`live_env_withheld`, the user's): the user allows it, or says to
+run without it (`--without-env`). Settings, host variables and leftover
 containers: [references/loop.md](references/loop.md#the-cli).
 
 ## Input and output
@@ -157,6 +163,10 @@ containers: [references/loop.md](references/loop.md#the-cli).
   through `<case>/attempts.json`, and look for the source, such as a model,
   the clock, random numbers or an offline fallback. A final run that fails
   after its screen run passed on the same code varies by definition.
+- **A blocked check** (`blocked_checks`: a 401, 403 or 429, a CAPTCHA or a
+  login wall, as the verifier marked it) counts as `unknown`. It is no fault
+  of the code: tell the user what access is missing, and do not change code
+  for it.
 - **A new project** starts on the entry skeleton the packages are connected
   to; build the behaviour on it like any other change.
 - **A check you think is wrong** is disputed, not edited: `edd loop dispute
@@ -212,8 +222,8 @@ containers: [references/loop.md](references/loop.md#the-cli).
   against the application outside the CLI by hand either:
   `run start --trial` is the recorded way to look, and the user sees it at
   confirmation.
-- Never pass `--yes` or `--allow-env` without the user's consent to the host
-  variables they pass.
+- Never pass `--yes`, `--allow-env` or `--without-env` without the user's
+  consent to the host variables they name.
 - Record a decision with `--by` and `--ref` (`loop start`, `loop accept`,
   `loop decline`, `loop budget`, a dispute ruling, `change abandon`,
   `eval confirm`, and `run start --approved-by`) only after the user's own

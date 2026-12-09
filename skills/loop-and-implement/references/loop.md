@@ -46,18 +46,24 @@ repeat or echo but nothing of `must_show`, `must_decide`, gaps or warnings;
 `--full` prints the whole result. The JSON is on one line unless stdout is a
 terminal. A suggested
 run has `host_env` when its packages declare host variables: the names, and
-the ones without a default. The command never carries `--allow-env` or
-`--yes`; add only the names the user allowed, on every run that should pass
-them, since no run keeps the allowance for the next. A run that would leave
+the ones without a default. The command never carries `--allow-env`,
+`--without-env` or `--yes`; add only the names the user allowed, on every
+run that should pass them, since no run keeps the allowance for the next. A run that would leave
 out a variable declared without a default is refused before it starts
 (`host_env_withheld`) and is no run of the loop. Inside a loop that gap is
 the user's: the way on is their allowance, because giving the variable a
 default changes a package the loop holds fixed and ends the loop. A
 variable the user allowed that has no default and is not set on the machine
 is refused the same way (`host_env_unset`). A run that leaves out a
-variable with a default runs with the default and counts like any run: when
-the variable is the key of a live dependency, the program could not call
-it, and the run warns with the package and the names (`live_withheld`).
+variable with a default runs with the default and counts like any run. A
+package with a live dependency is the exception: a run in which it would go
+without a credential that dependency needs is refused before it starts
+(`live_env_withheld`, owner user). The credentials are those its
+dependencies' `access` names when every live dependency has one, else every
+variable the package declares but those the CLI sets itself. The user allows them, or says to run without
+them with `--without-env NAME[,NAME]`, recorded as `host_env.without`. Such
+a run counts like any run, warns with the package and the names
+(`live_withheld`), is `unverified`, and cannot be accepted.
 
 Runs need Docker with the Compose plugin and Harbor 0.27.0, on `PATH` or
 named as a JSON array in `GENESIS_EDD_HARBOR`, such as
@@ -85,7 +91,7 @@ reasons, each with its layer and owner:
 | `baseline_missing` | baseline, agent | The loop's baseline record is gone from `runs/`. Restoring it lifts the end. |
 | `tier_changed` | confirmation, user | A head run or a trial of a light-tier loop reported tokens or cost: a model was called. |
 | `stop_unstable` | code, user | Without final runs, a gating check passed and failed on the code and packages of one run; with final runs, two final runs failed, or a check failed on the code of a final run that passed. |
-| `stop_incomplete` | loop, user | Two final runs of the same code found no failure but left checks unknown. |
+| `stop_incomplete` | loop, user | Two final runs of the same code found no failure but left checks unknown; a blocked check counts as unknown. |
 | `stop_no_gating` | package, user | No gating check is left: the user judges every line, so no run can pass. |
 | `stop_stuck` | code, user | The same gating checks failed in the last two full runs on different code, and the user's confirmation asked to stop then (`--stop-on-stuck`). Otherwise this is only a warning (`stuck`). |
 | `stop_budget` | loop, user | The budget is used up (`budget_used_up`), or the final run's estimate does not fit what is left (`final_run_does_not_fit`). `loop budget` can lift it. |
@@ -211,7 +217,10 @@ refused (`run_plan_fixed`); the same value is accepted.
 - **Trials** (`--trial`) made during a loop spend its budget, and are never
   one of its runs.
 - **Reports.** Each full head run writes `reports/<run>.md` with Result and
-  Changes from the records. Notes are yours: the cause of an open check, what
+  Changes from the records. Result also names the packages that ran without
+  credentials a live dependency needs (`--without-env`), and lists each
+  check an outside service blocked with its cause: fix the access, not the
+  code. Notes are yours: the cause of an open check, what
   was tried, anything the user should read. `edd loop report <change> --run
   <id>` writes a missing one. A report gates nothing.
 - **Budget.** It counts full runs, run minutes (the Docker time of the loop's

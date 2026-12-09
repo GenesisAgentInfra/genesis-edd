@@ -3,6 +3,32 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.10.0
+
+**Outside services asked up front, and blocked checks:** version 0.10.0
+lets a dependency say how it is reached (`dependencies[].access` in
+`tests/checks.json`: a real service or a test account, the host variables
+that carry its credentials, a logged-in browser state, what a run may change
+there, and what the service's terms say), and `eval review` asks the user to
+confirm it for every live dependency (`external_access`). `eval confirm`
+refuses while a credential that access names is not declared by the package
+(`credentials_undeclared`). `run start` now refuses a run in which a package
+with a live dependency would go without a credential it needs
+(`live_env_withheld`): allow it with `--allow-env`, or say to run without it
+with the new `--without-env`, which the run records under `host_env.without`.
+Such a run is `unverified`, a check of such a package that fails in it is
+recorded as blocked, and `loop accept` refuses it (`live_withheld`). A
+verifier marks a check an outside service blocked with evidence that starts
+with `blocked:`; it counts as unknown whatever result it carries, is never a
+failure of the code, and is listed in the run (`blocked_checks`), in the
+report and at acceptance. `eval check` says when it did not call a live
+dependency (`live_not_contacted`), and `variability_signals` also names
+token, secret, password and browser-state names and common service hosts.
+Adding `access` to a package changes its digests, so check and review it
+again; inside a loop that ends the loop. Earlier records stay valid, but a
+run recorded with `live_withheld` can no longer be accepted, and a keyless
+run of a live package now needs `--without-env`.
+
 ## 0.9.0
 
 **Genesis Map alongside:** version 0.9.0 installs Genesis Map with EDD,

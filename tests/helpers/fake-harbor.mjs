@@ -317,8 +317,16 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
   } else {
     const verifier = path.join(trial, 'verifier');
     mkdirSync(verifier, { recursive: true });
+    // A value 'blocked:CAUSE' is a check an outside service blocked, written
+    // as the helper does (unknown, evidence "blocked: CAUSE"); 'RESULT/blocked:CAUSE'
+    // keeps RESULT, as a verifier that marks it blocked but records another result.
+    const written = (value) => {
+      const match = typeof value === 'string' ? value.match(/^(?:(pass|fail|unknown)\/)?blocked:(.+)$/) : null;
+      return match ? { result: match[1] ?? 'unknown', evidence: `blocked: ${match[2]}` } : null;
+    };
     const recorded = checks.filter((check) => plan.values[check.id] !== 'missing').map((check) => ({
-      id: check.id, result: plan.values[check.id], evidence: `fake verifier: ${caseId}/${check.id} attempt ${attempt} is ${plan.values[check.id]}`,
+      id: check.id, result: written(plan.values[check.id])?.result ?? plan.values[check.id],
+      evidence: written(plan.values[check.id])?.evidence ?? `fake verifier: ${caseId}/${check.id} attempt ${attempt} is ${plan.values[check.id]}`,
     }));
     const passed = checks.filter((check) => check.role === 'gating').every((check) => plan.values[check.id] === 'pass');
     const reward = plan.reward ?? (passed ? 1 : 0);

@@ -1016,6 +1016,40 @@ function readinessTier(repo, name, spec, cases, eligible) {
   return proposedTier(true, latest);
 }
 
+// How a dependency is reached, as the user confirms it (access in an entry
+// of dependencies): via says whether a live one reaches the real service or
+// a test account the user owns for this, a frozen one a recording or a
+// stand-in, a simulated one a stand-in; credentials are the host variables
+// that carry its key or token; browser_state the host variable that names a
+// logged-in browser state file, or null; side_effects what a run may change
+// there, required for a live one ("none" for read-only access); terms what
+// the service's terms say of automated access, when that is a risk.
+const ACCESS_VIA = { live: ['real_service', 'test_account'], frozen: ['recorded', 'stand_in'], simulated: ['stand_in'] };
+const ACCESS_KEYS = ['via', 'credentials', 'browser_state', 'side_effects', 'terms'];
+const HOST_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Why an entry's access is not valid, or null.
+function accessProblem(entry) {
+  const { access } = entry;
+  if (access === undefined) return null;
+  if (!record(access)) return 'has an access that is not an object.';
+  const unknown = Object.keys(access).filter((key) => !ACCESS_KEYS.includes(key));
+  if (unknown.length) return `has access fields this version does not know: ${unknown.join(', ')} (it knows ${ACCESS_KEYS.join(', ')}).`;
+  if (!ACCESS_VIA[entry.mode].includes(access.via)) return `is ${entry.mode}, so access.via is ${ACCESS_VIA[entry.mode].join(' or ')}.`;
+  if (access.credentials !== undefined && (!Array.isArray(access.credentials) || access.credentials.some((name) => typeof name !== 'string' || !HOST_NAME.test(name))
+    || new Set(access.credentials).size !== access.credentials.length)) return 'has access.credentials that are not a list of distinct host variable names.';
+  if (access.browser_state !== undefined && access.browser_state !== null && (typeof access.browser_state !== 'string' || !HOST_NAME.test(access.browser_state))) {
+    return 'has an access.browser_state that is neither null nor the name of the host variable that holds the path of the state file.';
+  }
+  if (access.side_effects !== undefined && !nonempty(access.side_effects)) return 'has an empty access.side_effects.';
+  if (entry.mode === 'live' && !nonempty(access.side_effects)) return 'is live, so access.side_effects says what a run may change there ("none" for read-only access).';
+  if (access.terms !== undefined && access.terms !== null && !nonempty(access.terms)) return 'has an empty access.terms.';
+  return null;
+}
+// An access as the summary of a package gives it.
+const accessOf = (access) => ({ via: access.via, credentials: Array.isArray(access.credentials) ? [...access.credentials] : [],
+  browser_state: nonempty(access.browser_state) ? access.browser_state : null, side_effects: nonempty(access.side_effects) ? access.side_effects.trim() : null,
+  terms: nonempty(access.terms) ? access.terms.trim() : null });
+
 // Dependency manifests at the project root, and the model SDKs they may name.
 const MANIFEST = /^(?:pyproject\.toml|setup\.cfg|setup\.py|Pipfile|package\.json|requirements[\w.-]*\.txt)$/;
 const MANIFEST_SDKS = ['openai', 'anthropic', 'google-generativeai', 'google-genai', 'google-cloud-aiplatform', 'mistralai', 'cohere', 'ollama', 'litellm',
@@ -1029,6 +1063,17 @@ const MODEL_HOSTS = ['api.openai.com', 'openai.azure.com', 'api.anthropic.com', 
   'bedrock-runtime', 'api.mistral.ai', 'api.cohere.ai', 'api.cohere.com', 'api.groq.com', 'openrouter.ai', 'api.together.xyz', 'api.together.ai',
   'api.deepseek.com', 'dashscope.aliyuncs.com', 'open.bigmodel.cn', 'api.moonshot.cn'];
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Hosts of outside services a program may reach with a credential or a
+// logged-in browser, matched as whole host names, subdomains included.
+const SERVICE_HOSTS = ['slack.com', 'notion.com', 'notion.so', 'reddit.com', 'x.com', 'twitter.com', 'linkedin.com'];
+const hostPattern = (host) => new RegExp(`(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\\.)*${escaped(host)}(?![A-Za-z0-9-])`);
+// Names of a credential, and those a stand-in database of a package takes,
+// which are no outside service's.
+const CREDENTIAL_NAME = /\b([A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD))\b/g;
+const STAND_IN_PASSWORDS = ['POSTGRES_PASSWORD', 'MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD', 'MARIADB_PASSWORD', 'MARIADB_ROOT_PASSWORD', 'MONGO_INITDB_ROOT_PASSWORD', 'REDIS_PASSWORD'];
+// Names of a logged-in browser's state: a storage state, a user data folder
+// (as a name, an option such as --user-data-dir or a host variable), cookies.
+const BROWSER_STATE = /(?<![A-Za-z0-9])((?:[A-Za-z0-9]+_)*(?:storage[_-]?state|user[_-]?data[_-]?dir)|[A-Z][A-Z0-9_]*_COOKIES?|cookies?\.(?:json|txt))(?![A-Za-z0-9])/gi;
 
 function manifestSdks(file, text) {
   if (file === 'package.json') {
@@ -1041,14 +1086,17 @@ function manifestSdks(file, text) {
   return MANIFEST_SDKS.filter((entry) => new RegExp(`(?:^|[\\s"'\\[,(])${escaped(entry)}(?=\\s*(?:$|[\\s"'=<>~!\\[\\],;:(]))`, 'im').test(text));
 }
 
-// Hints that a scenario's result could depend on a model, which never decide
-// a tier or refuse anything: model SDKs in the project's dependency
-// manifests, *_API_KEY names and model API hosts in the packages and the
-// kit, and model SDKs the kit's Python files import. Each thing is named
-// once, with where it was found: [{ kind (dependency, api_key, api_host or
-// import), name, files, packages }]. files are the manifests and the kit
-// files that name it, packages the eval packages with a file that does.
-// Read-only.
+// Hints that a scenario's result could depend on a model or an outside
+// service, which never decide a tier or refuse anything: model SDKs in the
+// project's dependency manifests, *_API_KEY names and model API hosts in the
+// packages and the kit, model SDKs the kit's Python files import, names of
+// a token, a secret or a password (credential), names of a logged-in
+// browser's state (browser_state), and hosts of common outside services
+// (service_host). Each thing is named once, with where it was found:
+// [{ kind (dependency, api_key, api_host, import, credential, browser_state
+// or service_host), name, files, packages }]. files are the manifests and
+// the kit files that name it, packages the eval packages with a file that
+// does. Read-only.
 export function variabilitySignals(repo, name) {
   const signals = new Map();
   const add = (kind, value, where) => {
@@ -1080,6 +1128,9 @@ export function variabilitySignals(repo, name) {
     const where = inside.length > 1 ? { package: inside[0] } : { file: shown(file) };
     for (const match of text.matchAll(/\b([A-Z][A-Z0-9_]*_API_KEY)\b/g)) add('api_key', match[1], where);
     for (const host of MODEL_HOSTS.filter((entry) => text.includes(entry))) add('api_host', host, where);
+    for (const match of text.matchAll(CREDENTIAL_NAME)) if (!STAND_IN_PASSWORDS.includes(match[1])) add('credential', match[1], where);
+    for (const match of text.matchAll(BROWSER_STATE)) add('browser_state', match[1], where);
+    for (const host of SERVICE_HOSTS.filter((entry) => hostPattern(entry).test(text))) add('service_host', host, where);
     if (file.endsWith('.py') && within(kit, file)) for (const module of importsOf(text).filter((entry) => importsName(entry, MODEL_SDKS))) add('import', module, where);
   }
   return [...signals.values()];
@@ -3232,8 +3283,13 @@ function validateCase(context, item, fail, warn, issue) {
     || (entry.stand_in !== undefined && !nonempty(entry.stand_in)))) {
     fail(`dependencies must list each external dependency with name and mode (${MODES.join(', ')}), and stand_in, when given, is a sentence saying what replaces it; use [] when there is none.`);
   }
+  for (const entry of list(checks.dependencies).filter((item) => record(item) && nonempty(item.name) && MODES.includes(item.mode))) {
+    const problem = accessProblem(entry);
+    if (problem) fail(`dependencies: ${entry.name} ${problem}`);
+  }
   summary.dependencies = list(checks.dependencies).filter((entry) => record(entry) && nonempty(entry.name) && MODES.includes(entry.mode))
-    .map((entry) => ({ name: entry.name, mode: entry.mode, stand_in: nonempty(entry.stand_in) ? entry.stand_in : null }));
+    .map((entry) => ({ name: entry.name, mode: entry.mode, stand_in: nonempty(entry.stand_in) ? entry.stand_in : null,
+      ...(record(entry.access) && !accessProblem(entry) ? { access: accessOf(entry.access) } : {}) }));
   const standless = summary.dependencies.filter((entry) => entry.mode !== 'live' && !entry.stand_in).map((entry) => entry.name);
   if (standless.length) warn(`${item.id}: ${standless.join(', ')} ${standless.length === 1 ? 'is' : 'are'} ${standless.length === 1 ? 'a simulated or frozen dependency' : 'simulated or frozen dependencies'} with no stand_in in tests/checks.json, so what replaces ${standless.length === 1 ? 'it' : 'them'} is not on record for the review.`);
   // Not part of the task digest: it is read from checks.json, which is.

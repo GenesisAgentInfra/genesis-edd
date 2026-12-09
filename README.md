@@ -157,6 +157,10 @@ Genesis service or model key.
   loop stops at the budget you confirmed.
 - An environment variable, such as a model key, reaches an eval only when you
   allow it by name.
+- You confirm how an eval reaches an outside service: the real service, a
+  test account, a recording or a stand-in. A run that would go without a key
+  such a service needs waits until you allow the key or say to run without
+  it, and a run without it cannot be accepted.
 
 The guide has [the full list](guide/how-it-works.md#your-decisions).
 

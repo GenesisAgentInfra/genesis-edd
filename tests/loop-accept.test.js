@@ -8,7 +8,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { ROOT, ignoredArtifacts, projectRoot, readJSON } from '../src/project.js';
 import { newEval, validateEval } from '../src/eval.js';
-import { startRun } from '../src/run.js';
+import { checkEval, startRun } from '../src/run.js';
+import { find } from './helpers/run.js';
 import { acceptLoop, loopStatus, reportGaps, writeReport } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
@@ -169,6 +170,60 @@ test('a head run writes its report itself and the report gates nothing: acceptan
   assert.deepEqual(status.gates.accept, []);
   assert.equal(status.review.satisfied, true);
   assertSuggestion(status, ['loop', 'accept', CHANGE, '--repo', repo, '--run', run.run_id]);
+});
+
+test('a head run of a live package without its credential waits for the user: run without it only by name, never a pass, and loop accept refuses it; a blocked check is named in the report', (t) => {
+  // The failed submission calls a live dependency whose key the machine has; its task.toml asks the host for it with an empty default.
+  const project = readyProject(t, { live: [FAILURE], check: false, confirm: false, attempts: 1 });
+  const { repo, root } = project;
+  const file = path.join(root, 'evals', FAILURE, 'task.toml');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}\n[environment.env]\nMODEL_API_KEY = "\${MODEL_API_KEY:-}"\n`);
+  commit(repo, 'Ask the host for the key of the dependency');
+  process.env.MODEL_API_KEY = 'synthetic-key';
+  t.after(() => { delete process.env.MODEL_API_KEY; });
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  confirmChecks(project, { attempts: 1 });
+  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT), allowEnv: 'MODEL_API_KEY' });
+  assert.deepEqual([base.is_baseline, base.live_withheld], [true, undefined]);
+  startLoop(repo, CHANGE);
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  // Without the user's allowance the run is refused before anything starts, and the loop counts nothing.
+  assert.throws(() => startRun(repo, CHANGE), (error) => {
+    assertGapShape(gapOf(error, 'live_env_withheld'), { owner: 'user', layer: 'package' });
+    return true;
+  });
+  assert.equal(loopStatus(repo, CHANGE).runs.length, 0);
+  // Run without the key by the user's word, and the check fails: no failure of the code, but blocked by the missing key.
+  changeCode(repo, BEFORE, 'Try the notice without the key');
+  const failed = startRun(repo, CHANGE, { withoutEnv: 'MODEL_API_KEY' });
+  assert.deepEqual([failed.verdict, failed.failures_count], ['unverified', undefined]);
+  const failedRow = find(readRecord(failed).compare, FAILURE, 'c1');
+  assert.deepEqual([failedRow.after, failedRow.blocked], ['unknown', 'failed while it ran without MODEL_API_KEY (--without-env)']);
+  assert.equal(readJSON(path.join(failed.directory, FAILURE, 'attempts.json')).attempts[0].results.c1, 'unknown');
+  // A blocked check is still open.
+  assert.deepEqual(loopStatus(repo, CHANGE).situation.open, [`${FAILURE}/c1=unknown`]);
+  changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
+  // Run without the key by the user's word: recorded, never a pass, and its report says so.
+  const keyless = startRun(repo, CHANGE, { withoutEnv: 'MODEL_API_KEY' });
+  assert.deepEqual([keyless.execution_status, keyless.verdict, keyless.unverified_by, keyless.live_withheld], ['completed', 'unverified', ['live_withheld'], [{ case: FAILURE, names: ['MODEL_API_KEY'] }]]);
+  assert.match(readFileSync(path.join(root, 'reports', `${keyless.run_id}.md`), 'utf8'), new RegExp(`^Ran without credentials a live dependency needs, as the user chose \\(--without-env\\): ${FAILURE} \\(MODEL_API_KEY\\)\\.`, 'm'));
+  assert.throws(() => acceptLoop(repo, CHANGE, { run: keyless.run_id, by: 'Dana', ref: 'chat' }), (error) => {
+    assert.deepEqual(gapOf(error, 'live_withheld').live_withheld, [{ case: FAILURE, names: ['MODEL_API_KEY'] }]);
+    assertGapShape(gapOf(error, 'live_withheld'), { owner: 'user', layer: 'package' });
+    return true;
+  });
+  // A check an outside service blocked is unknown, and the report names it with its cause.
+  changeCode(repo, { ...AFTER, [FAILURE]: { c1: 'blocked:429 from api.example.com' } }, 'Retry the notice');
+  const blocked = startRun(repo, CHANGE, { allowEnv: 'MODEL_API_KEY' });
+  assert.deepEqual([blocked.verdict, blocked.blocked_checks.gating], ['unverified', 1]);
+  assert.match(readFileSync(path.join(root, 'reports', `${blocked.run_id}.md`), 'utf8'), new RegExp(`^- ${FAILURE}/c1 \\(gating\\): 429 from api\\.example\\.com$`, 'm'));
+  // With the key, the same change passes and can be accepted.
+  changeCode(repo, AFTER, 'Read the submission result before the notice');
+  const keyed = startRun(repo, CHANGE, { allowEnv: 'MODEL_API_KEY' });
+  assert.deepEqual([keyed.verdict, keyed.live_withheld, keyed.acceptable], ['pass', undefined, true]);
+  reviewRun(project, keyed.run_id);
+  acceptLoop(repo, CHANGE, { run: keyed.run_id, by: 'Dana', ref: 'chat' });
+  assert.equal(loopStatus(repo, CHANGE).acceptance.run_id, keyed.run_id);
 });
 
 test('once accepted, the commit facts name the change\'s own files while they are not committed, and the commit once they are', (t) => {

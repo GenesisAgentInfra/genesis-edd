@@ -119,11 +119,19 @@ exit 0
 | --- | --- |
 | `pass` | Complete evidence shows the expectation holds. |
 | `fail` | Complete evidence shows it does not. |
-| `unknown` | The evidence could not be read: a service is down, a log is missing, the scenario never triggered. |
+| `unknown` | The evidence could not be read: a service is down, a log is missing, the scenario never triggered, or an outside service blocked the run (`blocked:` evidence). |
 
 A run treats `unknown` as missing evidence. It blocks a passing verdict and
 is never counted as a business failure. So do not turn a broken environment
 into a `fail`, and do not turn an unread log into a `pass`.
+
+A blocked check is an `unknown` with a cause: the service answered 401, 403
+or 429, showed a CAPTCHA or a login wall, or a credential was missing. Write
+its evidence as `blocked: <cause>`
+([task-package.md](task-package.md#what-the-verifier-writes)). The CLI
+counts it as `unknown` whatever result it carries, and names it in the run,
+the report and at acceptance as blocked, to be fixed in the access, not the
+code. A wrong request of the program's own is `fail`.
 
 ## How a check decides
 
@@ -189,7 +197,10 @@ dependency, needs a fixture that expects `unknown` with the scenario run and
 its evidence missing. A code test needs none. The probe never runs the
 scenario, so it cannot show what such a check does when its evidence cannot
 be read. Until the fixture is there, `eval validate` lists the package as
-missing `fixtures`. A package in checks.json 1.0 keeps the earlier rule: a
+missing `fixtures`. For a live dependency, a good one leaves a 401 from the
+service in place of the evidence: it proves the check is never `pass` there.
+A fixture's `expect` names only the result, so that the verifier writes
+`blocked:` evidence for it is for the reviewer to read in the verifier. A package in checks.json 1.0 keeps the earlier rule: a
 fixture for each of the three results of every gating check but a code test.
 
 What a fixture of each result leaves:

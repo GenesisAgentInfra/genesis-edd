@@ -53,8 +53,8 @@ terminal. A suggested run, and every run among the actions of `workflow status`,
 has `host_env` when the packages it would start declare host variables,
 in `task.toml` or in a file Compose fills: `declared`, `without_default`,
 `declared_in` (where each is declared) and a `message`. The command itself never
-carries `--allow-env` or `--yes`: add the names the user allowed, and no
-others. A suggested baseline carries `--expect` with the expectations file
+carries `--allow-env`, `--without-env` or `--yes`: add the names the user
+allowed, and no others. A suggested baseline carries `--expect` with the expectations file
 when that file is there.
 
 Runs need a running Docker daemon with the Compose plugin, and Harbor 0.27.0.
@@ -198,6 +198,7 @@ What must hold for a base record a loop can start on:
 | `harness_missing` | agent, kit | No evaluated agent is named, by `--agent` or `harness.json`. |
 | `harbor_missing`, `docker_unavailable` | agent, machine | The tools are missing or Docker is not running. |
 | `host_env_withheld` | agent, package; user inside a loop | A package the run would start cannot go on without a host variable the user has not allowed: declared without a default in `task.toml`, named as `${NAME:?message}` where Compose reads that form, or filling a secret or a config a service mounts (`variables` names each with its `cases`; `host_env` says what was declared, where, and what was withheld). Harbor could not resolve it, or Compose would stop, before any trial. The user allows it (`--allow-env`, `--yes`), or the package gives it a default (`${NAME:-default}`). Inside a loop a default changes a package the loop holds fixed and ends it (`packages_changed`), so there the way on is the user's allowance. |
+| `live_env_withheld` | user, package | A package with a live dependency would run without a credential it needs (`variables` names each with its `cases`; `host_env` says what was declared and withheld). When every live dependency of the package has `access`, the credentials are the names in its `credentials` and `browser_state`; otherwise they are every host variable the package declares. A credential is missing when the user did not allow it, when the package does not declare it (`undeclared`), or when `access` names it and it is allowed but empty or not set on the machine (`unset`). Nothing is built, recorded or counted. The user allows it (`--allow-env`, `--yes`), or says to run without it (`--without-env NAME[,NAME]`), which the run records under `host_env.without`. Such a run warns, keeps the names as `live_withheld`, is `unverified` and cannot be accepted. An undeclared one is declared by the package with a default. |
 | `host_env_unset` | user, machine | The user allowed a host variable a package cannot go on without, in the same three ways, and the environment the CLI was started in does not hold it, or holds it empty where Compose asks for a value (`${NAME:?message}`) (`variables` names each with its `cases`). Harbor or Compose would stop before any trial. The user sets it in the shell the command runs in. |
 | `host_env_in_use` | agent, package; user inside a loop | A package declares a host variable the user has not allowed that Harbor and Docker themselves run with and the machine holds: `PATH`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `SSH_AUTH_SOCK` or a proxy variable (`variables` names each with its `cases`). Left out of Harbor's environment it would stop them or change how they run, and passed unasked it would reach the package's containers. The user allows it (`--allow-env`, `--yes`), or the package stops naming it. Inside a loop that changes a package the loop holds fixed and ends it (`packages_changed`), so there the way on is the user's allowance. |
 | `host_env_unread` | agent, package | An env table of a `task.toml` holds, as a whole value, a form Harbor does not read, such as `${NAME-word}` (`declarations` names each with the name Harbor takes it for). Harbor would stop for it whatever is allowed: write `${NAME:-default}`. |
@@ -280,11 +281,19 @@ and `declared_in` says for each declared name where the package names it:
 `task.toml`, `environment/docker-compose.yaml`, `environment/.env`, or
 those two files of the `tests/` folder a verifier of its own is built from.
 `eval check` takes the same two flags and refuses the same way, so a package
-that gives its variables defaults is proved without any of them. A run in
-which a package with a live dependency went without a variable it declares
-says so in a warning and keeps the package and the names as
-`live_withheld`: the variable took its default, and if the dependency needs
-it, the run did not reach the dependency.
+that gives its variables defaults is proved without any of them; `eval
+check` never refuses for a live dependency's missing credential. `run
+start` does: a run in which a package with a live dependency would go
+without a credential it needs is refused (`live_env_withheld`, above). With
+`--without-env` naming those variables, which the run records under
+`host_env.without`, it runs, warns, and keeps the package and the names as
+`live_withheld`: the variable took its default, or was not passed when the
+package does not declare it, and if the dependency needs it, the run did not
+reach the dependency. In a head run or a trial, a check of that package that
+fails is recorded as blocked, not as a failure of the code. Its verdict is `unverified`
+(`unverified_by` has `live_withheld`), so it is never a pass, and `loop
+accept` refuses it. `--without-env` is refused with `--yes`, and for a name
+`--allow-env` also gives.
 
 A package whose program calls a live dependency gets the key that way: its
 `task.toml` declares the variable with a default, its compose file hands it
@@ -292,10 +301,11 @@ to the service, and the user allows it with `--allow-env` on each command
 whose runs should call the dependency (the write-eval module's
 `references/harbor-live.md`, "Host variables"). The allowance is not kept from
 one command to the next: the baseline, every run of a loop and every trial
-is given it again. A run that leaves the key out still executes, is
-recorded and counts in a loop, and its program could not call the
-dependency. So ask the user before the first run that needs a key, and pass
-only the names they allowed.
+is given it again. A run that would leave the key out is refused unless the
+user names it with `--without-env`; such a run then executes, is recorded
+and counts in a loop, its program could not call the dependency, and it
+cannot be accepted. So ask the user before the first run that needs a key,
+and pass only the names they allowed.
 
 Harbor loads a
 `.env.local` from the folder it is started in, so the CLI starts every Harbor
@@ -313,7 +323,8 @@ or every ready package affected.
 The result gives `execution_status`, `verdict` (head runs and trials), the
 counts of every check under `compare` and of the gating checks alone under
 `compare_gating`, `unverified_by` (what kept it from passing or being a
-baseline), `usage`, `warnings`, and for a base record `baseline_mismatch`,
+baseline), `usage`, `warnings`, `blocked_checks` (the checks an outside
+service blocked, each with its cause), and for a base record `baseline_mismatch`,
 `baseline_unstable` and `loop_baseline` (whether a loop could start on it as
 far as the record goes). A head run or a trial made in a loop the user
 already accepted, while that acceptance covers the loop, warns that it
@@ -355,7 +366,11 @@ adapter"), and a figure it did not set is `null`, unknown and never 0. Read the 
 - **`unknown` is missing evidence**, not a failure: the adapter, the
   environment or the machine kept the scenario from happening or being read.
   A blocked or failed execution says why in `cases[].execution.reason` and
-  the case's `logs/harbor.log`.
+  the case's `logs/harbor.log`. A check the verifier marked blocked, with
+  evidence that starts with `blocked:`, is `unknown` whatever result it
+  carries, and `blocked_checks` names its cause, such as a 429 or a login
+  wall: fix the access, not the code. It is never a same-code failure, and a
+  blocked baseline check is no mismatch.
 - **A check that fails in one attempt fails.** A check must hold every time;
   `flaky` marks one that passed and failed. Failures of the same code,
   packages, agent and model add up across runs, trials and lost runs

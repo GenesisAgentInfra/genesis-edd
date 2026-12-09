@@ -409,7 +409,8 @@ test('what a package\'s environment declares says when its build identity does n
   // that applies is listed, in one order.
   editChecks(repo, FAILURE, (declared) => { declared.dependencies = [LIVE_DEPENDENCY]; });
   tools.dockerImages({ [FAILURE]: 'fail' });
-  const all = trial(APPROVAL);
+  // The live package declares SYNTHETIC_HOST_VALUE, which this machine does not set: the user runs without it.
+  const all = trial({ ...APPROVAL, withoutEnv: 'SYNTHETIC_HOST_VALUE' });
   assert.deepEqual(reasonsOf(all), { [FAILURE]: ['build_failed', 'host_env', 'live_dependency'], [SUCCESS]: ['no_build', 'no_project_input'] });
   for (const reasons of Object.values(reasonsOf(all))) assert.deepEqual(reasons, IDENTITY_REASONS.filter((code) => reasons.includes(code)));
 });

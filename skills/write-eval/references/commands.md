@@ -163,14 +163,21 @@ own additions to this skill. Read it too. `init` never writes or changes it.
   were kept (`kept`), only those that did not get what they expect
   (`failed`, with `expect`, `got` and `execution`), `probe` as `{ ok: true }`
   unless it did not hold, and `usage` without empty fields; `--full` gives
-  each package as `check.json` records it. It needs Docker and
+  each package as `check.json` records it. When a checked package has a
+  live dependency, `live_not_contacted` names those packages (`cases`) and
+  its `message` says that the check ran the fixtures, not the program, so
+  the program did not call the dependency. Whether it can be reached with
+  the credentials the user allows shows only in a run. A judge or a fixture
+  script that calls a service itself is not covered by that statement. It needs Docker and
   Harbor (`docker_unavailable`, `harbor_missing`, layer machine). It exits 1 unless every checked package passed. Host variables
   that a package declares, in `task.toml` or by naming them in a file
   Compose fills ([harbor-live.md](harbor-live.md#host-variables)), are passed only with `--yes`, which passes all
   of them, or `--allow-env NAME[,NAME]`, which passes the named ones. One
   that is not passed takes the default its declaration gives
   (`${NAME:-default}`, an empty one included), so a package whose fixtures
-  and probe stand in for a dependency is proved with no key. One declared
+  and probe stand in for a dependency is proved with no key. `eval check`
+  never refuses for a live dependency's missing key; `run start` does
+  (`live_env_withheld`). One declared
   without a default and not passed is refused before any fixture runs
   (`host_env_withheld`, which names the variables and their packages): the
   user allows it, or the package gives it a default. One the user allowed
@@ -228,6 +235,7 @@ that trial at confirmation (`trial_before_baseline`).
 | `integration_pending` | agent, package (kit when only the adapter is missing) | Not runnable yet. `missing` lists `instruction`, `environment`, `verifier`, `kit`, `fixtures` and `review` (full tier), or `check`. | runs skip the package |
 | `shared_code_mismatch` | agent, package | `tests/genesis.sh` or `tests/shared/` differs from the shipped helper or the kit's `verifier/`, or is missing, as on a clone. One gap per package, naming the files. | `eval check`, `eval confirm`, `run start` |
 | `network_undeclared` | agent, package | Not sealed, and no live dependency declared | `eval confirm` |
+| `credentials_undeclared` | agent, package | A dependency's `access` names a `credentials` or `browser_state` variable the package does not declare in `task.toml` `[environment.env]` or the file Compose fills. `variables` lists `case`, `dependency` and `names`. Declare each as `NAME = "${NAME:-}"`. | `eval confirm` |
 | `line_unproven` | agent, package | Light tier: a gating line with neither a real failure before the change nor a proved counterexample. Either tier: a line whose judge check the user made gating, with no such proof. | `eval confirm`, `loop accept` |
 | `then_unbound` | agent, package | A package still in `checks.json` 1.0 | `eval confirm`, `loop start` |
 | `gating_missing` | user | Every line of the change is left to the user, so no run can pass | `loop start` |

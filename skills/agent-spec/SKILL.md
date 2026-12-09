@@ -93,7 +93,10 @@ Send one message, and let the user answer it once. It holds:
   external environment, the program calls a model or is otherwise not
   deterministic, the code is long-lived and many people change it, or the
   reviewer cannot read code; otherwise the direct path. Never pick for the
-  user.
+  user. When the behaviour depends on an outside service, say that the eval
+  path asks how each one is reached (the real service, a test account, a
+  recording or a stand-in), and that a step that needs a person, such as a
+  two-factor code, is simulated.
 - **For the direct path, the check plan as counts**: lines covered by
   existing tests, by new tests, and by the user's judgment, listing the
   lines the user will judge; and the runner commands that will run the
@@ -164,8 +167,9 @@ business accepts in the current scope. A clear request can need no question.
 Settle prerequisite decisions before the details that depend on them, and
 after an answer revisit only what it affects. Implementation choices and
 missing environment bindings that do not change acceptance belong to later
-stages; they do not hold the Spec back. Deeper exploration is right when the
-user asks for it.
+stages; they do not hold the Spec back. How an outside service is reached,
+its credentials and a browser login are asked when the eval packages are
+written. Deeper exploration is right when the user asks for it.
 
 **How to ask.** The wording and the number of questions are yours. Questions
 are usually quickest to answer when they are closed: state one concrete rule

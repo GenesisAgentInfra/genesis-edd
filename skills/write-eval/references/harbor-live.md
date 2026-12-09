@@ -225,25 +225,43 @@ services:
   package gives it a default. Give the default before the checks are
   confirmed. Inside a loop it changes a package the loop holds fixed and
   ends the loop, so there the refusal is the user's and the way on is
-  their allowance.
+  their allowance. The default lets `eval check` go on without the key. Its
+  result names each package with a live dependency in
+  `live_not_contacted`: the check ran the fixtures, not the program, so the
+  program did not call the dependency, and whether the credentials reach
+  it shows only in a run. A run without the key is refused (below).
 - **The user allows it, command by command.** `--allow-env NAME[,NAME]` on
   `run start` or `eval check` passes the variables named, and `--yes` every
-  declared one. The allowance is not kept: the baseline, each run of a loop
-  and each trial that should call the dependency is given it again. A
-  command the CLI suggests never carries it. Its `host_env` names the
-  variables the packages declare, and you add only what the user allowed.
-- **A run that leaves the key out still runs.** The program starts with the
-  default in the key's place, so its call to the dependency cannot succeed,
-  and the checks judge what it left. The run is recorded, and in a loop it
-  counts. It says so itself: a run in which a package with a live
-  dependency went without a variable it declares warns with the package
-  and the names and keeps them as `live_withheld`, and a run plan that
-  rests on such a baseline repeats it (`run_plan.live_withheld`). The CLI
-  cannot tell whether the dependency needs that variable. Ask the user
-  before the first run that needs the key, not after it.
+  declared one. `--without-env NAME[,NAME]` on `run start` says the user
+  chose to run without the variables named. It is refused with `--yes`, and
+  for a name `--allow-env` gives too. The allowance is not kept: the
+  baseline, each run of a loop and each trial that should call the
+  dependency is given it again. A command the CLI suggests never carries
+  any of the three. Its `host_env` names the variables the packages
+  declare, and you add only what the user allowed.
+- **A run that would leave the key out is refused.** `run start` refuses a
+  run in which a package with a live dependency would go without a
+  credential it needs (`live_env_withheld`, the user's, which names the
+  variables and their packages). Nothing is built, recorded or counted.
+  When every live dependency of the package has `access`, its credentials
+  are the names in `access.credentials` and `access.browser_state`;
+  otherwise they are every host variable the package declares. One is
+  missing when the user did not allow it, when the package does not
+  declare it (`undeclared`), or when `access` names it and it is allowed
+  but empty or not set on the machine (`unset`). The user allows the
+  variable, or says to run without it with `--without-env`, which the run
+  records under `host_env.without`. Such a run warns with the package and
+  the names and keeps them as `live_withheld`. In a head run or a trial, a
+  check of that package that fails is recorded as blocked, not as a failure
+  of the code. It is never a pass, and `loop accept` refuses it. A run plan that rests on such a baseline
+  repeats it (`run_plan.live_withheld`). Without `access`, the CLI cannot
+  tell which variable the dependency needs. Ask the user before the first
+  run that needs the key, not after it.
 - **What is recorded.** The run's `run.json` and the result of `eval check`
   give `host_env`: `mode`, the declared variables the user allowed
-  (`names`), those `declared` and those `withheld`, and `declared_in`,
+  (`names`), those `declared` and those `withheld`, for a run `without`,
+  the variables the user chose to run without, when there are any, and
+  `declared_in`,
   which says for each declared name where the package names it, as paths
   from its folder: `task.toml`, `environment/docker-compose.yaml`,
   `environment/.env`, and the `docker-compose.yaml` or `.env` of the
@@ -276,3 +294,31 @@ so the CLI starts Harbor without that variable unless the user allows it by
 name (`--allow-env COMPOSE_ENV_FILES`): a file of the machine's hands a
 package nothing unasked.
 
+
+## A logged-in browser state
+
+A program that drives a site through a logged-in browser, such as one that
+uses Playwright, takes its login as a state file (`storageState`). The user
+logs in and writes that file themselves, outside the project. Never log in
+for the user, and never put the file in the image, the package, the kit or
+Git. Name its path with a host variable that has a default, and mount it
+read-only into the service that needs it:
+
+```yaml
+# environment/docker-compose.yaml
+services:
+  main:
+    volumes:
+      - ${BROWSER_STATE_FILE:-/dev/null}:/run/browser-state.json:ro
+```
+
+Declare the variable in `task.toml` like any other, and record its name in
+`access.browser_state` ([environment.md](environment.md#how-a-live-dependency-is-reached)).
+A run then needs the user's allowance for it, as for a key. The CLI does
+not read the state file, so the package's build identity does not cover it.
+
+A state file expires, and a site may show a login wall or a CAPTCHA to a
+script. Neither is a failure of the code. The verifier marks such a check
+blocked: its evidence starts with `blocked:` and the cause. A blocked check
+counts as `unknown`, whatever result it carries, and the fix is in the
+access, not the code.

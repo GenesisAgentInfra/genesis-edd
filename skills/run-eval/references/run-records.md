@@ -101,7 +101,7 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Group | Field | Meaning |
 | --- | --- | --- |
 | Verdict | `execution_status` | `completed`, `blocked` (a baseline with no package that could run; a head run with none is refused and writes nothing), `error` (Harbor or the environment failed) or `not_run` (a declared unavailable baseline). Separate from any business result. A record read from the index alone is `lost` or `interrupted`. |
-| Verdict | `verdict` | Head runs and trials: `pass`, `fail` or `unverified`; a trial is never `pass`, and records `trial_gating_passed: true` when it ran every package and every gating check passed; a trial that left a package out records none. `null` for a base record, which records results and decides nothing. A lost run reads as `fail`. |
+| Verdict | `verdict` | Head runs and trials: `pass`, `fail` or `unverified`; a trial is never `pass`, and records `trial_gating_passed: true` when it ran every package and every gating check passed; a trial that left a package out records none. `null` for a base record, which records results and decides nothing. A lost run reads as `fail`. A blocked gating check leaves a run `unverified`, and so does `live_withheld`, so such a run is never `pass`. |
 | Verdict | `not_acceptance` | `true` on a head run made outside a loop. A pass there is a comparison, never an acceptance: no budget, final run or final review applies to it. |
 | Verdict | `code_changed_during_run` | True when the code differed from the code at the run's start after one of its packages ran, read by content and by when each file was last written, so a file edited and put back counts too; `code_changed_during` names the packages after which it differed. A head run is then `unverified`, a base record is not a baseline, and `loop accept` refuses it. |
 | Verdict | `packages_changed_during_run` | The same for a package that ran, or the project kit; `eval_snapshot.changed_during_run` names those packages. |
@@ -134,13 +134,14 @@ and `by` and `ref` when the user's: `loop_start`, `loop_end`, `loop_decline`,
 | Snapshot | `checks_confirmation` | `{ id, at }` of the newest confirmation of this export whose packages are the ones this run ran, or `null`. |
 | Snapshot | `judge_gating` | The judge checks the run counted as gating, as `case:then`, from the confirmation it followed. |
 | Snapshot | `cost_approval` | `{ by, ref, at }` when the user approved a model-calling run before any confirmation. |
-| Snapshot | `host_env` | `mode` (`all` for `--yes`, `listed` for `--allow-env`, `none`), the declared variables the user allowed (`names`), those declared and those withheld, and `declared_in`, which says for each declared name where a package names it, as paths from the package's folder: `task.toml` (Harbor resolves it, or writes the text that names it into a Compose file as it stands), `environment/docker-compose.yaml` (the package's own Compose file names it, or a file that one takes in or an env file it reads, and Compose would fill it from the environment Harbor runs it with), `environment/.env`, and the `docker-compose.yaml` or `.env` of the `tests/` folder a verifier with an environment of its own is built from. `names` says what was allowed, not what the machine held: an allowed variable with a default that is not set took its default and is still listed. A withheld one was left out of Harbor's environment, which Compose is run with, and took the default its declaration gives, or was empty or unset in the container where only the Compose file names it and gives none; a run that would withhold one a package cannot go on without, pass one of that kind that is not set, or withhold one Harbor and Docker themselves run with, is refused and leaves no record. A withheld `PYTHONPATH` left the user's entries out of the one Genesis gives Harbor. |
-| Snapshot | `live_withheld` | Only when a package with a live dependency ran without a host variable it declares: `[{ case, names }]`. Each of those variables took its default; whether the dependency needs it the CLI cannot tell. The run's `warnings` say the same. |
+| Snapshot | `host_env` | `mode` (`all` for `--yes`, `listed` for `--allow-env`, `none`), the declared variables the user allowed (`names`), those declared and those withheld, `without`, the variables the user chose to run without (`--without-env`, only when it named any), and `declared_in`, which says for each declared name where a package names it, as paths from the package's folder: `task.toml` (Harbor resolves it, or writes the text that names it into a Compose file as it stands), `environment/docker-compose.yaml` (the package's own Compose file names it, or a file that one takes in or an env file it reads, and Compose would fill it from the environment Harbor runs it with), `environment/.env`, and the `docker-compose.yaml` or `.env` of the `tests/` folder a verifier with an environment of its own is built from. `names` says what was allowed, not what the machine held: an allowed variable with a default that is not set took its default and is still listed. A withheld one was left out of Harbor's environment, which Compose is run with, and took the default its declaration gives, or was empty or unset in the container where only the Compose file names it and gives none; a run that would withhold one a package cannot go on without, pass one of that kind that is not set, withhold one Harbor and Docker themselves run with, or go without a credential a package with a live dependency needs and that `--without-env` does not name, is refused and leaves no record. A withheld `PYTHONPATH` left the user's entries out of the one Genesis gives Harbor. |
+| Snapshot | `live_withheld` | Only when a package with a live dependency ran without a credential it needs: `[{ case, names }]`. From 0.10.0 that happens only when the user named those variables with `--without-env`; a run recorded before 0.10.0 carries it for any declared variable it went without. Each of those variables took its default, or was not passed when the package does not declare it; without `access` the CLI cannot tell whether the dependency needs it. In a head run or a trial, a check of such a package that fails is recorded as blocked (`failed while it ran without NAME (--without-env)`), not as a failure of the code. The run's `warnings` say the same. A head run or a trial with it is `unverified` (`live_withheld` in `unverified_by`), and `loop accept` refuses it. |
+| Snapshot | `blocked_checks` | Only when a verifier marked a check blocked: `total`, `gating` (how many of them are gating) and `checks`, each with `case`, `check`, `role`, `cause` and, over several attempts, `attempts`, how many were blocked. A blocked check counts as `unknown` whatever result it carries; it is never a failure of the code, a same-code failure or a baseline mismatch. The run's `warnings` name them. |
 | Snapshot | `map_ref` | The Map recorded with the Spec, or `null`: its committed copy, `openspec/changes/<change>/business-map.json`, its mode, freshness and coverage. |
 | Detail | `harbor_projects` | The compose projects Harbor ran each package's trials in, which `run cleanup` removes. |
 | Detail | `usage` | `minutes` from the run's start to its end, with the image builds made before it; `identity_seconds`, the time those builds took; `attempt_minutes`, `attempts`, `reported`, and the sums `cost_usd`, `n_input_tokens`, `n_cache_tokens` and `n_output_tokens`; see Usage. |
 | Detail | `indexed` | True: the run index lists this run. |
-| Detail | `cases`, `skipped`, `warnings` | Per-case execution, gating counts and `usage`; packages that did not run, with why: `awaiting_integration`, `draft_bound`, `invalid` (trials), `not_selected` (left out by `--case`), `not_affected` (left out by `--affected`, with `reference`, `build_digest`, `premise` and `earlier`; see Build identity), or `final_stopped` with `after` naming the package that failed; anything the reader should know. |
+| Detail | `cases`, `skipped`, `warnings` | Per-case execution, gating counts and `usage`, with `blocked` (`[{ check, role, cause, attempts? }]`) when a check of the package was blocked; packages that did not run, with why: `awaiting_integration`, `draft_bound`, `invalid` (trials), `not_selected` (left out by `--case`), `not_affected` (left out by `--affected`, with `reference`, `build_digest`, `premise` and `earlier`; see Build identity), or `final_stopped` with `after` naming the package that failed; anything the reader should know. |
 
 ## compare.json
 
@@ -149,8 +150,9 @@ and `role`, with `before` (the baseline result, or `null` with
 `before_unavailable_reason`), `after`, `before_counts` and `after_counts` (how
 many attempts of each side passed, failed and had no evidence), the `verdict`,
 the verifier's `evidence`, `flaky: true` when the check passed in some
-attempts and failed in others, and `then`, the THEN or AND line its check
-verifies. `before_unavailable_reason` is the baseline's own reason when no
+attempts and failed in others, `blocked` with the cause when the head side
+was blocked (and `blocked_attempts`, how many attempts were, when there were
+several), and `then`, the THEN or AND line its check verifies. `before_unavailable_reason` is the baseline's own reason when no
 baseline ran, `not_run_at_baseline` for a package the baseline did not run,
 and `incompatible_tasks` for a package that changed since. Top-level `manual`
 lists the lines of the packages that ran that no check verifies, each with
@@ -188,7 +190,12 @@ unless `--attempts` says otherwise.
 
 EDD combines each check over the attempts: one failing attempt makes it
 `fail`; otherwise one attempt without evidence makes it `unknown`; otherwise
-it is `pass`. An attempt whose agent or harness raised, such as on a rate
+it is `pass`. A check the verifier marked blocked, with evidence that starts
+with `blocked:` or a `blocked` field of its own in `check-results.json`, has
+no evidence whatever result it carries; its cause is kept to 200 characters.
+When the combined result is `unknown`, `check-results.json` gives that check
+`blocked` with the cause and, over several attempts, `blocked_attempts`; a
+failure in another attempt still wins. An attempt whose agent or harness raised, such as on a rate
 limit, or that Harbor left no readable result for, has no evidence: each of
 its checks is `unknown`, and what its verifier recorded is kept under
 `graded` and never counts. In a package with steps, an attempt in which the
@@ -206,6 +213,7 @@ started:
 | `status` | `completed`; `error`, with `reason`, when its result could not be read or the agent or harness raised; `missing`, with `reason`, when Harbor left no trial for it. |
 | `step` | Packages with steps, in an attempt that is an `error` because a step raised: that step. |
 | `results` | Each check's `pass`, `fail` or `unknown` as the verifier recorded it, read in a package with steps from the step the check is at; every check is `unknown` in an attempt that did not complete. |
+| `blocked` | Only when the verifier marked checks blocked in this attempt, and it completed: `{ <check>: cause }`. Their `results` read `unknown`. |
 | `graded` | Only in an attempt that did not complete and was graded anyway: kept for its logs, never counted. |
 | `reward` | The reward the verifier wrote, or `null`; in a package with steps, that of the last step that wrote one. |
 | `rewards` | Packages with steps: the reward each step's verifier wrote, by step. Each is compared with the gating checks at that step, 0 for a step with none, and a reward that does not match gives a warning. |
@@ -281,8 +289,8 @@ declares one is estimated from `eval check` alone, `run_plan.live_unmeasured`
 names it (`packages`, `basis` `eval_check`, and a `message`): the estimate
 leaves out the time of every call to the dependency, which is known only
 after a run that makes them, such as the baseline. When the baseline the
-estimate rests on ran such a package without a host variable it declares,
-`run_plan.live_withheld` names it (`packages`, `variables` by package, the
+estimate rests on ran such a package without a host variable it declares
+(with `--without-env`, or before 0.10.0), `run_plan.live_withheld` names it (`packages`, `variables` by package, the
 `baseline`, and a `message`): if the dependency needs that variable, the
 baseline did not reach it either. `run_plan.cost_basis`,
 in a plan whose runs call a model or a live dependency, says where a cost
@@ -372,8 +380,9 @@ selection check use it, are in [build-identity.md](build-identity.md).
   light-tier run in which an attempt reported tokens or cost cannot pass, and
   a trial never passes.
 - `unverified`: no proven failure, but something was skipped, blocked or
-  unknown, the code or a package changed during the run, or the run was a
-  trial.
+  unknown (a gating check an outside service blocked among them), the code
+  or a package changed during the run, the run went without a live
+  dependency's credential (`live_withheld`), or the run was a trial.
 
 Report the comparison beside the verdict: improved, kept, baseline mismatch or
 head only. A pass outside a loop is a comparison, not an acceptance.

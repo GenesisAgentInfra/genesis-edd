@@ -234,7 +234,19 @@ kit, or replace a record a gate reads, so the CLI refuses it). It returns these:
     `cost_approved_runs`, `failed_with_old_package`;
   - the ledger and the network: `ledger_runs_lost`, `ledger_incomplete`,
     `network_undeclared`;
-  - hints that decide nothing: `variability_signals`, each named once with
+  - outside dependencies: `external_access`, for every live dependency and
+    any other that has `access`. Each entry in `dependencies` gives the
+    `package`, the dependency's `name` and `mode`, and `via`,
+    `credentials`, `browser_state`, `side_effects` and `terms`, with
+    `undeclared` for a variable the package does not declare. A live one
+    without `access` comes with `access_missing: true`: ask the user how it
+    is reached and record it. The user confirms the account or test
+    account, the key, the logged-in browser, the side effects and the
+    terms. A run needs `--allow-env` for each credential, and a run without
+    it (`--without-env`) is never a pass;
+  - hints that decide nothing: `variability_signals` (model SDKs; key,
+    token, secret, password and browser state names; model and service
+    hosts), each named once with
     the packages and files that hold it. Its message says of the packages
     that declare a live dependency (`live`) that their runs call it, and of
     the others (`not_live`) that the reviewer looks for a stand-in.
@@ -247,7 +259,8 @@ kit, or replace a record a gate reads, so the CLI refuses it). It returns these:
     a live dependency come from `eval check` alone, which never calls the
     dependency, so its time is not in the estimate; `live_withheld` says
     that the baseline the estimate rests on ran such a package without a
-    host variable it declares, so it may not have reached the dependency;
+    credential its live dependency needs, so it may not have reached the dependency
+    (such a baseline ran with `--without-env`, or before 0.10.0);
     `cost_basis` says that a cost is only what the adapter reports for a
     run, and that the estimate holds none; `open_network` names the packages
     that are not sealed (`packages`, and `allowlist` for those whose
@@ -258,7 +271,8 @@ kit, or replace a record a gate reads, so the CLI refuses it). It returns these:
     these in your own words before they approve the plan. After earlier loops of the change it says that the budget
     is the next loop's own (`budget_scope` `new_loop`) and what those loops
     used (`earlier_loops`);
-  - `adapters`, `rebound`, `dependencies`, `code_checks`, `judge_checks`,
+  - `adapters`, `rebound`, `dependencies` (with `access` where one has
+    it), `code_checks`, `judge_checks`,
     `then_groups`, `recorded_choices` and `ledger`;
   - `carried`, when there is one: each package `eval rebind` bound to this
     export whose scenario reads the same in that export and this one, and

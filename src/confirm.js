@@ -10,7 +10,7 @@ import {
 import {
   CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, declare, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
   ledgerState, ledgerText, lineProofs, liveCase, loopRecordOf, ofLoop, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults,
-  sharedMismatches, usableRun, usageOfRuns, withHostNote,
+  sharedMismatches, usableRun, usageOfRuns, withHostNote, declaredHostNames,
 } from './run.js';
 import { baselinePackagesDiffer, baselinePlanDiffers, changedFiles, loopPhase, loopStatus } from './loop.js';
 
@@ -630,8 +630,32 @@ function thenGroups(state) {
 function dependenciesOf(state) {
   return state.evals.cases.flatMap((item) => (Array.isArray(state.declared[item.id]?.dependencies) ? state.declared[item.id].dependencies : [])
     .filter(isRecord).map((entry) => ({ package: item.id, name: entry.name ?? null, mode: entry.mode ?? null,
-      stand_in: entry.stand_in ?? entry.standin ?? entry.replacement ?? null, ...(nonempty(entry.note) ? { note: entry.note.trim() } : {}) })));
+      stand_in: entry.stand_in ?? entry.standin ?? entry.replacement ?? null, ...(nonempty(entry.note) ? { note: entry.note.trim() } : {}),
+      ...(isRecord(entry.access) ? { access: entry.access } : {}) })));
 }
+
+// How each outside dependency is reached, for the user to confirm: every
+// live dependency, and any other that says how it is reached. A live one
+// that does not say (no access) is named so: the user has not been asked
+// which account, key, logged-in browser and side effects it runs with.
+// Each credential the access names that the package never declares
+// (task.toml or a file Compose fills) reaches no run: undeclared.
+function externalAccess(state) {
+  return dependenciesOf(state).filter((entry) => entry.mode === 'live' || entry.access).map((entry) => {
+    const access = isRecord(entry.access) ? entry.access : null;
+    const named = access ? [...(Array.isArray(access.credentials) ? access.credentials : []), ...(nonempty(access.browser_state) ? [access.browser_state] : [])] : [];
+    const declared = new Set(declaredHostNames(state.repo, path.join(state.root, 'evals', entry.package)));
+    const undeclared = named.filter((name) => !declared.has(name));
+    return { package: entry.package, name: entry.name, mode: entry.mode,
+      ...(access ? { via: access.via ?? null, credentials: Array.isArray(access.credentials) ? access.credentials : [], browser_state: nonempty(access.browser_state) ? access.browser_state : null,
+        side_effects: nonempty(access.side_effects) ? access.side_effects : null, terms: nonempty(access.terms) ? access.terms : null } : { access_missing: true }),
+      ...(undeclared.length ? { undeclared } : {}) };
+  });
+}
+
+const accessLine = (entry) => entry.access_missing
+  ? `${entry.package}: ${entry.name} (${entry.mode}) does not say how it is reached`
+  : `${entry.package}: ${entry.name} (${entry.mode}, via ${entry.via}${entry.credentials.length ? `, credentials ${entry.credentials.join(', ')}` : ', no credential'}${entry.browser_state ? `, logged-in browser state from ${entry.browser_state}` : ''}; side effects: ${entry.side_effects ?? 'not said'}${entry.terms ? `; terms: ${entry.terms}` : ''})`;
 
 // Packages that name an adapter of their own in a harness.json at their
 // root: a run of them uses it in the plan's agent's place.
@@ -910,6 +934,16 @@ function mustDecideOf(state, lines) {
   if (reachable.length) {
     mustDecide.push({ code: 'network_undeclared', packages: reachable.map((item) => item.id), message: `${networkUndeclaredText(reachable)} \`eval confirm\` refuses the checks until then.` });
   }
+  // How each outside dependency is reached is the user's to confirm: the
+  // account or key, a logged-in browser, what a run may change there, and
+  // what the service's terms allow. A run never gets a credential the user
+  // did not allow, and one without it is never a pass.
+  const access = externalAccess(state);
+  if (access.length) {
+    const missing = access.filter((entry) => entry.access_missing);
+    mustDecide.push({ code: 'external_access', dependencies: access,
+      message: `How each outside dependency is reached: ${access.map(accessLine).join('; ')}. The user confirms which account or test account, key and logged-in browser each uses, what a run may change there, and whether automated access is allowed by its terms.${missing.length ? ` For ${missing.map((entry) => `${entry.package}/${entry.name}`).join(', ')}, ask the user and record it as access in tests/checks.json; until then every host variable the package declares counts as a credential it needs.` : ''} A run needs the user's allowance (--allow-env) for each credential; one run without it (--without-env) is never a pass.` });
+  }
   // An expectation set after a result was seen: the user hears what it was,
   // what the base records got, and what it is now. Every base record of this
   // export counts, and an expectation written only after one is listed too.
@@ -993,7 +1027,7 @@ function mustDecideOf(state, lines) {
     const sealed = evals.cases.filter((item) => !liveCase(item)).map((item) => item.id);
     const found = (entry) => [...(entry.packages.length ? [`${entry.packages.length === 1 ? 'package' : 'packages'} ${entry.packages.join(', ')}`] : []), ...entry.files].join('; ');
     mustDecide.push({ code: 'variability_signals', signals: state.signals, live, not_live: sealed,
-      message: [`Hints that a scenario's result could depend on a model: ${state.signals.map((entry) => `${entry.name} (${entry.kind}; ${found(entry)})`).join(', ')}. They decide no tier.`,
+      message: [`Hints that a scenario's result could depend on a model${state.signals.some((entry) => ['credential', 'browser_state', 'service_host'].includes(entry.kind)) ? ' or an outside service' : ''}: ${state.signals.map((entry) => `${entry.name} (${entry.kind}; ${found(entry)})`).join(', ')}. They decide no tier.`,
         ...(live.length ? [`${declare(live)} a live dependency: ${live.length === 1 ? 'its' : 'their'} runs call it, so ${live.length === 1 ? 'its' : 'their'} checks test what it answers as well as the code around it, and no stand-in is expected there. The user hears that these results can differ from one attempt to the next, which the number of attempts is for.`] : []),
         ...(sealed.length ? [`${declare(sealed)} no live dependency: the reviewer checks that each of ${sealed.length === 1 ? 'its scenarios' : 'their scenarios'} replaces the model with a stand-in where it should, and the user hears that the checks then test the code around the model, not its answers.`] : [])].join(' ') });
   }
@@ -1461,6 +1495,13 @@ export function confirmEval(repo, name, options = {}) {
   const reachable = networkUndeclared(evals.cases);
   if (reachable.length) {
     gaps.push({ ...gap('network_undeclared', networkUndeclaredText(reachable), 'agent', 'artifact', 'package'), cases: reachable.map((item) => item.id) });
+  }
+  // A credential the access of a dependency names reaches a run only when
+  // the package declares it as a host variable.
+  const undeclaredCredentials = externalAccess(state).filter((entry) => entry.undeclared);
+  if (undeclaredCredentials.length) {
+    gaps.push({ ...gap('credentials_undeclared', `${undeclaredCredentials.map((entry) => `${entry.package} names ${entry.undeclared.join(', ')} for ${entry.name} but does not declare ${entry.undeclared.length === 1 ? 'it' : 'them'}`).join('; ')}. Declare each in task.toml under [environment.env] (or the file Compose fills) as NAME = "\${NAME:-}", so a run the user allows can pass it.`, 'agent', 'artifact', 'package'),
+      cases: [...new Set(undeclaredCredentials.map((entry) => entry.package))], variables: undeclaredCredentials.map(({ package: id, name, undeclared }) => ({ case: id, dependency: name, names: undeclared })) });
   }
   // In the light tier no author fixture shows that a check can fail, so every
   // line a program checks needs its own proof before the user confirms it. A

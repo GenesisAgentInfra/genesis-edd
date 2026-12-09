@@ -108,8 +108,11 @@ records who decided and where you said so (`--by`, `--ref`):
 - confirming the checks and the run plan: the tier, the number of attempts,
   the model and the budget, and whether a judge check, which runs your
   project's own judging program, decides its line or only informs
-  (`eval confirm`, `--judge-gating`), and whether a check the reviewer found
-  weaker or stronger than its line is good enough (`--accept-verdict`);
+  (`eval confirm`, `--judge-gating`), whether a check the reviewer found
+  weaker or stronger than its line is good enough (`--accept-verdict`), and
+  how each live dependency is reached: the account or test account, the
+  credentials, a logged-in browser, the side effects and the service's terms
+  (`external_access`);
 - paying for a run that calls a model before any confirmation
   (`run start --approved-by`);
 - starting a loop, which your confirmation can include (`--start-loop`), and
@@ -124,7 +127,12 @@ a package that declares it with a default (`${NAME:-default}` in `task.toml`)
 then runs with the default, so proving the checks needs no key, and a
 package that declares it without one is refused before anything runs, with
 both ways on named. A variable you allowed that has no default and is not
-set in your shell is refused the same way. A variable that a package's own
+set in your shell is refused the same way. A run in which a package with a
+live dependency would go without a credential that dependency needs is
+refused too (`live_env_withheld`), until you allow the credential or say to
+run without it (`run start --without-env NAME`). Such a run records the names
+you ran without, not who decided; its checks that fail count as blocked, not
+as failures of your code, and it is never a pass and cannot be accepted. A variable that a package's own
 Compose file takes from your environment counts as declared too, and is left
 out the same way until you allow it. A package that asks for a variable
 Harbor and Docker need themselves, such as `PATH`, is refused until you
@@ -166,4 +174,7 @@ files open its network. While a package that is not sealed runs, it can
 reach any host your machine can reach, not only the dependency, and Genesis
 EDD neither limits nor records the hosts it calls. The run plan you confirm
 names every package whose files read as not sealed, with what leaves it
-open, and says so (`open_network`).
+open, and says so (`open_network`). A check the verifier marks as blocked by
+the service, such as by a 401, a 429, a CAPTCHA or a login wall, is reported
+as blocked and counts as unknown, never as a failure of your code; a blocked
+gating check leaves the run unverified.
