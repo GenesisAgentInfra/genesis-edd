@@ -4,7 +4,9 @@ Follow the next allowed action in `edd workflow status`. The light tier normally
 
 1. **The probes.** `edd eval check <change>` runs each package with
    Harbor's nop agent: every gating check but a code test must come out
-   `unknown`. It prints only its final JSON on stdout and takes a few
+   `unknown`. For a package with a live dependency, the result says that
+   the program did not run, so it did not call the dependency
+   (`live_not_contacted`). Tell the user. It prints only its final JSON on stdout and takes a few
    seconds per call, minutes when an image builds: wait for it in one go,
    with the longest timeout your shell tool allows, or with its stdout
    redirected to a file you read once it has exited. Do not poll it. In the

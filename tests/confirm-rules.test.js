@@ -856,6 +856,64 @@ test('variability_signals names each hint once, with the packages and files that
   assert.ok(all.message.includes(`${FAILURE}, ${SUCCESS} declare a live dependency: their runs call it`) && !all.message.includes('stand-in where it should'), all.message);
 });
 
+test('how a live dependency is reached is the user\'s to confirm: access is checked against its mode, its credentials must be declared, and a run needs exactly those', (t) => {
+  const project = readyProject(t, { live: [FAILURE], check: false, confirm: false });
+  const { repo, root } = project;
+  // Without access the user is told nothing was said of how it is reached.
+  let [item] = decided(reviewEval(repo, CHANGE), 'external_access');
+  assert.deepEqual(item.dependencies, [{ package: FAILURE, name: 'model', mode: 'live', access_missing: true }]);
+  assert.ok(item.message.includes(`For ${FAILURE}/model, ask the user and record it as access in tests/checks.json`), item.message);
+  // An access that does not fit the mode, or a live one that leaves side effects unsaid, is refused.
+  for (const [access, said] of [[{ via: 'stand_in', side_effects: 'none' }, 'is live, so access.via is real_service or test_account.'],
+    [{ via: 'test_account', credentials: ['SLACK_BOT_TOKEN'] }, 'is live, so access.side_effects says what a run may change there'],
+    [{ via: 'test_account', side_effects: 'none', cookies: 'x' }, 'has access fields this version does not know: cookies']]) {
+    editChecks(repo, FAILURE, (declared) => { declared.dependencies = [{ name: 'slack', mode: 'live', access }]; });
+    const { errors } = packageOf(repo, FAILURE);
+    assert.ok(errors.some((error) => error.includes(`dependencies: slack ${said}`)), JSON.stringify(errors));
+  }
+  // A test account with a token and a logged-in browser state, neither declared yet: no confirmation takes it.
+  editChecks(repo, FAILURE, (declared) => {
+    declared.dependencies = [{ name: 'slack', mode: 'live', access: { via: 'test_account', credentials: ['SLACK_BOT_TOKEN'], browser_state: 'REDDIT_STATE',
+      side_effects: 'posts one message to the test channel', terms: 'automated reading is allowed for the test account' } }];
+  });
+  assert.deepEqual(packageOf(repo, FAILURE).dependencies[0].access, { via: 'test_account', credentials: ['SLACK_BOT_TOKEN'], browser_state: 'REDDIT_STATE',
+    side_effects: 'posts one message to the test channel', terms: 'automated reading is allowed for the test account' });
+  writeFileSync(path.join(repo, '.genesis/edd/harness/PROJECT.md'), 'The program posts to slack.com with SLACK_BOT_TOKEN and reads with a storage_state; not notslack.community.\n');
+  const review = reviewEval(repo, CHANGE);
+  [item] = decided(review, 'external_access');
+  assert.deepEqual(item.dependencies, [{ package: FAILURE, name: 'slack', mode: 'live', via: 'test_account', credentials: ['SLACK_BOT_TOKEN'], browser_state: 'REDDIT_STATE',
+    side_effects: 'posts one message to the test channel', terms: 'automated reading is allowed for the test account', undeclared: ['SLACK_BOT_TOKEN', 'REDDIT_STATE'] }]);
+  const [hints] = decided(review, 'variability_signals');
+  assert.deepEqual(hints.signals.map(({ kind, name }) => [kind, name]), [['credential', 'SLACK_BOT_TOKEN'], ['browser_state', 'storage_state'], ['service_host', 'slack.com']]);
+  assert.ok(hints.message.startsWith('Hints that a scenario\'s result could depend on a model or an outside service: '), hints.message);
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  assert.throws(() => confirmChecks(project, { reason: 'It posts to Slack.', attempts: 1 }), (error) => {
+    refusedWith('credentials_undeclared')(error);
+    const gap = error.gaps.find((entry) => entry.code === 'credentials_undeclared');
+    assertGapShape(gap, { owner: 'agent', layer: 'package', cases: [FAILURE] });
+    assert.deepEqual(gap.variables, [{ case: FAILURE, dependency: 'slack', names: ['SLACK_BOT_TOKEN', 'REDDIT_STATE'] }]);
+    return true;
+  });
+  // Declared, with one more host variable the dependency does not need.
+  const task = path.join(root, 'evals', FAILURE, 'task.toml');
+  writeFileSync(task, `${readFileSync(task, 'utf8')}\n[environment.env]\nSLACK_BOT_TOKEN = "\${SLACK_BOT_TOKEN:-}"\nREDDIT_STATE = "\${REDDIT_STATE:-}"\nLOG_LEVEL = "\${LOG_LEVEL:-}"\n`);
+  const checked = checkEval(repo, CHANGE);
+  assert.equal(checked.passed, true);
+  assert.deepEqual(checked.live_not_contacted.cases, [FAILURE]);
+  assert.match(checked.live_not_contacted.message, /did not call the dependency/);
+  confirmChecks(project, { reason: 'It posts to Slack.', attempts: 1 });
+  // A run needs the credentials the access names, not every host variable.
+  process.env.SLACK_BOT_TOKEN = 'synthetic-token';
+  t.after(() => { delete process.env.SLACK_BOT_TOKEN; });
+  assert.throws(() => startRun(repo, CHANGE, { baseline: true, allowEnv: 'SLACK_BOT_TOKEN' }), (error) => {
+    const gap = error.gaps.find((entry) => entry.code === 'live_env_withheld');
+    assert.deepEqual(gap.variables, [{ name: 'REDDIT_STATE', cases: [FAILURE] }]);
+    return true;
+  });
+  const base = startRun(repo, CHANGE, { baseline: true, allowEnv: 'SLACK_BOT_TOKEN', withoutEnv: 'REDDIT_STATE' });
+  assert.deepEqual(base.live_withheld, [{ case: FAILURE, names: ['REDDIT_STATE'] }]);
+});
+
 test('in the light tier each package runs once with the agent of harness.json: eval confirm refuses --agent and --model, and records no number of attempts', (t) => {
   const project = readyProject(t, { confirm: false });
   const { repo } = project;

@@ -421,12 +421,18 @@ test('a run in which a package with a live dependency went without a host variab
   assert.deepEqual(reviewEval(repo, CHANGE).run_plan.live_unmeasured.packages, [FAILURE]);
   confirmChecks(project, { attempts: 1 });
   const expect = writeExpectations(repo, EXPECT);
-  // A baseline given no allowance runs with the default in the key's place, and says which package went without what.
-  const keyless = startRun(repo, CHANGE, { baseline: true, expect });
+  // A baseline given no allowance would leave the key out: it is refused before anything starts.
+  assert.throws(() => startRun(repo, CHANGE, { baseline: true, expect }), (error) => error.code === 'RUN_INPUT_BLOCKED'
+    && error.gaps.map((gap) => gap.code).join() === 'live_env_withheld'
+    && JSON.stringify(error.gaps[0].variables) === JSON.stringify([{ name: 'MODEL_API_KEY', cases: [FAILURE] }]) && error.gaps[0].owner === 'user');
+  // Naming the key with --without-env runs with the default in its place, and says which package went without what.
+  assert.throws(() => startRun(repo, CHANGE, { baseline: true, expect, withoutEnv: 'MODEL_API_KEY', allowEnv: 'MODEL_API_KEY' }), /both name MODEL_API_KEY/);
+  const keyless = startRun(repo, CHANGE, { baseline: true, expect, withoutEnv: 'MODEL_API_KEY' });
   const left = [{ case: FAILURE, names: ['MODEL_API_KEY'] }];
-  assert.deepEqual([keyless.execution_status, keyless.is_baseline, keyless.host_env.withheld, keyless.live_withheld], ['completed', true, ['MODEL_API_KEY'], left]);
-  assert.deepEqual(keyless.warnings.filter((warning) => warning.includes('MODEL_API_KEY')), [`Packages with a live dependency ran without host variables their task.toml declares, which the user did not allow: ${FAILURE} (MODEL_API_KEY). Each variable took its default. If a dependency needs one of them, this run did not reach that dependency, and the results and minutes of its package are those of a program without it. \`--allow-env\` passes the variables the user allows.`]);
+  assert.deepEqual([keyless.execution_status, keyless.is_baseline, keyless.host_env.withheld, keyless.host_env.without, keyless.live_withheld], ['completed', true, ['MODEL_API_KEY'], ['MODEL_API_KEY'], left]);
+  assert.deepEqual(keyless.warnings.filter((warning) => warning.includes('MODEL_API_KEY')), [`Packages with a live dependency ran without credentials the user chose to run without (--without-env): ${FAILURE} (MODEL_API_KEY). If a dependency needs one of them, this run did not reach that dependency, and the results and minutes of its package are those of a program without it. Such a run is never a pass and cannot be accepted (live_withheld).`]);
   assert.deepEqual(readJSON(path.join(keyless.directory, 'run.json')).live_withheld, left);
+  assert.deepEqual(readJSON(path.join(keyless.directory, 'run.json')).host_env.without, ['MODEL_API_KEY']);
   // The estimate now rests on that baseline, and the plan the user is shown says what it left out.
   let review = reviewEval(repo, CHANGE);
   const said = { packages: [FAILURE], variables: { [FAILURE]: ['MODEL_API_KEY'] }, baseline: keyless.run_id,

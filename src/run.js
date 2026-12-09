@@ -321,7 +321,7 @@ const COMPOSE_ENV_FILES = 'COMPOSE_ENV_FILES';
 // names each package declares.
 const GENESIS_SET = ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS', 'PYTHONPATH'];
 function hostEnvironment(repo, packages, options) {
-  const read = packages.map(({ directory, agent }) => ({ id: path.basename(directory), ...packageDeclarations(repo, directory, agent ?? null) }));
+  const read = packages.map(({ directory, agent, needs }) => ({ id: path.basename(directory), needs: needs ?? null, ...packageDeclarations(repo, directory, agent ?? null) }));
   const variables = read.flatMap((entry) => entry.variables);
   const names = [...new Set(variables.map((entry) => entry.name))].sort((a, b) => a.localeCompare(b));
   const allowed = Array.isArray(options.allowEnv) ? new Set(options.allowEnv) : null;
@@ -359,15 +359,79 @@ function hostEnvironment(repo, packages, options) {
     unparsed: casesOf((entry) => entry.unparsed),
     by_case: Object.fromEntries(read.map((entry) => [entry.id, entry.variables.map((variable) => variable.name)])),
   };
+  // What each package with a live dependency would go without, of the
+  // credentials its dependencies need (liveNeeds): one that is left out,
+  // one its files never declare, which Harbor never passes, and one the
+  // user allowed that this machine holds empty or not at all, when the
+  // package names its credentials. One Harbor would already stop for
+  // (unset) is not repeated. [{ case, names, undeclared?, unset? }]
+  const stopped = new Set(facts.unset.flatMap((entry) => entry.cases.map((id) => `${id}\0${entry.name}`)));
+  facts.live_missing = read.filter((entry) => entry.needs).flatMap((entry) => {
+    const own = new Set(entry.variables.map((variable) => variable.name));
+    const undeclared = entry.needs.names.filter((variable) => !own.has(variable));
+    const left = entry.needs.names.filter((variable) => own.has(variable) && withheld.includes(variable));
+    const unset = entry.needs.named ? entry.needs.names.filter((variable) => own.has(variable) && !withheld.includes(variable)
+      && (process.env[variable] ?? '') === '' && !stopped.has(`${entry.id}\0${variable}`)) : [];
+    const names = [...left, ...undeclared, ...unset].sort((a, b) => a.localeCompare(b));
+    return names.length ? [{ case: entry.id, names, ...(undeclared.length ? { undeclared } : {}), ...(unset.length ? { unset } : {}) }] : [];
+  }).sort((a, b) => a.case.localeCompare(b.case));
+  facts.without = Array.isArray(options.withoutEnv) ? [...options.withoutEnv].sort((a, b) => a.localeCompare(b)) : [];
   if (allowed) return { mode: 'listed', names: passed, allowed: [...allowed].sort(), ...facts };
   if (options.yes === true) return { mode: 'all', names, ...facts };
   return { mode: 'none', names: [], ...facts };
 }
 
+// The host variables a package declares, in task.toml or in a file Compose
+// fills, by name. Read-only.
+export const declaredHostNames = (repo, directory) => [...new Set(packageDeclarations(repo, directory).variables.map((entry) => entry.name))].sort((a, b) => a.localeCompare(b));
+
 // What a record says of the host variables of a run or a check: the mode,
 // the declared names the user allowed, those declared and those withheld,
 // and where each declared name is declared. Names only, never a value.
-const hostRecord = (host) => ({ mode: host.mode, names: host.names, declared: host.declared, withheld: host.withheld, declared_in: host.declared_in });
+const hostRecord = (host) => ({ mode: host.mode, names: host.names, declared: host.declared, withheld: host.withheld, declared_in: host.declared_in,
+  ...(host.without?.length ? { without: host.without } : {}) });
+
+// The host variables the live dependencies of a package need, or null for a
+// package without one: when every live dependency says how it is reached
+// (access), the credentials and browser states those name, which may be
+// none; otherwise every
+// host variable the package declares but those the CLI sets itself. named
+// says which of the two it is.
+export const liveNeeds = (item, declared = []) => {
+  if (!liveCase(item)) return null;
+  const live = (Array.isArray(item.dependencies) ? item.dependencies : []).filter((entry) => entry?.mode === 'live');
+  if (live.length && live.every((entry) => entry?.access && typeof entry.access === 'object')) {
+    const names = [...new Set(live.flatMap((entry) => [...(Array.isArray(entry.access.credentials) ? entry.access.credentials : []),
+      ...(typeof entry.access.browser_state === 'string' && entry.access.browser_state ? [entry.access.browser_state] : [])]))].sort((a, b) => a.localeCompare(b));
+    return { names, named: true };
+  }
+  return { names: [...new Set(declared)].filter((entry) => !GENESIS_SET.includes(entry)).sort((a, b) => a.localeCompare(b)), named: false };
+};
+
+// A run in which a package with a live dependency would go without a
+// credential that dependency needs, as a gap: it could not reach the
+// dependency, and its results would be those of a program without it.
+// The way on is the user's: allow the variable, or name it with
+// --without-env, which says the user chose to run without it. A credential
+// the package never declares reaches no run: the package declares it, or
+// the user names it with --without-env.
+function liveGaps(host, what, { inLoop = false } = {}) {
+  const without = new Set(host.without ?? []);
+  const missing = (host.live_missing ?? []).map((entry) => ({ ...entry, names: entry.names.filter((variable) => !without.has(variable)) })).filter((entry) => entry.names.length);
+  if (!missing.length) return [];
+  const names = [...new Set(missing.flatMap((entry) => entry.names))].sort((a, b) => a.localeCompare(b));
+  const variables = names.map((variable) => ({ name: variable, cases: missing.filter((entry) => entry.names.includes(variable)).map((entry) => entry.case) }));
+  const undeclared = names.filter((variable) => missing.some((entry) => entry.undeclared?.includes(variable)));
+  const unset = names.filter((variable) => missing.some((entry) => entry.unset?.includes(variable)));
+  const shown = missing.map((entry) => `${entry.case} (${entry.names.join(', ')})`).join('; ');
+  const facts = [
+    undeclared.length ? ` ${undeclared.join(', ')} ${undeclared.length === 1 ? 'is' : 'are'} named in \`access.credentials\` but declared in no task.toml or Compose file of the package, so Harbor never passes ${undeclared.length === 1 ? 'it' : 'them'}: the package declares ${undeclared.length === 1 ? 'it' : 'them'} with a default.` : '',
+    unset.length ? ` ${unset.join(', ')} ${unset.length === 1 ? 'is' : 'are'} allowed but empty or not set in the shell this command runs in, which is the user's to set.` : '',
+  ].join('');
+  return [{ code: 'live_env_withheld', kind: 'business', owner: 'user', layer: 'package', variables, cases: missing.map((entry) => entry.case),
+    ...(undeclared.length ? { undeclared } : {}), ...(unset.length ? { unset } : {}), host_env: hostRecord(host),
+    message: `${what} would run ${missing.length === 1 ? 'a package' : 'packages'} with a live dependency without a credential it needs: ${shown}. Such a run cannot reach the dependency, so its results would be those of a program without it, and nothing was started.${facts} The way on is the user's${inLoop ? ' inside this loop' : ''}: \`--allow-env NAME[,NAME]\` passes the variables the user allows, or \`--without-env NAME[,NAME]\` says the user chose to run without the ones named. ${host.mode === 'all' ? ' `--without-env` does not go with `--yes`: name the variables to pass with `--allow-env` in its place.' : ''} A run made without one is recorded with \`live_withheld\`, is never a pass, and cannot be accepted. Neither flag is passed without the user's word.` }];
+}
 
 // Why Harbor would stop before any trial of these packages, or would read
 // a host variable nobody saw declared, as gaps: a task.toml that cannot be
@@ -473,6 +537,18 @@ function allowedNames(options) {
   if (!list.length || list.some((entry) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry))) throw new Error('--allow-env names host variables, separated by commas.');
   if (options.yes === true) throw new Error('--yes passes every host variable a package declares and --allow-env names the ones passed: give one of them.');
   options.allowEnv = [...new Set(list)];
+}
+
+// The names --without-env gives: the host variables the user chose to run
+// without, a list of names, or a refusal.
+function withoutNames(options) {
+  if (options.withoutEnv === undefined) return;
+  const list = (Array.isArray(options.withoutEnv) ? options.withoutEnv : [options.withoutEnv]).flatMap((entry) => String(entry).split(',')).map((entry) => entry.trim()).filter(Boolean);
+  if (!list.length || list.some((entry) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry))) throw new Error('--without-env names host variables, separated by commas.');
+  if (options.yes === true) throw new Error('--yes passes every host variable a package declares and --without-env names the ones a run goes without: give one of them.');
+  const both = list.filter((entry) => Array.isArray(options.allowEnv) && options.allowEnv.includes(entry));
+  if (both.length) throw new Error(`--allow-env and --without-env both name ${both.join(', ')}: a variable is passed or gone without, not both.`);
+  options.withoutEnv = [...new Set(list)];
 }
 
 // A package written against a Spec draft rather than an export: it can be
@@ -838,7 +914,7 @@ function verifierResults(trialDirectory, layout = null) {
   const read = (directory) => {
     try {
       const found = readJSON(path.join(directory, 'check-results.json')).results;
-      return Array.isArray(found) ? found : [];
+      return Array.isArray(found) ? found.map(asRecorded) : [];
     } catch { return []; }
   };
   const ordered = Array.isArray(layout?.steps) ? layout.steps : [];
@@ -856,13 +932,26 @@ function verifierResults(trialDirectory, layout = null) {
   if (existsSync(steps)) {
     try { folders = readdirSync(steps).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((step) => path.join(steps, step, 'verifier')); } catch { /* none */ }
   }
-  return { folders, results: folders.flatMap((directory) => {
-    try {
-      const found = readJSON(path.join(directory, 'check-results.json')).results;
-      return Array.isArray(found) ? found : [];
-    } catch { return []; }
-  }) };
+  return { folders, results: folders.flatMap(read) };
 }
+
+// A check an outside service kept from being read: a 401, 403 or 429, a
+// CAPTCHA, a login wall or a missing credential. The verifier marks it with
+// evidence that starts with "blocked:" and the cause, as
+// `gate c1 unknown "blocked: 429 from api.example.com"` writes it, or with a
+// blocked field of its own. Whatever result it carries, it is no evidence of
+// the code: it counts as unknown, never as a failure or a pass.
+const BLOCKED_EVIDENCE = /^\s*blocked:\s*(\S[\s\S]*)$/i;
+export const blockedCause = (entry) => {
+  const own = typeof entry?.blocked === 'string' ? entry.blocked.trim() : '';
+  const marked = typeof entry?.evidence === 'string' ? entry.evidence.match(BLOCKED_EVIDENCE)?.[1]?.trim() ?? '' : '';
+  const cause = own || marked;
+  return cause ? cause.slice(0, 200) : null;
+};
+const asRecorded = (entry) => {
+  const cause = blockedCause(entry);
+  return cause ? { ...entry, result: 'unknown', blocked: cause } : entry;
+};
 
 // The exception Harbor recorded for a trial, or null: the trial's own first,
 // then the first step that raised. A trial with steps records a step's
@@ -1280,7 +1369,8 @@ function readResults(directory, checks) {
   const file = path.join(directory, 'check-results.json');
   if (existsSync(file)) {
     try {
-      for (const entry of readJSON(file).results ?? []) {
+      for (const found of readJSON(file).results ?? []) {
+        const entry = asRecorded(found);
         if (RESULTS.includes(entry?.result)) recorded.set(entry.id, entry);
       }
     } catch { /* an unreadable result file leaves every check unknown */ }
@@ -1291,6 +1381,8 @@ function readResults(directory, checks) {
     result: recorded.get(check.id)?.result ?? 'unknown',
     evidence: recorded.get(check.id)?.evidence ?? 'No result was recorded for this check.',
     ...(recorded.get(check.id)?.flaky ? { flaky: true } : {}),
+    ...(recorded.get(check.id)?.blocked ? { blocked: recorded.get(check.id).blocked } : {}),
+    ...(recorded.get(check.id)?.blocked && recorded.get(check.id).blocked_attempts ? { blocked_attempts: recorded.get(check.id).blocked_attempts } : {}),
   }));
 }
 
@@ -1302,14 +1394,23 @@ function combine(checks, attempts) {
   return checks.map((check) => {
     const seen = attempts.map((results) => results.find((entry) => entry?.id === check.id));
     const values = seen.map((entry) => (RESULTS.includes(entry?.result) ? entry.result : 'unknown'));
-    if (attempts.length === 1) return { id: check.id, result: values[0], evidence: seen[0]?.evidence ?? 'No result was recorded for this check.' };
+    if (attempts.length === 1) {
+      return { id: check.id, result: values[0], evidence: seen[0]?.evidence ?? 'No result was recorded for this check.', ...(seen[0]?.blocked ? { blocked: seen[0].blocked } : {}) };
+    }
     const count = (value) => values.filter((entry) => entry === value).length;
     const result = count('fail') ? 'fail' : count('unknown') ? 'unknown' : 'pass';
     const telling = seen[values.indexOf(result)]?.evidence ?? seen.find(Boolean)?.evidence ?? 'No result was recorded.';
+    // A check left unknown says what blocked it, when an outside service
+    // blocked every attempt that left it unknown; a failure in another
+    // attempt still wins, and an attempt unknown for another reason (a code
+    // test that ran out of time) keeps it from reading as blocked.
+    const blocked = seen.filter((entry) => entry?.blocked);
+    const unblocked = values.some((value, index) => value === 'unknown' && !seen[index]?.blocked);
     // Flaky means it passed in some attempts and failed in others; an attempt
     // without evidence is missing evidence, not another result.
     return { id: check.id, result, evidence: `${count('pass')} pass, ${count('fail')} fail, ${count('unknown')} unknown over ${attempts.length} attempts. ${telling}`,
-      ...(count('pass') && count('fail') ? { flaky: true } : {}) };
+      ...(count('pass') && count('fail') ? { flaky: true } : {}),
+      ...(result === 'unknown' && blocked.length && !unblocked ? { blocked: blocked[0].blocked, blocked_attempts: blocked.length } : {}) };
   });
 }
 
@@ -1794,12 +1895,17 @@ function readCase(call, item, checks, result) {
       if (execution.status === 'completed') execution = { status: 'error', reason: entry.reason };
     }
     // A package with steps has a verifier for each step.
-    const { folders: verifiers, results } = verifierResults(trial.directory, layout);
+    const { folders: verifiers, results: read } = verifierResults(trial.directory, layout);
+    // A check that failed in a package the user chose to run without a
+    // credential its live dependency needs (item.withheld) has no result of
+    // the code: it is blocked, by the missing credential.
+    const results = item.withheld?.length ? read.map((found) => (found?.result === 'fail' && !found.blocked
+      ? { ...found, result: 'unknown', blocked: `failed while it ran without ${item.withheld.join(', ')} (--without-env)` } : found)) : read;
     // Harbor still grades a trial whose agent or harness raised, as after a
     // rate limit. What its verifier recorded, pass or fail, is no result of
     // the code: every check of that attempt is unknown.
     const completed = entry.status === 'completed';
-    recorded.push(completed ? results : results.map((found) => ({ ...found, result: 'unknown',
+    recorded.push(completed ? results : results.map(({ blocked: _blocked, ...found }) => ({ ...found, result: 'unknown',
       evidence: `Attempt ${entry.attempt} did not complete (${entry.reason}), so what its verifier recorded${RESULTS.includes(found?.result) ? ` (${found.result})` : ''} is no result of the code. ${found?.evidence ?? ''}`.trim() })));
     let reward = null;
     let rewards = null;
@@ -1840,9 +1946,16 @@ function readCase(call, item, checks, result) {
       const value = results.find((found) => found?.id === check.id)?.result;
       return [check.id, RESULTS.includes(value) ? value : 'unknown'];
     }));
+    // The checks an outside service blocked in an attempt that completed,
+    // each with its cause; their results read unknown.
+    const blocked = Object.fromEntries(checks.flatMap((check) => {
+      const cause = results.find((found) => found?.id === check.id)?.blocked;
+      return completed && cause ? [[check.id, cause]] : [];
+    }));
     // An attempt that did not complete keeps what its verifier recorded as
     // graded, for its logs; its results are unknown.
     return { ...entry, results: completed ? graded : unknown(), ...(!completed && results.length ? { graded } : {}),
+      ...(Object.keys(blocked).length ? { blocked } : {}),
       reward, ...(rewards ? { rewards } : {}), started_at: outcome.started_at ?? null, finished_at: outcome.finished_at ?? null,
       ...(Object.keys(usage).length ? { usage } : {}) };
   });
@@ -1863,11 +1976,21 @@ function readCase(call, item, checks, result) {
   const count = (value) => results.filter((entry) => entry.role === 'gating' && entry.result === value).length;
   const flaky = results.filter((entry) => entry.flaky).map((entry) => entry.id);
   if (flaky.length) warnings.add(`${item.id}: ${flaky.join(', ')} passed in some attempts and failed in others.`);
+  const blocked = blockedOf(results);
+  if (blocked.length) {
+    warnings.add(`${item.id}: an outside service blocked ${blocked.map((entry) => `${entry.check} (${entry.cause})`).join(', ')}. A blocked check is unknown: no evidence, not a failure of the code. Fix the access (a credential, an account, the user's allowance), not the code.`);
+  }
   // Its minutes are those of its attempts.
   const usage = usageOf(entries);
   return { id: item.id, execution, results, counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
-    summary: { id: item.id, execution, gating: { pass: count('pass'), fail: count('fail'), unknown: count('unknown') }, usage } };
+    summary: { id: item.id, execution, gating: { pass: count('pass'), fail: count('fail'), unknown: count('unknown') }, usage, ...(blocked.length ? { blocked } : {}) } };
 }
+
+// The checks of one package an outside service blocked, from its results:
+// [{ check, role, cause, attempts? }].
+export const blockedOf = (results) => (results ?? []).filter((entry) => entry?.blocked).map((entry) => ({
+  check: entry.id, role: entry.role, cause: entry.blocked, ...(entry.blocked_attempts ? { attempts: entry.blocked_attempts } : {}),
+}));
 
 // Observations returned with --result. Only this invocation's completed
 // evidence determines the business checks; the run's comparison and its
@@ -1878,8 +2001,8 @@ function caseResult(directory, outcome) {
   if (gating.fail > 0) verdict = 'fail';
   else if (outcome.execution.status === 'completed' && gating.pass > 0 && gating.unknown === 0) verdict = 'pass';
   return { ...outcome.summary, business_verdict: verdict, checks: outcome.results,
-    trials: outcome.attempts.map(({ attempt, trial, status, reason, results, reward, rewards }) => ({
-      attempt, status, ...(reason ? { reason } : {}), results, reward, ...(rewards ? { rewards } : {}),
+    trials: outcome.attempts.map(({ attempt, trial, status, reason, results, blocked, reward, rewards }) => ({
+      attempt, status, ...(reason ? { reason } : {}), results, ...(blocked ? { blocked } : {}), reward, ...(rewards ? { rewards } : {}),
       trial_result: trial ? path.join(directory, outcome.id, trial, 'result.json') : null,
     })) };
 }
@@ -2614,6 +2737,7 @@ export function checkEval(repo, name, options = {}) {
   const probeJudged = cases.filter((item) => item.probe_needed && item.probe?.unexpected?.length).map((item) => item.case);
   const fixtureFailed = cases.filter((item) => item.fixtures.some((fixture) => !fixture.ok)).map((item) => item.case);
   const changedDuring = cases.filter((item) => item.package_changed_during_check).map((item) => item.case);
+  const liveChecked = finished.filter((item) => liveCase(item) && cases.some((entry) => entry.case === item.id)).map((item) => item.id);
   return {
     change: name, passed, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
     ...(refused.length ? { refused, gaps: refused } : {}),
@@ -2624,6 +2748,10 @@ export function checkEval(repo, name, options = {}) {
     // wrong; never its expectation); a package changed while it was checked.
     failed: { probe_judged: probeJudged, probe_errored: probeErrored, fixture_failed: fixtureFailed, package_changed_during_check: changedDuring },
     host_env: hostRecord(host),
+    // A check runs the fixtures, never the program under test, so it says
+    // nothing of whether a live dependency can be reached with the
+    // credentials a run gets: that shows only in a run.
+    ...(liveChecked.length ? { live_not_contacted: { cases: liveChecked, message: `${liveChecked.join(', ')} ${liveChecked.length === 1 ? 'has' : 'have'} a live dependency. This check ran the fixtures, not the program, so it did not call the dependency: whether it can be reached with the credentials the user allows shows only in a run.` } } : {}),
     // How many Harbor calls could run at the same time, once any ran.
     ...(toolsReady ? { jobs: jobs.value } : {}),
     suggestion: null,
@@ -2715,7 +2843,8 @@ function comparisonOf({ base, runsDirectory, outcomes, cases, digests, runDigest
       return { case: outcome.id, check: entry.id, intent: entry.intent, ...(entry.then !== undefined ? { then: entry.then } : {}), role: entry.role, before: earlierResult,
         ...(earlierResult === null ? { before_unavailable_reason: reason } : {}),
         after: entry.result, before_counts: earlierResult === null ? null : beforeCounts?.[entry.id] ?? null, after_counts: outcome.counts?.[entry.id] ?? null,
-        verdict, evidence: entry.evidence, ...(entry.flaky ? { flaky: true } : {}) };
+        verdict, evidence: entry.evidence, ...(entry.flaky ? { flaky: true } : {}),
+        ...(entry.blocked ? { blocked: entry.blocked, ...(entry.blocked_attempts ? { blocked_attempts: entry.blocked_attempts } : {}) } : {}) };
     });
   });
 }
@@ -2829,6 +2958,7 @@ function recordRun(repo, name, options, held) {
   if (options.allPackages && side !== 'head') throw new Error('--all-packages belongs to a head run: a final run then runs every package after a failure.');
   checkJobs(options);
   allowedNames(options);
+  withoutNames(options);
   const evals = validateEval(repo, name);
   const root = eddDirectory(repo, name);
   const runs = path.join(root, 'runs');
@@ -3267,12 +3397,18 @@ function recordRun(repo, name, options, held) {
   // runs with that one whatever the plan's agent is, and its run_digest
   // covers that file.
   const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
-  const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item) })), options);
+  const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item),
+    needs: liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((variable) => variable.name)) })), options);
   let host = hostOf(order);
   // A declaration Harbor would stop for is refused before anything starts:
-  // no image is built, and no run is recorded or counted.
-  const hostStops = executes ? hostGaps(host, 'This run', { inLoop }) : [];
-  if (hostStops.length) throw blocked('Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
+  // no image is built, and no run is recorded or counted. So is a run in
+  // which a package with a live dependency would go without a credential it
+  // needs, unless the user named it with --without-env.
+  const hostStops = executes ? [...hostGaps(host, 'This run', { inLoop }), ...liveGaps(host, 'This run', { inLoop })] : [];
+  if (hostStops.length) {
+    throw blocked(hostStops.every((gap) => gap.code === 'live_env_withheld')
+      ? 'A package with a live dependency would run without a credential it needs.' : 'Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
+  }
   // The start code rebuilt outside the project, before any run folder: a
   // rebuild that does not give the start code is refused, and so is an
   // environment that would read the working directory by a path of its own.
@@ -3570,6 +3706,9 @@ function recordRun(repo, name, options, held) {
   const projects = {};
   const calls = [];
   const running = executes ? order : [];
+  // The credentials each package goes without, as the user chose
+  // (--without-env); any other missing one refused the run.
+  const withheldBy = new Map((host.live_missing ?? []).map((entry) => [entry.case, entry.names]));
   const queue = [...running];
   while (queue.length) {
     const wave = nextWave(queue, jobs.value, (item) => alone.has(item.id));
@@ -3587,7 +3726,7 @@ function recordRun(repo, name, options, held) {
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');
     for (const [index, item] of wave.entries()) {
-      const outcome = readCase(begun[index], item, item.checks, ended[index]);
+      const outcome = readCase(begun[index], { ...item, withheld: side === 'base' ? [] : withheldBy.get(item.id) ?? [] }, item.checks, ended[index]);
       outcomes.push(outcome);
       projects[item.id] = trialProjects(path.join(directory, item.id));
       const gate = outcome.summary.gating;
@@ -3601,17 +3740,17 @@ function recordRun(repo, name, options, held) {
   const ranIds = new Set(outcomes.map((outcome) => outcome.id));
   const ran = ready.filter((item) => ranIds.has(item.id));
   warnings.push(...outcomes.flatMap((outcome) => outcome.warnings));
-  // A package with a live dependency that ran without a host variable it
-  // declares took the default in its place. Whether the dependency needs
-  // that variable the CLI cannot tell, so the run says which ones were left
-  // out, and the record keeps them for the plan that later rests on it.
-  const liveWithheld = ran.filter(liveCase).map((item) => ({ case: item.id, names: (host.by_case[item.id] ?? []).filter((entry) => host.withheld.includes(entry)) }))
-    .filter((entry) => entry.names.length);
+  // A package with a live dependency that ran without a credential it needs
+  // (liveNeeds), which only the user's --without-env lets a run do, took the
+  // default in its place, or nothing. The run says which ones, is never a
+  // pass, and the record keeps them for the plan that later rests on it.
+  const liveWithheld = (host.live_missing ?? []).filter((entry) => ranIds.has(entry.case)).map((entry) => ({ case: entry.case, names: entry.names }));
   if (liveWithheld.length) {
-    // The words for task.toml alone stay as they were.
-    const composed = liveWithheld.some((entry) => entry.names.some((variable) => host.declared_in[variable]?.some((source) => source !== IN_TASK)));
-    warnings.push(`Packages with a live dependency ran without host variables ${composed ? 'they declare, in task.toml or in a file Compose fills' : 'their task.toml declares'}, which the user did not allow: ${liveWithheld.map((entry) => `${entry.case} (${entry.names.join(', ')})`).join('; ')}. Each variable took its default${composed ? ', and one such a file names without a default was empty or unset' : ''}. If a dependency needs one of them, this run did not reach that dependency, and the results and minutes of its package are those of a program without it. \`--allow-env\` passes the variables the user allows.`);
+    warnings.push(`Packages with a live dependency ran without credentials the user chose to run without (--without-env): ${liveWithheld.map((entry) => `${entry.case} (${entry.names.join(', ')})`).join('; ')}. If a dependency needs one of them, this run did not reach that dependency, and the results and minutes of its package are those of a program without it. Such a run is never a pass and cannot be accepted (live_withheld).`);
   }
+  // The checks an outside service blocked, by package: each is unknown, no
+  // evidence of the code, and the run names them.
+  const blockedChecks = outcomes.flatMap((outcome) => (outcome.summary.blocked ?? []).map((entry) => ({ case: outcome.id, ...entry })));
   // Code that changed during the run gives results that belong to no single
   // version of it: such a run neither passes nor counts as a baseline.
   const moved = codeMoves.length > 0;
@@ -3745,6 +3884,9 @@ function recordRun(repo, name, options, held) {
     // The packages with a live dependency that ran without a host variable
     // they declare, each with those names.
     ...(liveWithheld.length ? { live_withheld: liveWithheld } : {}),
+    // The checks an outside service blocked, each with its cause: unknown,
+    // never a failure of the code or a pass.
+    ...(blockedChecks.length ? { blocked_checks: { total: blockedChecks.length, gating: blockedChecks.filter((entry) => entry.role === 'gating').length, checks: blockedChecks } } : {}),
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
@@ -3816,7 +3958,7 @@ function recordRun(repo, name, options, held) {
     // A partial run never passes, even when it names every package. Nor does
     // a light-tier run whose adapter reported model use, nor a trial.
     record.verdict = moved || packagesMoved ? 'unverified' : gating.some((entry) => entry.after === 'fail') ? 'fail'
-      : tripped.length || trial ? 'unverified'
+      : tripped.length || trial || liveWithheld.length ? 'unverified'
         : record.scope === 'full' && status === 'completed' && !skipped.length && gating.length && gating.every((entry) => entry.after === 'pass') ? 'pass' : 'unverified';
     // A trial says that every gating check passed only when it ran every
     // package: one that left a package out has no result of its checks.
@@ -3879,7 +4021,8 @@ function recordRun(repo, name, options, held) {
   // passing.
   const unverifiedBy = [...(moved ? ['code_changed_during_run'] : []), ...(packagesMoved ? ['packages_changed_during_run'] : []),
     ...(!['completed', 'not_run'].includes(status) ? ['execution_incomplete'] : []), ...(record.scope === 'partial' ? ['partial'] : []),
-    ...(tripped.length ? ['model_use'] : []), ...(trial ? ['trial'] : []), ...(skipped.some((item) => item.reason === 'final_stopped') ? ['final_stopped'] : [])];
+    ...(tripped.length ? ['model_use'] : []), ...(trial ? ['trial'] : []), ...(skipped.some((item) => item.reason === 'final_stopped') ? ['final_stopped'] : []),
+    ...(side !== 'base' && liveWithheld.length ? ['live_withheld'] : [])];
   const baseFacts = side !== 'base' ? null : {
     // Whether a loop can start on this base record as far as the record
     // goes; loop start checks the confirmation, the plan and the start code.
@@ -3915,7 +4058,8 @@ function recordRun(repo, name, options, held) {
     cases: options.result ? outcomes.map((outcome) => caseResult(directory, outcome)) : record.cases,
     skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
     ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
-    host_env: record.host_env, ...(record.live_withheld ? { live_withheld: record.live_withheld } : {}), ...(approval ? { cost_approval: approval } : {}),
+    host_env: record.host_env, ...(record.live_withheld ? { live_withheld: record.live_withheld } : {}),
+    ...(record.blocked_checks ? { blocked_checks: record.blocked_checks } : {}), ...(approval ? { cost_approval: approval } : {}),
     ...(identity ? { build_digest: buildDigest, identity: identityFacts(identity.identities) } : {}),
     ...(checked ? { selection_check: checked } : {}),
     ...(side !== 'base' ? { tier } : {}), ...(tripped.length ? { tier_changed: record.tier_changed } : {}), ...(report ? { report } : {}),

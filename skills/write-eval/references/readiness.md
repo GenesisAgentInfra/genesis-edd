@@ -22,7 +22,8 @@ For every scenario of the export:
   to settle in the Spec.
 - `dependencies` lists every external dependency with its mode, `live`,
   `frozen` or `simulated`, and the `stand_in` that replaces a frozen or
-  simulated one. A missing `stand_in` causes a warning.
+  simulated one. A missing `stand_in` causes a warning. A live one says how
+  it is reached in `access`, and the user confirms it (`external_access`).
 - The package is sealed, or declares the `live` dependency that needs the
   network.
 - `instruction.md`, or each step's instruction, is the exact input the
@@ -71,10 +72,15 @@ light tier only when all of these hold:
 `reasons` names each condition the change misses. `readiness` is the tier
 whose rules decide which packages are ready. The user may confirm the full
 tier for an eligible change. The light tier is refused for one that is not
-(`tier_light_unfit`). Hints that a result may depend on a model are reported
-as `variability_signals` and decide nothing: SDKs in dependency manifests,
-`*_API_KEY` names, model API hosts. Each is named once, with the packages
-and the kit or manifest files that hold it.
+(`tier_light_unfit`). Hints that a result may depend on a model or an
+outside service are reported as `variability_signals` and decide nothing:
+SDKs in dependency manifests; `*_API_KEY` names; `*_TOKEN`, `*_SECRET` and
+`*_PASSWORD` names (`credential`, but not a stand-in database's password
+such as `POSTGRES_PASSWORD`); cookie and browser state names such as
+`storageState` or `cookies.json` (`browser_state`); model API hosts; and the
+hosts of common services such as slack.com or notion.com
+(`service_host`). Each is named once, with the packages and the kit or
+manifest files that hold it.
 
 In the light tier, the proof that a line's checks can fail is asked for when
 the user confirms (`line_unproven`). It is either the line's real failure at

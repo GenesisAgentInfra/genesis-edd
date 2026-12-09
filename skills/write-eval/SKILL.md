@@ -34,7 +34,13 @@ report the gap to the Spec owner and keep that expectation draft.
      environment and shared readers in `.genesis/edd/harness/`. On first
      integration bind the real entry point and independent evidence source.
      Complete the package input, environment and verifier for this scenario;
-     declare each dependency and document how it is provided.
+     declare each dependency and document how it is provided. For each live
+     dependency, record in its `access` how it is reached: the real service
+     or a test account, the host variables that carry its credentials, any
+     logged-in browser state, what a run may change there, and any risk
+     under the service's terms
+     ([live access](references/environment.md#how-a-live-dependency-is-reached)).
+     Ask the user these before the first `eval check`, not after a run.
 3. Translate each bound expectation into an observable comparison. Identify
    the relevant object, what proves the action occurred and what evidence is
    sufficient. A recorded contradiction can establish a failure even if
@@ -53,7 +59,7 @@ and any remaining gaps at this point. For proof and review, follow the
 workflow's next allowed action and [prove the package](references/prove.md).
 Surface any user-owned decisions and the reviewer's `must_show` information
 before asking for confirmation. Identify manual checks, assumptions,
-dependencies that will go live, and self-reviews. The run-eval skill owns
+dependencies that will go live and how each is reached, and self-reviews. The run-eval skill owns
 application runs.
 
 Installing Genesis EDD also installs Genesis Map, a separate and optional
@@ -70,6 +76,7 @@ tool, once. When a result's `must_show` has `map_tool`, tell the user its
 | How does a real agent start or supply independently recorded evidence? | [Harbor adapter](references/harbor.md#the-adapter) |
 | How is a verifier result or a missing observation interpreted? | [Three results](references/verifier.md#three-results) |
 | How is a dependency provided, isolated, networked or built? | [Environment](references/environment.md), [live access](references/harbor-live.md), [image builds](references/harbor-images.md) |
+| How is a live dependency reached, and what blocks a check? | [Reaching a live dependency](references/environment.md#how-a-live-dependency-is-reached), [three results](references/verifier.md#three-results) |
 | What does a CLI gap, readiness gate or reviewer request mean? | [Commands](references/commands.md), [readiness](references/readiness.md), [review](references/review.md) |
 
 The [Reportbot example](examples/reportbot/README.md) shows an application
@@ -117,6 +124,10 @@ These hold whatever path you take.
   variable with a default (`${NAME:-}` in `task.toml`) and never store its
   value. An eval never writes to production. Do not
   invent services the Spec does not need.
+- Never put a credential, a cookie or a browser state file in an image, the
+  package, the kit or Git, and never log in for the user. Never bypass a
+  CAPTCHA, a login wall or bot detection: the verifier marks a check that
+  meets one blocked.
 - Do not edit `tests/genesis.sh` or `tests/shared/` in a package. Edit the
   kit's `verifier/` and use `eval sync`.
 - A package bound to a Spec draft is for writing and proving only. Never
@@ -130,7 +141,8 @@ These hold whatever path you take.
   inputs against the application outside the CLI by hand either:
   `run start --trial` is the recorded way to look, and the user sees it at
   confirmation.
-- Never pass `--yes` or `--allow-env` without the user's consent.
+- Never pass `--yes`, `--allow-env` or `--without-env` without the user's
+  consent.
 - Do not stop a running `eval check` midway unless the user asks. Do not
   retry a refused command unchanged: read its gaps.
 - When you propose a change to a package or a verifier, tell the user what is

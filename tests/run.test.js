@@ -358,6 +358,31 @@ test('missing or unrecognized evidence is unverified on either side, is never a 
   assert.deepEqual(head.compare, tally({ unverified: 3 }));
 });
 
+test('a check a verifier marks blocked is unknown whatever result it carries, is never a failure of the code, and the run names it with its cause', (t) => {
+  const { repo } = readyProject(t);
+  const expect = writeExpectations(repo, { [`${FAILURE}/c1`]: 'fail' });
+  // A baseline whose check was blocked has no result of it: never a mismatch.
+  setResults(repo, { [FAILURE]: { c1: 'blocked:403 from api.example.com' }, [SUCCESS]: { c1: 'pass', c2: 'pass' } });
+  const base = startRun(repo, CHANGE, { baseline: true, expect });
+  assert.deepEqual([base.is_baseline, base.baseline_mismatch], [true, []]);
+  assert.deepEqual(base.blocked_checks, { total: 1, gating: 1, checks: [{ case: FAILURE, check: 'c1', role: 'gating', cause: '403 from api.example.com' }] });
+  // A verifier that records fail beside a blocked cause leaves the check unknown: no failure of the code counts.
+  setResults(repo, { [FAILURE]: { c1: 'fail/blocked:429 from api.example.com' }, [SUCCESS]: { c1: 'pass', c2: 'pass' } });
+  const head = startRun(repo, CHANGE, { result: true });
+  assert.deepEqual([head.execution_status, head.verdict, head.failures_count], ['completed', 'unverified', undefined]);
+  const { compare, run } = readRecord(head);
+  const row = find(compare, FAILURE, 'c1');
+  assert.deepEqual([row.after, row.verdict, row.blocked], ['unknown', 'unverified', '429 from api.example.com']);
+  assert.deepEqual(run.blocked_checks.checks, [{ case: FAILURE, check: 'c1', role: 'gating', cause: '429 from api.example.com' }]);
+  assert.deepEqual(run.cases.find((item) => item.id === FAILURE).blocked, [{ check: 'c1', role: 'gating', cause: '429 from api.example.com' }]);
+  assert.deepEqual(run.cases.find((item) => item.id === FAILURE).gating, { pass: 0, fail: 0, unknown: 1 });
+  const trial = head.cases.find((item) => item.id === FAILURE).trials[0];
+  assert.deepEqual([trial.results.c1, trial.blocked], ['unknown', { c1: '429 from api.example.com' }]);
+  assert.ok(head.warnings.some((warning) => warning.includes('an outside service blocked c1 (429 from api.example.com)')), JSON.stringify(head.warnings));
+  const attempts = readJSON(path.join(head.directory, FAILURE, 'attempts.json')).attempts;
+  assert.deepEqual([attempts[0].results.c1, attempts[0].blocked], ['unknown', { c1: '429 from api.example.com' }]);
+});
+
 test('a package changed after the baseline is skipped until checked again, then compares as head_only', (t) => {
   const { repo, root } = readyProject(t);
   const base = startRun(repo, CHANGE, { baseline: true });

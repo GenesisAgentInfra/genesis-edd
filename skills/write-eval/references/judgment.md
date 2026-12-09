@@ -55,7 +55,9 @@ A live package is on a public network and takes its key from the user's
 machine as a host variable; [harbor-live.md](harbor-live.md#network) says
 what the user is told about the first, and
 [harbor-live.md](harbor-live.md#host-variables) how to declare the second
-so that `eval check` needs no key.
+so that `eval check` needs no key. How each live dependency is reached goes
+in its `access`, which the user confirms
+([environment.md](environment.md#how-a-live-dependency-is-reached)).
 
 **Evidence.** Read final state from the service or the store the program
 wrote to. Never read the program's own account of what it did as evidence
@@ -70,7 +72,12 @@ these:
 - a count that reads 0 when the log is missing;
 - a verifier that runs the program itself, which the probe catches;
 - evidence the agent could write;
-- a check that also matches another run's leftovers.
+- a check that also matches another run's leftovers;
+- a check that reads a 401, 403 or 429, a CAPTCHA, a login wall or a
+  missing credential as `fail`. Mark it blocked, with evidence that starts
+  with `blocked:` and the cause
+  ([verifier.md](verifier.md#three-results)), unless the program's own
+  request is what is wrong.
 
 **A failed `eval check`.** Read `checks/<case>/<fixture>/logs` and
 `checks/<case>/_probe/logs`. Each kind of failure points at a fault of its
@@ -109,7 +116,8 @@ front of them. It holds:
 - `must_decide`;
 - the run plan with the tier and its reasons, and for each package that is
   not sealed that it can reach any host (`open_network`);
-- dependencies and their stand-ins;
+- dependencies, their stand-ins and how each live one is reached
+  (`external_access` in `must_decide`);
 - packages with their own adapter;
 - re-bound packages, code checks, judge checks and line groups;
 - the choices recorded under "Choices made here" in a `Task.md`;
@@ -123,6 +131,12 @@ say these as they come up:
 - a scenario whose result depends on a live dependency;
 - that a package with a live dependency can reach any host during a trial,
   and which host variables its runs need the user to allow;
+- how each live dependency is reached, what a run may change there, and
+  any risk under the service's terms;
+- that a run without one of its credentials is refused unless the user
+  names it with `--without-env`, and that such a run is never a pass;
+- that `eval check` did not run the program, so the program did not call
+  the live dependency (`live_not_contacted`);
 - that a stand-in model tests the code around the model, not its answers;
 - whether a counterexample or a verdict comes from a self-review.
 

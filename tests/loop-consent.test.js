@@ -1025,10 +1025,12 @@ test('a run in which a package with a live dependency went without a host variab
   const { repo } = project;
   assert.equal(checkEval(repo, CHANGE).passed, true);
   confirmChecks(project, { attempts: 1 });
-  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  // A live package whose Compose file names the key is refused without it, as one whose task.toml does.
+  assert.throws(() => startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) }), (error) => error.gaps?.[0]?.code === 'live_env_withheld');
+  const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT), withoutEnv: 'MODEL_API_KEY' });
   assert.deepEqual([base.execution_status, base.host_env.declared_in, base.live_withheld], ['completed', inCompose(['MODEL_API_KEY']), [{ case: FAILURE, names: ['MODEL_API_KEY'] }]]);
   const warning = base.warnings.find((entry) => entry.includes('MODEL_API_KEY')) ?? '';
-  for (const part of ['they declare, in task.toml or in a file Compose fills', `${FAILURE} (MODEL_API_KEY)`, 'one such a file names without a default was empty or unset']) assert.ok(warning.includes(part), warning);
+  for (const part of ['chose to run without (--without-env)', `${FAILURE} (MODEL_API_KEY)`, 'cannot be accepted']) assert.ok(warning.includes(part), warning);
 });
 
 test('the reader of a Compose file\'s host variables takes a build argument and an env file line by name alone, follows include and extends, reads a file it cannot parse as text, and leaves out a comment and an escaped dollar sign', (t) => {
