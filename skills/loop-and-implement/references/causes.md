@@ -13,6 +13,7 @@ and changing another layer hides it rather than fixes it.
 | False rejection | The records show a correct effect, but the check failed. | package, the verifier | `eval check`, `eval review` |
 | False acceptance | The check passed, but the records show a wrong effect. | package, the verifier | `eval check`, `eval review` |
 | Leakage | The program could read expected results or the verifier. | package | `eval validate` |
+| Blocked access | The verifier marked the check blocked (evidence that starts with `blocked:`): a 401, 403 or 429, a CAPTCHA, a login wall, or a credential the run went without. The run lists it under `blocked_checks` and counts it as `unknown`. | the user's access: the account, the credentials, `--allow-env` | none in the code: fix the access and run again |
 | Infrastructure | An image build, a pull, Docker or a timeout failed. | machine | none: it is not a result |
 
 How to tell them apart:
@@ -21,7 +22,9 @@ How to tell them apart:
   did, independent of what it printed or what the verifier concluded.
 - `unknown` means the evidence could not be read or the scenario never
   happened. It points at the adapter, the environment or the machine, not at
-  the code.
+  the code. A blocked check points at the access the user gives. It still
+  counts as unknown, so two final runs of the same code that find no failure
+  but leave checks blocked stop the loop (`stop_incomplete`).
 - A check that fails in some attempts and passes in others is still a failure
   of a requirement that must always hold. `<case>/attempts.json` names each
   attempt's trial folder under `logs/harbor/`: compare a failing attempt's

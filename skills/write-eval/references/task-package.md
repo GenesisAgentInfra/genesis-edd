@@ -170,7 +170,8 @@ application code in the container:
 | `shared` | optional list of paths, such as `["scenario.py"]` | The modules of the kit's `verifier/` the package uses, each a file or a folder by its path there. `eval sync` copies only those into `tests/shared/`, and the package's digests count only those of `verifier/`, so an edit to a module it does not list keeps its proofs and verdicts. `[]` uses none. Without the field the package gets the whole folder, as before. `eval validate` refuses a path `verifier/` does not hold, and warns when the tests, or a module they use, name a module the list leaves out. |
 | `scenario` | `requirement`, `name` | The Spec scenario this package triggers. A requirement the Spec leaves out (`excluded`) is never checked. |
 | `scenario.manual` | list of `then`, `reason` | The THEN and AND lines no program can judge, each with why; `[]` when a gating check verifies every line |
-| `dependencies[]` | `name`, `mode`, `stand_in`, optional `note` | Every external dependency and how it is provided: `live`, `frozen` or `simulated`. `stand_in` says what replaces a frozen or simulated one; a missing one gives a warning. A `live` dependency takes the change to the full tier and makes the package run the number of attempts the user chose. A package that is not sealed must declare its live dependency (`network_undeclared`). |
+| `dependencies[]` | `name`, `mode`, `stand_in`, optional `note`, optional `access` | Every external dependency and how it is provided: `live`, `frozen` or `simulated`. `stand_in` says what replaces a frozen or simulated one; a missing one gives a warning. A `live` dependency takes the change to the full tier and makes the package run the number of attempts the user chose. A package that is not sealed must declare its live dependency (`network_undeclared`). |
+| `dependencies[].access` | `via`, `credentials`, `browser_state`, `side_effects`, `terms` | How the dependency is reached. Write it for each live one; any other field is refused. `via` fits the mode: `real_service` or `test_account` for `live`, `recorded` or `stand_in` for `frozen`, `stand_in` for `simulated`. `credentials` lists the host variables that carry its keys or tokens. `browser_state` is `null`, or the host variable whose value is the path of a logged-in browser state file. `side_effects` says what a run may change there, `none` for read-only access; a live one needs it. `terms` is optional: what the service's terms say of automated access, when that is a risk. Each variable it names is declared in `task.toml` with a default (`credentials_undeclared`). `eval review` shows it to the user (`external_access`). It is part of `checks.json`, so adding it changes the package's digests: write it before `eval check` and the review. Inside a loop it ends the loop. |
 | `checks[].id` | `c1`, `c2` … | The verifier reports results under the same id |
 | `checks[].intent` | a requirement id | A gating check cites its scenario's requirement. A diagnostic check may cite another requirement of the Spec. A check without a source is rejected. |
 | `checks[].then` | one THEN or AND line | The line this check verifies, copied from the Spec. A gating check needs it, or `then_group`. A diagnostic check may name a line, and covers none. A judge names a line of `scenario.manual`. |
@@ -188,7 +189,7 @@ application code in the container:
 | `fixtures[].then` | one line | Optional: the line a counterexample breaks. A line that a `then_group` check shares needs a counterexample that names it here. |
 | `fixtures[].kind` | `script`, `code_patch` | Says which, when a fixture has both a script and a patch. A fixture is a code patch exactly when `eval validate` lists it in its case's `code_patches`: `kind: code_patch`, or a patch and no script without `kind`. |
 | `fixtures[].patch` | path under `tests/fixtures/` | A code patch somewhere other than `tests/fixtures/<name>.patch` or `tests/fixtures/<name>/code.patch` |
-| `fixtures[].expect` | check id to `pass`, `fail` or `unknown` | What the verifier must return after the fixture ran in the agent's place |
+| `fixtures[].expect` | check id to `pass`, `fail` or `unknown` | What the verifier must return after the fixture ran in the agent's place. A fixture that leaves a blocked check expects `unknown`. |
 
 There is no field that says a package can run; `integration` is rejected.
 `eval validate` works readiness out from these conditions:
@@ -327,6 +328,15 @@ of a shell pipeline: when the read fails, the count is 0, and a check for
 - A check recorded more than once is `unknown`.
 - `unknown` means the evidence could not be read. It is never a pass, and a
   run reports it as missing evidence, not as a business failure.
+- A check that an outside service blocked, such as with a 401, 403 or 429,
+  a CAPTCHA, a login wall or a missing credential, is marked by evidence
+  that starts with `blocked:` and a short cause:
+  `gate c1 unknown "blocked: 429 from api.example.com"`. A verifier that
+  writes `check-results.json` itself may instead give the entry a field
+  `blocked` with the cause. Runs count a blocked check as `unknown`,
+  whatever result it carries, and report it as blocked. Mark it only when
+  the cause is outside the program: a request the program built wrongly is
+  its failure.
 - Use `gate` and `note` exactly as `checks.json` declares each check's role.
 
 ## Package identity

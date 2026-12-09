@@ -70,8 +70,9 @@ the CLI does not count; `live_unmeasured` when the minutes of a package with
 a live dependency come from `eval check` alone, which never calls the
 dependency, so the estimate leaves its time out until a run has called it;
 `live_withheld` when those minutes come from a baseline that ran the package
-without a host variable it declares (`packages`, `variables` by package,
-`baseline`), so that baseline may not have reached the dependency either;
+without a credential its live dependency needs (`packages`, `variables` by package,
+`baseline`; such a baseline ran with `--without-env`, or before 0.10.0), so
+that baseline may not have reached the dependency either;
 `cost_basis`, in a plan whose runs call a model or a live dependency, which
 says that a cost is only what the adapter reports, that a run otherwise
 shows the tokens it reports, if any, and that the estimate itself never
@@ -89,7 +90,8 @@ and where they came from, `carried_from`; they need no `package_rebound`
 decision and no new verdict, and the user's confirmation still covers them;
 a line proved only by the earlier baseline is proved by this export's
 baseline or a counterexample),
-`dependencies` (each package's dependencies, their mode and stand-in),
+`dependencies` (each package's dependencies, their mode and stand-in, and
+`access` when one says how it is reached),
 `code_checks` (checks that run a test command against the application code
 directly), `judge_checks` (checks judged by the project's own program,
 diagnostic unless the user makes their line gating), `then_groups` (a check
@@ -109,9 +111,28 @@ seen of the Spec export's `must_show` goes first.
 record ran on other code than `spec new` recorded), `trial_before_baseline`
 (trials whose results were seen before any base record), `cost_approved_runs`,
 `ledger_runs_lost`, `ledger_incomplete`, `package_rebound`, `judge_check`,
-`then_group` and `variability_signals`. Each carries a message with its
-facts. `variability_signals` names each hint once, with the `packages` and
-the kit or manifest `files` that hold it, and says of the packages that
+`then_group`, `external_access` and `variability_signals`. Each carries a
+message with its facts. `external_access` lists every live dependency, and
+any other whose `access` says how it is reached, under `dependencies`: the
+`package`, `name` and `mode`, with `via`, `credentials`, `browser_state`,
+`side_effects` and `terms`, and `undeclared` for a credential the package
+does not declare; a live one without `access` has `access_missing: true`.
+The user confirms which account or test account, key and logged-in browser
+each uses, what a run may change there, and whether the service's terms
+allow automated access. For a live one without `access`, ask the user and
+record it as `access` in the package's `tests/checks.json`; until then every
+host variable its package declares counts as a credential a run needs.
+Writing `access` changes the package's digests, so its `eval check` and
+review are done again. A run needs the user's
+`--allow-env` for each credential, and a run without one (`--without-env`)
+is never a pass. `variability_signals` names each hint once, with its
+`kind`: `dependency`, `api_key`, `api_host` and `import` for a model, and
+`credential` (`*_TOKEN`, `*_SECRET` and `*_PASSWORD` names, but not the
+password of a stand-in database such as `POSTGRES_PASSWORD`),
+`browser_state` (storage-state, user-data-dir and cookie names) and
+`service_host` (hosts of common outside services, such as `slack.com`, with
+their subdomains) for an outside service. Each comes with the `packages` and
+the kit or manifest `files` that hold it, and the message says of the packages that
 declare a live dependency (`live`) that their runs call it, and of the
 others (`not_live`) that the reviewer looks for a stand-in. `expect_differs` and `self_review_verdict` are one item each, with
 every line they concern under `lines`.
@@ -186,7 +207,9 @@ edd eval confirm <change> --repo <app> --verdicts .genesis/edd/<change>/review.j
   new confirmation.
 - A `must_decide` item with no flag is decided by the confirmation itself:
   confirm only when the user accepts it, and put any condition they attach
-  in `--reason`. It is recorded as `confirmed_as_shown`.
+  in `--reason`. It is recorded as `confirmed_as_shown`. `external_access`
+  is one: confirm only when the user agrees to how each live dependency is
+  reached.
 - A second confirmation of an export is a revision; `--reason` is optional.
   While a loop runs, a confirmation with another plan, tier or other packages
   ends it (`confirmation_changed`); one with the same plan and packages leaves
@@ -207,6 +230,7 @@ edd eval confirm <change> --repo <app> --verdicts .genesis/edd/<change>/review.j
 | `light_plan_fixed` | agent, confirmation | `--agent` or `--model` in the light tier |
 | `line_unproven` | agent, package | light tier: a gating line has neither a real failure at a baseline nor a proved counterexample; either tier: a line whose judge check `--judge-gating` makes gating has no such proof |
 | `network_undeclared` | agent, package | a package that can reach outside networks declares no live dependency |
+| `credentials_undeclared` | agent, package | the `access` of a dependency names a credential or a `browser_state` variable that its package does not declare in `task.toml` under `[environment.env]` or in a file Compose fills (`cases`, and `variables` with each `case`, `dependency` and `names`), so no run could pass it; declare each as `NAME = "${NAME:-}"` |
 | `judge_gating_unknown` | agent, package | `--judge-gating` names a line no judge check verifies |
 | `attempts_undecided` | user, confirmation | the number of attempts is the user's and is not given |
 | `confirmation_unreadable`, `confirmation_newer` | agent, confirmation | `confirmed.json` cannot be read, or was written by a newer release |

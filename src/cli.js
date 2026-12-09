@@ -214,8 +214,8 @@ Runs
   run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
-                 [--yes | --allow-env NAME[,NAME]] [--approved-by NAME --ref REF]
-                 [--all-packages] [--jobs N] [--result]
+                 [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
+                 [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
       Runs ready packages with Harbor in local Docker and writes one record
@@ -265,9 +265,15 @@ Runs
       (host_env_withheld), as is one that would pass an allowed variable
       without a default that is not set (host_env_unset). The run records
       which were declared, where (task.toml, a file Compose fills), and
-      which were allowed and withheld (host_env), and warns when
-      a package with a live dependency ran without a variable it declares
-      (live_withheld). Exits 1 when execution did not complete.
+      which were allowed and withheld (host_env). A run in which a package
+      with a live dependency would go without a credential it needs (the
+      host variables its access names, or every one it declares) is refused
+      before anything starts (live_env_withheld), unless the user names those
+      variables with --without-env: such a run is recorded with
+      live_withheld, is never a pass and cannot be accepted. A check a
+      verifier marks blocked (evidence that starts with "blocked:") counts
+      as unknown, and the run lists it (blocked_checks). Exits 1 when
+      execution did not complete.
   run list NAME [--side base|head|trial] | run show NAME --run ID
   run compare NAME --run ID [--against ID]
       Read-only views of the runs; compare uses the latest valid baseline
@@ -463,7 +469,7 @@ const OPTIONS = {
     start: {
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
-      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
+      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
       'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' }, result: { type: 'boolean' },
     },
     list: { side: { type: 'string' } },
@@ -732,9 +738,9 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
-    const { 'at-start': atStart, 'allow-env': allowEnv, 'approved-by': approvedBy, 'all-packages': allPackages, ...rest } = values;
+    const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'all-packages': allPackages, ...rest } = values;
     const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
-      approvedBy, ref: values.ref, allowEnv, allPackages: allPackages === true });
+      approvedBy, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;
   }

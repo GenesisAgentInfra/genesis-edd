@@ -1234,10 +1234,15 @@ export function loopStatus(repo, name) {
     const id = `${key.case}\n${key.check}`;
     return { ...key, baseline: baseResults.get(id) ?? null, baseline_comparable: comparable(key.case, nowDigests),
       runs: results.map((map) => map.get(id)?.after ?? null),
+      // What blocked the check in each run, where an outside service did.
+      blocked_in: results.map((map) => map.get(id)?.blocked ?? null),
       verdict: results.at(-1)?.get(id)?.verdict ?? null, evidence: results.at(-1)?.get(id)?.evidence ?? null };
   });
-  // The gating checks a full run did not pass, of the packages in ids when given.
-  const failing = (index, ids = null) => checks.filter((entry) => entry.role === 'gating' && (!ids || ids.has(entry.case)) && entry.runs[index] !== 'pass')
+  // The gating checks a full run did not pass, of the packages in ids when
+  // given. A check an outside service blocked has no result of the code, so
+  // stuck leaves it out (withBlocked false): the same blocked check in two
+  // runs is no sign of being stuck. It is still open.
+  const failing = (index, ids = null, withBlocked = true) => checks.filter((entry) => entry.role === 'gating' && (!ids || ids.has(entry.case)) && entry.runs[index] !== 'pass' && (withBlocked || !entry.blocked_in[index]))
     .map((entry) => `${entry.case}/${entry.check}=${entry.runs[index] ?? 'missing'}`).sort();
   const now = codeSnapshot(repo).snapshot;
   // A run during which the code or a package changed has results of no one
@@ -1503,7 +1508,7 @@ export function loopStatus(repo, name) {
   const packagesOf = (run) => new Set((run.cases ?? []).map((item) => item.id));
   const both = previous ? new Set([...packagesOf(latest)].filter((id) => packagesOf(previous).has(id))) : null;
   const stuck = Boolean(previous && repeated !== true && latest.verdict !== 'pass'
-    && failing(runs.length - 1, both).length && failing(runs.length - 1, both).join() === failing(prior, both).join());
+    && failing(runs.length - 1, both, false).length && failing(runs.length - 1, both, false).join() === failing(prior, both, false).join());
   // Runs during which the code or a package changed, and runs that did not
   // complete, are skipped, so when one lies between the two runs compared,
   // both are named.
@@ -1972,6 +1977,9 @@ export function loopStatus(repo, name) {
     add('baseline_varied', baseOnly.map((group) => ({ case: group.case, check: group.check, pass: group.pass, fail: group.fail })));
     add('final_runs_of_change', history.finals.total ? [{ total: history.finals.total, failed: history.finals.failed, unverified: history.finals.unverified }] : []);
     add('unknown_attempts', history.unknown?.unknown ? [history.unknown] : []);
+    // The checks an outside service blocked in the run: a diagnostic one
+    // only, since a blocked gating check leaves a run unverified.
+    add('blocked_checks', (accepting.blocked_checks?.checks ?? []).map((entry) => ({ run_id: accepting.run_id, ...entry })));
   } else if (phase === 'ended') {
     add('end', [without(ended, 'message')]);
     add('usage', [usageFacts]);
@@ -2088,6 +2096,17 @@ export function loopStatus(repo, name) {
   };
   return status;
 }
+
+// The packages of a run that went without a credential their live
+// dependency needs: [{ case, names }], none for a record without them.
+const withheldOf = (run) => (Array.isArray(run?.live_withheld) ? run.live_withheld.filter((entry) => Array.isArray(entry?.names) && entry.names.length) : []);
+
+// The gap of an acceptance of a run that went without a credential a live
+// dependency needs: it may not have reached the dependency, so it is never a
+// pass (its verdict is unverified, which not_passing also says; this names
+// why). The way on is a run given the user's allowance.
+const withheldGap = (run) => gap('live_withheld', 'package', `${run.run_id} ran ${withheldOf(run).map((entry) => `${entry.case} without ${entry.names.join(', ')}`).join('; ')}: credentials a live dependency needs, which the user chose to run without (--without-env). It may not have reached that dependency, so it cannot be accepted. A run given the user's allowance (--allow-env) can be.`,
+  'user', 'business', { run: run.run_id, live_withheld: withheldOf(run) });
 
 // The gap of an acceptance that no recorded final review covers.
 const reviewMissing = (run) => gap('review_missing', 'loop', `No final review is recorded for the code of ${run.run_id} after the run it reviewed finished. Acceptance needs one: a final review records who reviewed, which change explains each check that went from not passing to passing, whether the change special-cases an eval input, whether it changes anything the Spec does not ask for, and whether it has a side effect no check covers.`,
@@ -2296,7 +2315,7 @@ Only gating checks decide the verdict; a diagnostic result is shown for referenc
 | Case | Check | Requirement | THEN | Role | Before → After | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 ${compare.map((entry) => `| ${entry.case} | ${entry.check} | ${entry.intent} | ${entry.then ? cell(entry.then) : '—'} | ${entry.role ?? '—'} | ${resultCell(entry.before, entry.before_counts)} → ${resultCell(entry.after, entry.after_counts)} | ${verdictLabel(entry, fixed)} |`).join('\n')}
-${stoppedText(run)}${manual.length ? `
+${stoppedText(run)}${withheldText(run)}${blockedText(run)}${manual.length ? `
 No check verifies these lines; the user judges them at acceptance:
 
 | Case | THEN | Why no check |
@@ -2330,6 +2349,26 @@ function stoppedText(run) {
   const after = [...new Set(stopped.map((entry) => entry.after))].join(', ');
   return `
 Not run: ${stopped.map((entry) => entry.case).join(', ')} (the final run stopped after ${after} failed).
+`;
+}
+
+// The packages that ran without a credential their live dependency needs,
+// as a line under Result, or nothing.
+function withheldText(run) {
+  const withheld = withheldOf(run);
+  if (!withheld.length) return '';
+  return `
+Ran without credentials a live dependency needs, as the user chose (--without-env): ${withheld.map((entry) => `${entry.case} (${entry.names.join(', ')})`).join('; ')}. The dependency may not have been reached; this run is never a pass and cannot be accepted.
+`;
+}
+
+// The checks an outside service blocked, as lines under Result, or nothing.
+function blockedText(run) {
+  const blocked = Array.isArray(run.blocked_checks?.checks) ? run.blocked_checks.checks : [];
+  if (!blocked.length) return '';
+  return `
+Blocked by an outside service, so unknown: no evidence, not a failure of the code. Fix the access, not the code:
+${blocked.map((entry) => `- ${entry.case}/${entry.check} (${entry.role}): ${entry.cause}${entry.attempts ? ` (${entry.attempts} attempts)` : ''}`).join('\n')}
 `;
 }
 
@@ -2750,6 +2789,7 @@ export function acceptLoop(repo, name, options = {}) {
     }
   }
   if (run && (run.verdict !== 'pass' || run.execution_status !== 'completed')) gaps.push(gap('not_passing', 'loop', `${run.run_id} has verdict ${run.verdict}; only a passing run can be accepted.`, 'agent', 'artifact', { run: run.run_id }));
+  if (run && withheldOf(run).length) gaps.push(withheldGap(run));
   // In a loop that needs a final run, a screen run's pass is a lead. A run
   // that did not pass has no pass to rest on: not_passing says enough. Nor is
   // a run accepted that made fewer attempts of a package with a live
