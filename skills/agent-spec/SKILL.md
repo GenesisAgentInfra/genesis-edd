@@ -109,7 +109,32 @@ Record the user's one reply with the same `--ref` three ways:
 direct path, `edd loop start <change> --direct --by <name> --ref <where>
 --runner ...`. That reply is also the user's go-ahead to implement: once the
 loop starts, go straight on with the loop-and-implement skill in the same
-turn, without asking again. For the eval path, go on to the write-eval skill.
+turn, without asking again. For the eval path, read the workflow's next
+action. On a new project, start the parallel workflow described below.
+Continue an existing baseline-based workflow with write-eval.
+
+## Dispatching a new project's eval path
+
+After the user chooses Eval, run `edd parallel start <change> --repo <app>`.
+Give each role in `dispatch` its copy of the named frozen handoff and retain
+the returned `spec` digest. The host starts both roles before awaiting either.
+A uses loop-and-implement to build the first candidate. B uses write-eval
+to author and prove the checks. Use separate Codex or Claude Code sessions
+with fresh contexts and isolated file access. The host keeps the orchestration
+checkout, other chats, candidate and eval artifacts outside the workers'
+readable directories. A shared checkout or a prompt alone cannot enforce
+this boundary.
+
+Both roles may receive a public launch contract, such as an executable name,
+JSON on stdin/stdout and the names of service endpoints. Set it before
+dispatch, using the project's existing interface where available. Keep business
+outcomes in the Spec. Give A its own implementation workspace and B its own
+EDD authoring workspace with the same frozen change, its parallel start
+record and the toolchain. When a role
+finishes, the host copies only its outputs into the orchestration checkout and
+submits its receipt. Reuse the dispatch digest for both receipts. When either
+receipt returns `ready_to_run`, let B run the sealed eval on that candidate.
+The CLI records state. The host launches and resumes the workers.
 
 - Only `spec confirm` records a confirmation: it writes `state: confirmed`
   and the confirmation into the frontmatter and appends the user's words to
@@ -259,8 +284,9 @@ These hold whatever path you take.
 - Do not special-case evaluation inputs in application code. Do not use a
   stand-in for what the change modifies. Do not shape packages to get a tier.
   Make no behavior-free edits to get a new code identity.
-- Do not change application code before the baseline unless the user knows.
-  This module writes the Spec and `impact.md` only.
+- This module writes the Spec and `impact.md`. In a parallel workflow, A
+  begins implementation after dispatch. In a baseline-based workflow,
+  tell the user before changing application code ahead of the baseline.
 - Do not run Harbor directly on application code for this change's packages.
   Before the baseline, do not run the packages, their verifier or their
   inputs against the application outside the CLI by hand either:

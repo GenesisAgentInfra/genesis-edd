@@ -104,15 +104,24 @@ The agent recommends one of two paths, and you pick.
 | | Direct path | Eval path |
 | --- | --- | --- |
 | Good for | Small, deterministic changes a reviewer can read: rules, formats, error handling | Behavior that depends on an outside environment or a model, and long-lived code many people change |
-| Checked by | Your project's own tests, run by the CLI | One eval per scenario, run before and after the change |
+| Checked by | Your project's own tests, run by the CLI | One eval per scenario against the candidate, with before-and-after comparison for an existing change |
 | You need | Git, and a test command that writes a JUnit XML report | Git, Docker and [Harbor](https://docs.harborframework.com) |
 
 On the direct path, the agent implements the change, the CLI runs the tests
 named in the plan, and you accept or decline. The tests run on your machine
 with no container or network isolation.
 
-On the eval path, start Docker, install Harbor with
-`uv tool install harbor==0.27.0`, and continue in the same session:
+On the eval path, start Docker and install Harbor with
+`uv tool install harbor==0.27.0`.
+
+**New project.** Once you confirm the Spec, your coding-agent host can start
+two separate sessions together. One implements the candidate. The other
+writes and proves the evals from the same Spec in an isolated workspace.
+When both are ready, the evaluator runs the sealed package. A passing first
+candidate goes to human review. An evidenced business failure goes back to
+the implementer. [Parallel workflow](skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path)
+
+**Existing change.** To compare against its baseline, continue in the same session:
 
 ```text
 Write the evals for the agreed spec and check them against known outcomes.
@@ -138,7 +147,7 @@ Genesis EDD can also
 | --- | --- |
 | [agent-spec](skills/agent-spec/SKILL.md) | Writes the spec: each requirement with its source, plus the acceptance scenarios. |
 | [write-eval](skills/write-eval/SKILL.md) | Turns each scenario into a Harbor task, and proves that its checks reject wrong results. |
-| [run-eval](skills/run-eval/SKILL.md) | Runs the evals: a baseline, trial runs, and a check-by-check comparison with the changed code. |
+| [run-eval](skills/run-eval/SKILL.md) | Runs a joined first candidate, trials or baseline comparisons and records the evidence. |
 | [loop-and-implement](skills/loop-and-implement/SKILL.md) | Implements the change, or judges code already written, with a report for each full run. |
 
 Each skill works on its own, and your agent picks the order. To pick one

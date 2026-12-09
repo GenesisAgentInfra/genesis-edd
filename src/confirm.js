@@ -1,3 +1,4 @@
+import { parallelActive } from './parallel.js';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { digest, readJSON, requireProject } from './project.js';
@@ -1365,6 +1366,10 @@ export function confirmEval(repo, name, options = {}) {
   }));
   const state = reviewState(repo, name);
   const { evals, spec, snapshot, latest } = state;
+  if (options.evaluator) {
+    if (!parallelActive(repo, name, spec)) throw new Error('--evaluator requires an active parallel workflow for this Spec.');
+    if (options.startLoop || options.stopOnStuck || acceptGiven.length || judgeGiven.length) throw new Error('An evaluator cannot authorize a repair loop, accept weaker checks, or make a human judgement gating.');
+  }
   const gaps = evalGaps(state);
   // A file this release cannot read, or one a newer release wrote, is never overwritten.
   if (['confirmation_unreadable', 'confirmation_newer'].includes(state.read.gap?.code)) gaps.push(clean(state.read.gap));
@@ -1613,7 +1618,7 @@ export function confirmEval(repo, name, options = {}) {
     // Where those answers came from: review_file says whether it is the
     // review.json eval review reads, so the digest is of what the user saw.
     shown_source: { verdicts: shownFile, review_file: fromReview },
-    confirmed: { by: options.by.trim(), ref: options.ref.trim(), at: now, kind: revision ? 'revision' : 'initial', ...(nonempty(options.reason) ? { reason: options.reason.trim() } : {}) },
+    confirmed: { ...(options.evaluator ? { actor: 'evaluator' } : {}), by: options.by.trim(), ref: options.ref.trim(), at: now, kind: revision ? 'revision' : 'initial', ...(nonempty(options.reason) ? { reason: options.reason.trim() } : {}) },
   };
   const { schema_version: version, change, ...rest } = content;
   const entry = { schema_version: version, change, id: confirmationId(content), ...rest };

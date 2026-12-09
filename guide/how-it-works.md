@@ -10,7 +10,7 @@ For installation and a first run, start with the [README](../README.md).
 | --- | --- |
 | [agent-spec](../skills/agent-spec/SKILL.md) | An OpenSpec feature spec with the source of each requirement, acceptance scenarios and a validated export. |
 | [write-eval](../skills/write-eval/SKILL.md) | One Harbor task per scenario, sealed from the network unless it declares a live dependency. The tasks share a project harness. Each verifier is checked by a probe in which nothing happens; in the full tier, a check that asserts absence, or belongs to a package with a live dependency, is also checked with the scenario run and its evidence missing. A reviewer writes counterexamples the checks must reject. |
-| [run-eval](../skills/run-eval/SKILL.md) | Start a configured trial with `run start NAME --trial --result` to receive its check outcomes, evidence, Harbor rewards and result paths in one call. Your confirmation of the checks and the run plan, a baseline, trial runs, and a check-by-check comparison with the changed code. A pass outside a loop is a comparison, never an acceptance. The record distinguishes a failed expectation from an eval that could not run. A package with a live dependency, such as a model call, runs the number of attempts you confirm, and a check passes only when every attempt passes. |
+| [run-eval](../skills/run-eval/SKILL.md) | Start a configured trial with `run start NAME --trial --result` to receive its check outcomes, evidence, Harbor rewards and result paths in one call. Your confirmation of the checks and the run plan, a baseline, trial runs, and a check-by-check comparison with the changed code. A baseline comparison outside a loop reports the observed change. A passing first parallel candidate is eligible for human review and acceptance. The record distinguishes a failed expectation from an eval that could not run. A package with a live dependency, such as a model call, runs the number of attempts you confirm, and a check passes only when every attempt passes. |
 | [loop-and-implement](../skills/loop-and-implement/SKILL.md) | An implementation, or a verdict on code already written, with a report for each full run and a recorded final review. A failure on the same code always counts, the budget stops the loop, and with more than one attempt only a passing final run can be accepted. A stop holds, except a stop on budget, which more budget from you lifts. A new loop needs your go-ahead. On the direct path, an implementation checked by your project's own tests, which the CLI runs and records line by line. |
 
 When the caller already supplies a trusted, read-only JSON trace,
@@ -34,7 +34,7 @@ in its closing message and says why; you choose.
 
 | | Direct path | Eval path |
 | --- | --- | --- |
-| Steps | Spec, implementation, your project's own tests run by the CLI, your acceptance | Spec, eval packages, your confirmation of the checks, a baseline, the loop, a final review, your acceptance |
+| Steps | Spec, implementation, your project's own tests run by the CLI, your acceptance | New project: Spec, concurrent implementation and eval authoring, joined run, your review. Existing change: Spec, eval packages, confirmation, baseline, loop and review |
 | Needs | Git and a test command that writes a JUnit XML report | Docker and Harbor |
 | Each outcome line holds by | a test the CLI ran that passes on the accepted code and failed before it, or your judgment | the checks of its eval package, proved before they count |
 | Fits | Deterministic code a reviewer can read: rules, formats, error handling | Behavior that depends on an outside environment, programs that call a model, long-lived code many people change, a reviewer who does not read code |
@@ -50,6 +50,13 @@ your machine, as you, in your project, with no container or network
 isolation and only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and the
 variables you allow. A direct acceptance is not an eval run, and its record
 says so.
+
+For a new project on the eval path, use [parallel dispatch](../skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path).
+The host gives each worker the same frozen Spec and its own writable workspace.
+It stages each delivery in the orchestration checkout. Either can finish first.
+B runs the sealed checks against A's candidate after both receipts are ready.
+A first pass can go straight to review. A failed business check identifies
+what A must repair. Missing external access can be restored and retried.
 
 ### Work already in progress
 

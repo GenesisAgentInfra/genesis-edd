@@ -13,6 +13,7 @@ import {
 import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopInputs, loopStatus } from './loop.js';
 import { readDecisions } from './records.js';
 import { directFacts } from './direct.js';
+import { parallelActive, parallelStatus, previouslyParallel } from './parallel.js';
 import { mapFacts as mapToolFacts } from './maptool.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
@@ -510,8 +511,14 @@ export function workflowStatus(repo, name) {
   // The direct path. Offered on an export with no eval package, no checks
   // confirmation and no loop running; while a direct loop is live, its own
   // commands, and the eval path's are not needed.
-  const pathOpen = Boolean(handoff) && !running && !directRunning && !latest && !cases.length;
+  const parallel = handoff && records && parallelActive(repo, name, handoff.id) ? parallelStatus(repo, name, handoff) : null;
+  const parallelEligible = project.mode === 'new' && handoff?.handoff.context.project_mode === 'new';
+  const redispatch = records && parallelEligible && !parallel && !running && !lock && !directRunning && !directDone
+    && !runs.some((run) => run.spec_snapshot?.sha256 === handoff.id) && previouslyParallel(repo, name, handoff.id);
+  if (redispatch) action(cmd('parallel', 'start'), { note: 'Dispatch both roles again using the updated Spec.' });
+  const pathOpen = Boolean(handoff) && !redispatch && !parallel && !running && !directRunning && !latest && !cases.length;
   if (pathOpen) {
+    if (parallelEligible) action(cmd('parallel', 'start'), { note: 'Dispatch implementation and write-eval against this Spec concurrently.' });
     action([...cmd('loop', 'start'), '--direct', '--by', '<user>', '--ref', '<where they said so>', '--runner', '<name>=["program", "arg", "{report}"]'], {
       by: 'user', satisfies: ['direct_tests_by_cli', 'direct_seen_failing', 'user_accepts'],
       needs: ['user consent: the direct path, the runners that run the project\'s tests and the budget of test runs, recorded with --by and --ref'],
@@ -588,13 +595,14 @@ export function workflowStatus(repo, name) {
     why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in Docker).',
     options: [
       { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
-      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: cmd('eval', 'new') }] : []),
+      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: parallelEligible ? cmd('parallel', 'start') : cmd('eval', 'new') }] : []),
     ],
   } : null;
   const directSuggestion = directRunning ? (direct.budget.left === 0
     ? { command: [...cmd('loop', 'budget'), '--direct', '--runs', '<n>', '--by', '<user>', '--ref', '<where they said so>'], why: 'The direct loop has used its budget of test runs; only the user raises it.' }
     : { command: cmd('loop', 'status'), why: 'A direct loop is live; loop status gives each line on the code as it is now, and what the user sees before accepting (must_show).' }) : null;
-  const suggestion = pathChoice ?? directSuggestion ?? loopSuggestion ?? (directDone ? null : !preferred ? null
+  const suggestion = redispatch ? { command: cmd('parallel', 'start'), why: 'The Spec changed. Dispatch implementation and eval authoring against the new export.' }
+    : pathChoice ?? directSuggestion ?? loopSuggestion ?? (directDone ? null : !preferred ? null
     : preferred.command[0] === 'eval' && preferred.command[1] === 'confirm'
       ? { command: cmd('eval', 'review'), why: 'The user\'s confirmation of the checks is pending; eval review gives what they decide on (must_show).' }
       : { command: preferred.command, why: `${preferred.by === 'user' ? 'The user\'s decision, allowed now' : 'Allowed now'}${preferred.satisfies.length ? `; about ${preferred.satisfies.join(', ')}` : ''}.`,
@@ -608,6 +616,39 @@ export function workflowStatus(repo, name) {
     seen.add(key);
     return true;
   });
+  if (parallel) {
+    layers.parallel = parallel;
+    if (!running && !lock && !directRunning && !directDone) {
+      const branches = [];
+      const propose = (command, why) => branches.push({ command, why });
+      if (parallel.state === 'authoring') {
+        for (const [branch, submit] of [['candidate', 'candidate'], ['eval', 'seal']]) {
+          const receipt = parallel[branch];
+          if (receipt.state === 'ready') continue;
+          const change = receipt.state === 'changed' ? ['--replaces', receipt.digest] : [];
+          propose([...cmd('parallel', submit), '--spec', parallel.spec, ...change], `Role ${receipt.role} publishes the ${branch} when ready.`);
+        }
+      } else if (parallel.state === 'ready_to_run' || parallel.state === 'blocked') {
+        propose(cmd('run', 'start'), parallel.state === 'blocked' ? 'Restore the blocked dependency before retrying.' : 'Both branches are ready. B runs the sealed eval on the candidate.');
+      } else if (['interrupted', 'lost'].includes(parallel.state)) {
+        propose([...cmd('run', 'start'), '--retry-after', parallel.run.id, '--approved-by', '<user>', '--ref', '<decision>'],
+          'Inspect the recorded run, reconcile any external effects, and retry only after approval.');
+      } else if (parallel.state === 'repair') {
+        propose([...cmd('loop', 'start'), '--by', '<user>', '--ref', '<decision>'], 'Start the repair loop from the observed failure.');
+      } else if (parallel.state === 'review') {
+        if (parallel.review_recorded) {
+          propose([...cmd('loop', 'accept'), '--run', parallel.run.id, '--by', '<user>', '--ref', '<decision>'], 'The user can accept the reviewed candidate.');
+        } else {
+          propose([...cmd('loop', 'review'), '--run', parallel.run.id, '--reviewer', 'subagent', '--answers', '<answers.json>'], 'B reviews evidence for the first passing candidate before acceptance.');
+        }
+      }
+      const parallelActions = branches.map((item) => ({ ...item, by: item.command.includes('--approved-by') || (item.command[0] === 'loop' && ['start', 'accept'].includes(item.command[1])) ? 'user' : 'agent',
+        allowed: true, blocked_by: [], satisfies: [], needs: [], effect: null }));
+      return { schema: 'genesis-edd.workflow-status/1', change: name, layers: { ...layers, baseline: null }, gaps: gaps.filter((gap) => gap.layer !== 'baseline'),
+        must_show: mustShow, actions: parallelActions, rules: RULES,
+        suggestion: branches.length > 1 ? { parallel: branches, why: 'Each worker can proceed now.' } : branches[0] ?? null };
+    }
+  }
   return { schema: 'genesis-edd.workflow-status/1', change: name, layers, gaps, must_show: mustShow, actions, rules: RULES, suggestion };
 }
 

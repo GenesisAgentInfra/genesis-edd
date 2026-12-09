@@ -10,6 +10,7 @@ import {
   abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
 } from './loop.js';
 import { checkWorkflow, workflowStatus } from './workflow.js';
+import { parallelStatus, startParallel, submitParallel } from './parallel.js';
 import {
   acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
 } from './direct.js';
@@ -97,6 +98,22 @@ Spec
       with the same rules for sources, states and scenarios, as the current
       export.
   Later commands read the current export by digest only.
+
+Parallel eval path for new projects
+  parallel start NAME
+      Returns two independent host dispatches against the same frozen Spec.
+      Start the implementation and eval author in separate workspaces together.
+  parallel candidate NAME --spec SHA [--replaces SHA]
+  parallel seal NAME --spec SHA [--replaces SHA]
+      Publish the candidate or reviewed native eval package from either branch.
+      The coordinator calls run start when both receipts for this Spec are current.
+  run start NAME --retry-after RUN --approved-by NAME --ref REF
+      After an interrupted or lost run, check its external effects and record
+      approval for the retry. An active run still holds the execution lock.
+  parallel status NAME
+      Read both branch revisions, readiness and the first native run result.
+  eval confirm NAME --evaluator --by NAME --ref REF [other plan options]
+      Records the independent eval author's review and run plan on the parallel path.
 
 Eval packages
   eval new NAME [--draft] [--trace-input PATH]
@@ -215,7 +232,7 @@ Runs
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
-                 [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
+                 [--retry-after RUN] [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
       Runs ready packages with Harbor in local Docker and writes one record
@@ -444,6 +461,11 @@ Genesis Map is a separate tool, installed beside Genesis EDD and optional.
 
 // The options every command of a group may take, by action.
 const OPTIONS = {
+  parallel: {
+    start: {}, status: {},
+    candidate: { spec: { type: 'string' }, replaces: { type: 'string' } },
+    seal: { spec: { type: 'string' }, replaces: { type: 'string' } },
+  },
   spec: {
     new: { mode: { type: 'string' }, map: { type: 'string' }, adopt: { type: 'boolean' }, base: { type: 'string' }, 'base-by': { type: 'string' }, 'base-ref': { type: 'string' } },
     confirm: { rules: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, quote: { type: 'string' }, delegated: { type: 'boolean' } },
@@ -459,7 +481,7 @@ const OPTIONS = {
     check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
       'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
-      verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
+      evaluator: { type: 'boolean' }, verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
       attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' },
       'max-cost': { type: 'string' }, 'start-loop': { type: 'boolean' }, 'stop-on-stuck': { type: 'boolean' }, 'judge-gating': { type: 'string', multiple: true }, 'accept-verdict': { type: 'string', multiple: true }, 'accept-reason': { type: 'string', multiple: true },
       full: { type: 'boolean' },
@@ -469,7 +491,7 @@ const OPTIONS = {
     start: {
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
-      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
+      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'retry-after': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
       'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' }, result: { type: 'boolean' },
     },
     list: { side: { type: 'string' } },
@@ -678,6 +700,11 @@ function dispatch(argv) {
   if (timeout !== undefined && !(timeout > 0)) throw new Error('--timeout is a number of minutes.');
   if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');
 
+  if (command === 'parallel') {
+    if (action === 'start') return startParallel(repo, name);
+    if (action === 'status') return parallelStatus(repo, name);
+    return submitParallel(repo, name, action === 'seal' ? 'eval' : 'candidate', values);
+  }
   if (command === 'spec') {
     if (action === 'new') return newSpec(repo, name, values);
     if (action === 'confirm') return confirmSpec(repo, name, { rules: values.rules, by: values.by, ref: values.ref, quote: values.quote, delegated: values.delegated === true });
@@ -706,7 +733,7 @@ function dispatch(argv) {
     }
     if (action === 'confirm') {
       refuseWhileDirect(repo, name, 'eval confirm');
-      const result = confirmEval(repo, name, { verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
+      const result = confirmEval(repo, name, { evaluator: values.evaluator === true, verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
         model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
         maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
         judgeGating: values['judge-gating'] ?? [], acceptVerdict: values['accept-verdict'] ?? [], acceptReason: values['accept-reason'] ?? [] });
@@ -738,9 +765,9 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
-    const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'all-packages': allPackages, ...rest } = values;
+    const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
     const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
-      approvedBy, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
+      approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;
   }
@@ -759,7 +786,7 @@ function dispatch(argv) {
     if (action === 'review') return reviewLoop(repo, name, { run: values.run, answers: values.answers, reviewer: values.reviewer, by: values.by });
     if (action === 'accept') {
       const result = acceptLoop(repo, name, { run: values.run, by: values.by, ref: values.ref });
-      return values.full ? result : shortAccept(result);
+      return values.full || result.accepted?.parallel ? result : shortAccept(result);
     }
     if (action === 'decline') return declineLoop(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
     if (action === 'end') return endLoop(repo, name, { reason: values.reason, by: values.by, ref: values.ref });

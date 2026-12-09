@@ -36,7 +36,26 @@ and the workflow status below to identify the next action. If start reports
 a gap, use its code and owner to resolve it. A recorded run can be inspected
 by ID. Start another attempt only when the user requests one.
 
+## First candidate of a parallel workflow
+
+The same B who authored the package can run it. Wait for the candidate
+and eval receipts for the same Spec. On `ready_to_run`, run
+`edd run start <change> --repo <app> --result` in the assembled workspace.
+The CLI checks the candidate, eval and plan identities. An empty baseline
+and a repair loop are unnecessary for this first run. Use only access and
+model spending the user has authorized. B's `eval confirm --evaluator`
+records authorship and technical review of the plan.
+
+Report the first run and its evidence. A completed passing run goes to
+review, including outstanding manual judgments and the user's acceptance.
+For a business failure, give A the failed Spec clause and observed behavior.
+For blocked access or missing evidence, identify the dependency that needs
+attention. Refer an unsound check to B for a new package revision. A trial
+or partial run supplies diagnostic evidence only.
+
 ## The main path
+
+For a baseline-based workflow:
 
 `edd workflow status <change> --repo <app>` lists the actions allowed now,
 with the exact command, who takes each, and what blocks it. In the light
@@ -192,7 +211,7 @@ packages run alone.
 | --- | --- |
 | Input | The current Spec export of the change (read by digest), the eval packages under `.genesis/edd/<change>/evals/`, the project kit under `.genesis/edd/harness/`, and the application code in the working directory. A trial needs packages that are structurally valid; every other run needs packages that are ready: connected and proved by their latest `eval check`. |
 | Output | One run record per run under `.genesis/edd/<change>/runs/`, each listed in `runs/index.jsonl`; `baseline-expectations.json`; the user's confirmation in `confirmed.json`; cost approvals in `decisions.jsonl`. |
-| Alone | A before-and-after comparison of any change. A pass outside a loop is a comparison, never an acceptance. |
+| Alone | A before-and-after comparison of any change. A baseline comparison outside a loop reports the observed change. A passing first parallel candidate is eligible for human review and acceptance. |
 
 The results of `run start`, `run show` and `run compare` give what a report
 needs; read
@@ -256,7 +275,8 @@ The rest, with unstable baselines and the order of steps:
 - Never pass `--yes`, `--allow-env` or `--without-env` without the user's
   consent to the host variables they pass or go without. A model run costs money: `--approved-by` and `--ref`
   record the user's own approval, never yours.
-- Run `eval confirm` only after the user's own words, with `--by` and `--ref`
+- For a user confirmation, run `eval confirm` only after the user's own
+  words, with `--by` and `--ref`
   naming them and where they said it. Never confirm for them, and never
   confirm a check the reviewer did not judge `faithful`, unless the user
   accepted it as `weaker` or `stronger` after you showed them the

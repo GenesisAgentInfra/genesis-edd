@@ -3,6 +3,17 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.11.0
+
+New projects on the Eval path can run implementation and eval authoring
+concurrently. `parallel start` returns the two worker assignments for a
+frozen Spec. The host launches independent contexts and submits a candidate
+and a sealed eval package. Once both are ready, the evaluator can run the
+first candidate without an empty baseline. A complete passing run can go
+straight to review and human acceptance. A business failure can start a
+repair loop from the recorded run. Existing changes can resume their
+baseline-based workflow.
+
 ## 0.10.0
 
 **Outside services asked up front, and blocked checks:** version 0.10.0

@@ -7,9 +7,32 @@ description: Turn an exported Genesis EDD Spec or a valid draft into Harbor eval
 
 The Spec and the requirements it explicitly incorporates define acceptance.
 The CLI binds each scenario and its THEN/AND lines to the package. Use those
-bindings. Consult the project to find evidence, field meanings and a real
-entry point. If an ambiguity or an omitted requirement changes what passes,
+bindings. In a baseline-based workflow, consult the project to find evidence,
+field meanings and a real entry point. If an ambiguity or an omitted requirement changes what passes,
 report the gap to the Spec owner and keep that expectation draft.
+
+## Writing independently alongside implementation
+
+For a new change dispatched by `parallel start`, B starts from the frozen
+handoff in its own EDD workspace. Use only the Spec to derive business
+expectations. Use the predeclared public launch contract to bind the adapter.
+A's code, test files, chats and candidate README stay outside this workspace
+until the eval is sealed. A can finish first or last.
+
+Use the package authoring steps below. Create your kit under
+`.genesis/edd/harness/`. Exercise the receiver, mocks and verifier with
+positive and negative controls and missing evidence. Keep manual judgments
+explicit. Use `eval review` and the required proofs. Record B's review and
+plan with `edd eval confirm <change> --evaluator --verdicts <review.json>
+--by B --ref <review-reference>`. A user decision about credentials, spend,
+a business expectation or a weaker check still belongs to the user.
+
+Return the kit, packages, proofs and plan to the host, which stages them and
+runs `edd parallel seal <change> --repo <app> --spec <dispatch digest>`.
+The receipt freezes the checks and plan. When the candidate is also ready,
+B may continue in the same session using run-eval. If an evaluation defect
+requires changes, document the reason, repeat proof and review, then seal a
+new revision with `--replaces <previous eval digest>`.
 
 ## Write the first package
 
@@ -134,8 +157,9 @@ These hold whatever path you take.
   present it as confirmed or runnable.
 - Never mark a self-review as `review`. A counterexample marked `review` was
   written without reading the verifier.
-- Never record `--by` or `--ref` for a decision the user did not make.
-- Do not change application code before the baseline unless the user knows.
+- Attribute user decisions to the user. With `--evaluator`, identify the
+  evaluator and its review reference. An evaluator review grants no user consent.
+- B writes only evaluation artifacts. A owns candidate code.
 - Do not run Harbor directly on application code for this change's packages.
   Before the baseline, do not run the packages, their verifier or their
   inputs against the application outside the CLI by hand either:

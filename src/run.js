@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import { createRequire } from 'node:module';
+import { parallelRunInputs } from './parallel.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
@@ -1257,7 +1259,8 @@ function indexedRun(directory, name, start, finish, state) {
   return {
     schema_version: '1.0', run_id: start.run_id, side: start.side ?? null, scope: start.scope ?? 'full', ...(typeof start.selection === 'string' ? { selection: start.selection } : {}), role: start.role ?? null,
     started_at: start.started_at ?? start.at ?? null, ...(finish?.at ? { finished_at: finish.at } : {}),
-    execution_status: state, verdict: lost ? 'fail' : null, is_baseline: false,
+    execution_status: state, verdict: lost && !start.parallel ? 'fail' : null, is_baseline: false,
+    ...(start.parallel ? { parallel: start.parallel } : {}),
     spec_snapshot: { id: name, sha256: start.spec ?? null },
     ...(start.side === 'base' ? {} : { loop: start.loop ?? null }),
     code_snapshot: start.code?.snapshot ?? null, code_identity: start.code?.identity ?? null,
@@ -1287,8 +1290,17 @@ export function readRuns(directory) {
   const name = path.basename(path.dirname(directory));
   const synthetic = [];
   for (const [id, { start, finish }] of index.runs) {
+    // run.json may have been written just before the host died. Until a
+    // finish commits its digest its contents cannot certify this candidate.
+    if (records.has(id) && start?.parallel) {
+      let hash;
+      if (finish?.run_json) {
+        try { hash = digest(readFileSync(path.join(directory, id, 'run.json'))); } catch { /* index survives removal */ }
+      }
+      if (!hash || hash !== finish?.run_json) records.delete(id);
+    }
     if (records.has(id) || !start) continue;
-    synthetic.push(indexedRun(directory, name, start, finish, folders.has(id) && !finish ? 'interrupted' : 'lost'));
+    synthetic.push(indexedRun(directory, name, start, finish, folders.has(id) && (!finish || (start.parallel && !finish.run_json)) ? 'interrupted' : 'lost'));
   }
   return [...records.values(), ...synthetic].sort((a, b) => `${a.started_at}${a.run_id}`.localeCompare(`${b.started_at}${b.run_id}`));
 }
@@ -2254,7 +2266,7 @@ export function restoreHint(name, loop, pinned) {
 
 // The run a loop pinned as its baseline, or the gap that says it is gone.
 export function pinnedBase(repo, name, loop) {
-  const run = readRuns(path.join(eddDirectory(repo, name), 'runs')).find((entry) => entry.run_id === loop.baseline && entry.side === 'base' && usableRun(entry)) ?? null;
+  const run = readRuns(path.join(eddDirectory(repo, name), 'runs')).find((entry) => entry.run_id === loop.baseline && (entry.side === 'base' || (loop.repair_from === entry.run_id && parallelDisposition(entry) === 'repair')) && usableRun(entry)) ?? null;
   return { run, gap: run ? null : { code: 'loop_baseline_missing', kind: 'artifact', owner: 'agent', layer: 'baseline', run: loop.baseline,
     start_code: restoreHint(name, loop, null),
     message: `The loop for this Spec compares every run with ${loop.baseline}, whose record is no longer in runs/, so the loop has ended (baseline_missing). A new loop needs a baseline on the loop's start code (${restoreHint(name, loop, null)}), which \`run start --baseline --at-start\` rebuilds outside the project, and the user's consent.` } };
@@ -2804,9 +2816,52 @@ function sharedCodeGap(name, id, entries, repo) {
 // { execution_status: 'not_run', outcome: 'nothing_affected' |
 // 'all_affected', ... }. Every full run checks that choice against what it
 // found itself (selection_check).
+// Only an evidenced failure from a completed attempt can open a repair loop.
+export function parallelDisposition(run) {
+  if (run?.parallel && (isLost(run) || isInterrupted(run))) return run.execution_status;
+  if (!run?.parallel || run.side !== 'head' || run.scope !== 'full' || run.code_changed_during_run || run.packages_changed_during_run) return 'blocked';
+  if (run.parallel.business_failures?.length && run.verdict === 'fail') return 'repair';
+  return run.verdict === 'pass' && run.execution_status === 'completed' && !run.skipped?.length ? 'review' : 'blocked';
+}
+
+export function verifyCandidateRecord(repo, name, run) {
+  const runs = path.join(eddDirectory(repo, name), 'runs');
+  const ledger = ledgerState(runs);
+  const entry = readRunIndex(runs).runs.get(run.run_id);
+  const runFile = path.join(runs, run.run_id, 'run.json');
+  const comparison = path.join(runs, run.run_id, 'compare.json');
+  if (ledger.broken_lines.length || entry?.start?.parallel?.join !== run.parallel.join
+    || !entry?.finish?.run_json || !existsSync(runFile) || digest(readFileSync(runFile)) !== entry.finish.run_json
+    || !existsSync(comparison) || digest(readFileSync(comparison)) !== run.parallel.compare_digest) {
+    throw blocked('Candidate run evidence differs from the record.', repo, name, [{ code: 'candidate_record_invalid', layer: 'ledger', kind: 'artifact', owner: 'agent', message: 'The native run and comparison must match the indexed run.' }]);
+  }
+}
+
 export function startRun(repo, name, options = {}) {
   const held = [];
-  try { return recordRun(repo, name, options, held); } finally {
+  let lock;
+  try {
+    const inputs = !options.trial && !options.baseline ? parallelRunInputs(repo, name) : null;
+    if (!inputs) {
+      if (options.retryAfter !== undefined) throw new Error('--retry-after belongs to a joined candidate run.');
+      return recordRun(repo, name, options, held);
+    }
+    // SQLite owns the lock for the lifetime of this connection. The OS releases
+    // it even when a host kills a worker between the join and the run receipt.
+    const root = eddDirectory(repo, name);
+    const runs = path.join(root, 'runs');
+    mkdirSync(runs, { recursive: true });
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    lock = new DatabaseSync(path.join(runs, 'parallel-lock.sqlite'));
+    try { lock.exec('BEGIN IMMEDIATE'); } catch (error) {
+      if (error.errcode !== 5) throw error;
+      throw blocked('A candidate run for this change is already active.', repo, name, [{ code: 'parallel_run_active', layer: 'machine', owner: 'agent', kind: 'technical', message: 'Read the active run from workflow status.' }]);
+    }
+    const current = parallelRunInputs(repo, name);
+    if (!current || current.join !== inputs.join) throw new Error('The joined candidate or eval changed before the run started.');
+    return recordRun(repo, name, options, held, current);
+  } finally {
+    lock?.close();
     for (const folder of held) rmSync(folder, { recursive: true, force: true });
   }
 }
@@ -2826,7 +2881,7 @@ const baseAttemptWhy = (run) => (isLost(run) ? 'its record is lost' : isInterrup
 // has no result before.
 function comparisonOf({ base, runsDirectory, outcomes, cases, digests, runDigests, unavailableReason }) {
   return outcomes.flatMap((outcome) => {
-    const ranAtBase = Boolean(base?.is_baseline) && (base.cases ?? []).some((item) => item.id === outcome.id);
+    const ranAtBase = Boolean(base?.is_baseline || base?.parallel) && (base.cases ?? []).some((item) => item.id === outcome.id);
     const comparable = ranAtBase && samePackage(digestsAt(base, outcome.id), { task: digests[outcome.id] ?? null, run: runDigests[outcome.id] ?? null });
     const declaredChecks = cases.find((item) => item.id === outcome.id)?.checks ?? [];
     const before = comparable ? readResults(path.join(runsDirectory, base.run_id, outcome.id), declaredChecks) : null;
@@ -2928,7 +2983,7 @@ function selectionCheck(outcomes, referenceFor) {
   return { judged, misses };
 }
 
-function recordRun(repo, name, options, held) {
+function recordRun(repo, name, options, held, joined = null) {
   // --affected leaves the choice of packages to the CLI, on the code the run
   // is of: it names no package, and it is never a base record.
   if (options.affected) {
@@ -3023,7 +3078,30 @@ function recordRun(repo, name, options, held) {
   // The loop's checks confirmation gives its tier and the judge checks it
   // made gating.
   const loopEntry = inLoop && loop.checks_confirmation && !confirmation.gap ? confirmationById(confirmation.entries, loop.checks_confirmation.id) : null;
-  const pinned = loop ? usable.find((run) => run.run_id === loop.baseline && run.side === 'base') ?? null : null;
+  if (joined && (!confirmation.current || evals.spec !== joined.spec)) {
+    throw blocked('The sealed eval needs a current reviewed plan.', repo, name, [confirmation.gap ?? confirmation.unconfirmed ?? { code: 'parallel_plan_missing', layer: 'confirmation', kind: 'artifact', owner: 'agent', message: 'Record the evaluator review for the frozen Spec and packages.' }]);
+  }
+  const parallel = joined ? { ...joined, plan: confirmation.current.id } : null;
+  if (parallel) {
+    // A later candidate can reach the same destination. Look across this
+    // change, including older joins, before dispatching any more live work.
+    const index = readRunIndex(runs);
+    if (index.broken.length) throw new Error('The candidate run index has unreadable entries. Restore it before running again.');
+    const retried = new Set([...index.runs.values()].map((entry) => entry.start?.parallel?.retry_after).filter(Boolean));
+    const interrupted = all.filter((run) => run.parallel && (isInterrupted(run) || isLost(run)) && !retried.has(run.run_id));
+    const uncertain = interrupted.filter((run) => run.parallel.live_cases?.length);
+    const prior = interrupted.find((run) => run.run_id === options.retryAfter);
+    if (options.retryAfter !== undefined && (!prior || !options.approvedBy || !options.ref)) throw new Error('--retry-after needs an outstanding interrupted or lost run, --approved-by NAME and --ref pointing to reconciliation of its effects.');
+    if (uncertain.length && !prior) {
+      throw blocked('A prior candidate may have produced external effects.', repo, name, [{ code: 'parallel_reconciliation_required', layer: 'ledger', kind: 'business', owner: 'user',
+        runs: uncertain.map((run) => run.run_id), message: 'Check the external destinations and surviving run evidence. To authorize a new attempt, name the prior run with --retry-after RUN --approved-by NAME --ref REF.' }]);
+    }
+    if (prior) {
+      if (uncertain.some((run) => run.run_id !== prior.run_id)) throw new Error('Multiple outstanding live runs need individual reconciliation before another dispatch.');
+      parallel.retry_after = prior.run_id;
+    }
+  }
+  const pinned = loop ? usable.find((run) => run.run_id === loop.baseline && (run.side === 'base' || (loop.repair_from === run.run_id && parallelDisposition(run) === 'repair'))) ?? null : null;
   // Inside a loop, a head run and a trial follow the run plan of the loop's
   // baseline: the plan loop start fixed and loop status reports. A baseline
   // recorded before run plans ran every package its number of times, and so
@@ -3031,7 +3109,7 @@ function recordRun(repo, name, options, held) {
   const fixed = inLoop ? planOf(pinned) : null;
   // The tier of the loop a run is made in: that of the loop's checks
   // confirmation, else the one loop.json recorded, else full.
-  const tier = inLoop ? loopEntry?.run_plan?.tier ?? loop.tier ?? 'full' : null;
+  const tier = inLoop ? loopEntry?.run_plan?.tier ?? loop.tier ?? 'full' : parallel ? confirmation.current.run_plan?.tier ?? 'full' : null;
   const planWarnings = [];
   // The run plan of a loop is fixed: a flag that gives the plan's own value is
   // taken, another value is refused before anything runs. In the light tier
@@ -3091,8 +3169,8 @@ function recordRun(repo, name, options, held) {
   // run compares with the latest valid baseline, whatever base attempt came
   // after it.
   const outside = latestValidBaseline(earlier, spec.sha256);
-  const base = side === 'base' ? null : loop ? pinned : outside.base;
-  if (side === 'head' && !base) {
+  const base = side === 'base' ? null : loop ? pinned : parallel ? null : outside.base;
+  if (side === 'head' && !base && !parallel) {
     const attempt = fullBaseRecords(earlier, spec.sha256).at(-1) ?? earlier.filter((run) => run.side === 'base').at(-1) ?? null;
     // The baseline this points at reads its expected results only from
     // --expect, so the file goes with the command when it is there.
@@ -3232,8 +3310,8 @@ function recordRun(repo, name, options, held) {
   let role = trial && inLoop ? 'trial' : null;
   let finalOf = null;
   let passedFinal = null;
-  const confirmed = side === 'base' && (executes || options.unavailable) ? confirmation.current : null;
-  if (side === 'base' && confirmed) {
+  const confirmed = ((side === 'base' && (executes || options.unavailable)) || (parallel && !inLoop)) ? confirmation.current : null;
+  if (confirmed) {
     const confirmedRun = confirmed.run_plan ?? {};
     // A model the plan leaves out counts as a value; an agent it leaves out
     // comes from harness.json.
@@ -3243,7 +3321,7 @@ function recordRun(repo, name, options, held) {
       ...(options.model !== undefined && options.model !== (confirmedRun.model ?? null) ? [`model ${options.model}`] : []),
     ];
     if (differs.length) {
-      throw blocked('This baseline would use another run plan than the user confirmed.', repo, name, [{ code: 'run_plan_differs', kind: 'artifact', owner: 'agent', layer: 'confirmation',
+      throw blocked(parallel ? 'This candidate would use a different plan from the sealed eval.' : 'This baseline would use another run plan than the user confirmed.', repo, name, [{ code: 'run_plan_differs', kind: 'artifact', owner: 'agent', layer: 'confirmation',
         confirmed: { attempts: confirmedRun.attempts ?? null, agent: confirmedRun.agent ?? null, model: confirmedRun.model ?? null }, given: differs,
         message: `The user confirmed ${confirmedPlan(confirmedRun)} for this Spec export (confirmed.json), and this baseline would use ${differs.join(', ')}. Another plan is the user's decision, recorded with \`eval confirm\`.` }]);
     }
@@ -3354,7 +3432,7 @@ function recordRun(repo, name, options, held) {
   const approval = options.approvedBy !== undefined ? { by: options.approvedBy.trim(), ref: options.ref.trim(), at: new Date().toISOString() } : null;
   const costGate = (items) => {
     const modelCalling = executes && (Boolean(model) || items.some(liveCase));
-    if (!modelCalling || confirmation.latest || approval) return;
+    if (!modelCalling || (confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
     const live = items.filter(liveCase).map((item) => item.id);
     throw blocked('What this run costs is not approved.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
       model: model ?? null, live,
@@ -3409,6 +3487,15 @@ function recordRun(repo, name, options, held) {
     throw blocked(hostStops.every((gap) => gap.code === 'live_env_withheld')
       ? 'A package with a live dependency would run without a credential it needs.' : 'Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
   }
+
+  if (parallel && !parallel.retry_after && !inLoop && !partial) {
+    const earlierRun = earlier.findLast((run) => run.parallel?.join === parallel.join && run.scope === 'full');
+    if (earlierRun && ['review', 'repair'].includes(parallelDisposition(earlierRun)) && earlierRun.parallel.plan === parallel.plan
+      && earlierRun.environment_ref?.harbor === tools.harbor && JSON.stringify(earlierRun.host_env) === JSON.stringify(hostRecord(host))) {
+      verifyCandidateRecord(repo, name, earlierRun);
+      return { ...earlierRun, directory: path.join(runs, earlierRun.run_id), reused: true, disposition: parallelDisposition(earlierRun) };
+    }
+  }
   // The start code rebuilt outside the project, before any run folder: a
   // rebuild that does not give the start code is refused, and so is an
   // environment that would read the working directory by a path of its own.
@@ -3428,6 +3515,7 @@ function recordRun(repo, name, options, held) {
   // record whose code cannot be restored is refused, since no loop could
   // start from it.
   const code = rebuilt ? { version: rebuilt.version, snapshot: rebuilt.snapshot } : codeSnapshot(repo);
+  if (parallel && code.snapshot.digest !== parallel.candidate) throw new Error('The candidate changed after submission.');
   let patchFile = rebuilt?.patch ?? null;
   let patchError = null;
   if (!rebuilt) {
@@ -3669,7 +3757,8 @@ function recordRun(repo, name, options, held) {
   const checkSteps = Object.fromEntries((executes ? order : []).map((item) => [item.id, stepLayout(item.directory, item.checks)]).filter(([, layout]) => layout.steps.length));
   // The run index learns of this run before Harbor starts: if its folder or
   // run.json goes, it still counts.
-  appendRunIndex(runs, { event: 'start', run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
+  if (parallel) parallel.live_cases = order.filter(liveCase).map((item) => item.id);
+  appendRunIndex(runs, { event: 'start', ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
     loop: side === 'base' ? null : loopRef, spec: spec.sha256, code: { identity: codeIdentity(snapshot, repo), snapshot },
     cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests,
     // Kept here too, so a run whose record is lost still says what it built.
@@ -3847,7 +3936,8 @@ function recordRun(repo, name, options, held) {
     // A head run made outside a loop is a comparison only: no budget, final
     // review or final run applies to it, so whatever its verdict, it is not
     // an acceptance.
-    ...(side === 'head' && !inLoop ? { not_acceptance: true } : {}),
+    ...(side === 'head' && !inLoop && !parallel ? { not_acceptance: true } : {}),
+    ...(parallel ? { parallel } : {}),
     // The tier of that loop, light or full, or null outside a loop. A run of
     // a light-tier loop whose adapter reported model use names its packages.
     ...(side !== 'base' ? { tier } : {}),
@@ -3990,10 +4080,19 @@ function recordRun(repo, name, options, held) {
       .map((entry) => ({ case: item.id, then: thenKey(entry.then), reason: entry.reason.trim() })));
     comparison = { schema_version: '1.0', run_id: runId, baseline: record.baseline, base_run: record.base_run, results, manual };
     writeJSON(path.join(directory, 'compare.json'), comparison);
+    if (parallel) {
+      const still = (() => { try { return parallelRunInputs(repo, name); } catch { return null; } })();
+      if (still?.join !== parallel.join || checksConfirmation(repo, name, spec.sha256).current?.id !== parallel.plan) {
+        record.verdict = 'unverified';
+        warnings.push('The submitted candidate, frozen eval or reviewed run plan changed during execution.');
+      }
+      parallel.compare_digest = digest(readFileSync(path.join(directory, 'compare.json')));
+      parallel.business_failures = outcomes.filter((outcome) => !liveWithheld.some((entry) => entry.case === outcome.id) && failedValidly(outcome, cases.find((item) => item.id === outcome.id).checks)).map((outcome) => outcome.id);
+    }
   }
   const runJson = path.join(directory, 'run.json');
   writeJSON(runJson, record);
-  appendRunIndex(runs, { event: 'finish', run_id: runId, execution_status: status, verdict: record.verdict, minutes: usage.minutes,
+  appendRunIndex(runs, { event: 'finish', ...(parallel ? { parallel: { join: parallel.join } } : {}), run_id: runId, execution_status: status, verdict: record.verdict, minutes: usage.minutes,
     // A miss of the selection check is kept here too: it refuses --affected
     // in its loop, and must go on doing so when the record of the run is lost.
     ...(checked?.misses.length ? { selection_check: checked } : {}),
@@ -4037,8 +4136,8 @@ function recordRun(repo, name, options, held) {
     // Whether this run could be accepted, as far as it goes: a passing full
     // head run of a loop, not a screen run. A pass outside a loop, or of a
     // trial, is no acceptance: no budget, final review or final run applies.
-    acceptable: side === 'head' && inLoop && record.verdict === 'pass' && record.scope === 'full' && role !== 'screen' && !burned.length,
-    ...(record.verdict === 'pass' && !inLoop ? { not_acceptance: 'This pass was made outside a loop: no budget, final review or final run applies to it, so it is not an acceptance.' } : {}),
+    acceptable: side === 'head' && (inLoop || Boolean(parallel)) && record.verdict === 'pass' && record.scope === 'full' && role !== 'screen' && !burned.length,
+    ...(record.verdict === 'pass' && !inLoop && !parallel ? { not_acceptance: 'This pass was made outside a loop: no budget, final review or final run applies to it, so it is not an acceptance.' } : {}),
     ...(trial ? { not_acceptance: 'A trial is never a baseline, a run of a loop, an accepted run or a proof; its completed failures count for its code.' } : {}),
     // A failure in an attempt that completed counts for this code with these
     // packages, agent and model: no run of that code can be accepted.
@@ -4047,6 +4146,7 @@ function recordRun(repo, name, options, held) {
     ...(tripped.length ? { loop_ended: { reason: 'tier_changed', cases: tripped } } : {}),
   };
   return {
+    ...(parallel ? { parallel, disposition: parallelDisposition(record) } : {}),
     run_id: runId, directory, side, scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
     // A run of the affected packages says in one fixed sentence how much of
     // the change it ran: of every package of the change, those it left out
