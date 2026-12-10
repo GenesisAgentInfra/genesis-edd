@@ -175,6 +175,10 @@ test('the number of attempts of a live package is the user\'s: before a confirma
   baseline = actionOf(status, 'run', 'start', '--baseline');
   assert.deepEqual([baseline.allowed, baseline.needed], [true, true], JSON.stringify(baseline));
   assert.ok(!baseline.command.some((word) => ['--attempts', '--agent', '--model'].includes(word)), JSON.stringify(baseline.command));
+  assert.equal(status.continuation.reason, 'baseline_expectations');
+  assert.equal(status.suggestion, null);
+  writeExpectations(live.repo, EXPECT);
+  status = workflowStatus(live.repo, CHANGE);
   assertSuggestion(status, ['run', 'start', CHANGE, '--repo', live.repo, '--baseline']);
 
   const model = readyProject(t, { model: 'synthetic/model-1' });
@@ -446,8 +450,11 @@ test('loop start refuses checks the user has not confirmed, and workflow status 
   assertGapShape(status.layers.confirmation.gaps.find((entry) => entry.code === 'checks_unconfirmed'), { owner: 'user', layer: 'confirmation', kind: 'business' });
   const confirm = actionOf(status, 'eval', 'confirm');
   assert.deepEqual([confirm.by, confirm.needed, confirm.allowed], ['user', true, true], JSON.stringify(confirm));
-  // The agent's own step, a baseline, comes first in the light tier.
-  assertSuggestion(status, ['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  // Expected results are written before the light-tier baseline is suggested.
+  assert.equal(status.continuation.reason, 'baseline_expectations');
+  assert.equal(status.suggestion, null);
+  writeExpectations(repo, EXPECT);
+  assertSuggestion(workflowStatus(repo, CHANGE), ['run', 'start', CHANGE, '--repo', repo, '--baseline']);
   // A baseline recorded first still runs; the loop waits for the confirmation.
   startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
   assert.equal(actionOf(workflowStatus(repo, CHANGE), 'eval', 'confirm').needed, true);

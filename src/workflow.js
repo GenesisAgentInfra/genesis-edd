@@ -14,7 +14,7 @@ import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopI
 import { readDecisions } from './records.js';
 import { directFacts } from './direct.js';
 import { mapFacts as mapToolFacts } from './maptool.js';
-import { workflowContinuation } from './continuation.js';
+import { continuationSuggestion, workflowContinuation } from './continuation.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
 // its own; these names only say which one an action is about.
@@ -614,7 +614,9 @@ export function workflowStatus(repo, name) {
     return true;
   });
   const continuation = workflowContinuation({ layers, gaps, actions, suggestion });
-  return { schema: 'genesis-edd.workflow-status/1', change: name, layers, gaps, must_show: mustShow, actions, rules: RULES, suggestion, continuation };
+  return { schema: 'genesis-edd.workflow-status/1', change: name, continuation,
+    suggestion: continuationSuggestion(continuation, actions, suggestion),
+    layers, gaps, must_show: mustShow, actions, rules: RULES };
 }
 
 // The earlier stage-by-stage check, kept as a name for workflowStatus: the

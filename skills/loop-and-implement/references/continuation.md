@@ -7,6 +7,43 @@ A request for only a Spec, package or single run ends at that deliverable.
 A status question during development gets a brief progress answer, then work
 continues. It does not replace the original request.
 
+## Bind the development task when hooks are available
+
+Read this contract when entering a skill for a development request, not just
+after finishing that skill. If a plugin hook supplied the host session ID,
+use the installed launcher once for the current user prompt:
+
+```sh
+edd workflow follow <change> --repo <app> --session <host-session-id> --scope development --ref <user-request>
+```
+
+The reference identifies the existing development request; no extra user
+confirmation is needed. Reconcile any new message with that request first.
+Bind an ongoing development task after a progress question too. Do not bind
+a standalone question, a request for one Spec/package/run, or cancelled or
+replaced work. Never invent a session ID. An inactive result means the guard
+is unavailable: continue the authorized work using status, and state the
+limitation if asked. A checkout's installed skills alone do not install host
+hooks. A plugin host may require the user to trust them.
+
+The Stop hook checks a bound task when the host would end the turn. It can
+ask for continuation at most three times per user prompt. It never runs an
+eval or grants permission, and cannot restart a disconnected client. A new
+user prompt disarms the old binding until its scope is reconciled. Compaction
+preserves it. A correction limit is an unresolved execution failure, not
+completion; do not rebind to reset it. Once the user stops or changes scope,
+release tracking with `workflow pause <change> --session <id> --repo <app>
+--reason user_stop|scope_changed --ref <their-request>`. Existing EDD decisions,
+budget and acceptance records still govern every operation.
+
+If a necessary question has actually been delivered but is not represented
+in workflow status (for example, approval for a live access check), use
+`workflow pause ... --reason awaiting_user --ref <question-message>
+--question <concrete-question>`. Complete the independent preparation first.
+A future confirmation or a list of unfinished agent work is not such a
+question. Reconcile and rebind after the user's reply; this pause records no
+answer and grants no approval.
+
 ## Hand off within the task
 
 The modules limit which work each skill does; they do not limit the whole
@@ -55,6 +92,12 @@ see an active host tool handle, an unanswered chat question or a reviewer's
 running task; carry those facts from the conversation too. Stage-only
 requests may be complete even while the whole change still has work.
 
+Follow `continuation` before choosing from `actions`. An allowed future
+confirmation is not a current reason to wait while packages still need
+authoring. Finish the agent-owned preparation, then present a concrete
+reviewable decision. A missing runnable suggestion can mean the next action
+is writing a file, rather than executing an EDD command.
+
 ## Wait and recover
 
 Keep the handle of every started command or reviewer task, its purpose and
@@ -71,6 +114,23 @@ original process first. If alive, wait; if finished, read its exit status and
 output; if interrupted, read the ledger and logs before retrying. An unfinished
 ledger entry alone cannot tell whether a process is alive. Keep failed and
 interrupted evidence; never rewrite the ledger to claim completion.
+
+Verify promised artifacts exist before executing them. A planned temporary
+script is not a created file. After recovery, inspect the current package
+gaps and write the missing adapter, inputs or verifier before rereading broad
+reference sets. Work through one complete evidence path before expanding it
+to the remaining scenarios.
+
+Use the actual tool schema of this host. JavaScript orchestration tools take
+JavaScript, not the JSON arguments of their nested shell tool. An unknown
+tool name or an invocation syntax error calls for correcting the invocation;
+read a locally installed skill directly when no skill-list tool exists.
+Check whether the nested command ran and inspect its exit status. Correct a
+known invocation fault and verify recovery with a small relevant operation.
+Do not treat a nonzero application exit as evidence the execution channel
+has disappeared. A later successful call disproves an ongoing total outage
+at that point. Only report a client disconnection if an observed host error
+supports it; otherwise state the actual failure and uncertainty.
 
 Fix an identified transient environment fault and retry only within the
 authorized scope, confirmed plan and remaining budget. Stop repeated identical
@@ -91,3 +151,14 @@ concrete external/tool failure still prevents progress after bounded recovery.
 State which condition applies and what remains. Host service outages can
 interrupt execution; the skills cannot restart a disconnected host on their
 own. Once execution returns, continue from evidence already recorded.
+
+For an external failure that prevents all remaining work while status still
+says `continue`, use `workflow pause <change> --session <id> --repo <app>
+--reason external_block --ref <observed-failure> --evidence <file.json>`.
+The JSON must name `category` (`access_denied`, `service_unavailable` or
+`host_unavailable`), `operation`, `observed_error`, `recovery_attempt`,
+`blocked_work`, and `independent_work` (an empty array only once no authorized
+independent work remains). Redact credentials. This is agent-reported
+evidence, not independently verified host telemetry. Include the concrete
+failure and attempted recovery in the user's final reply. A cloud deployment
+permission gap alone does not prevent writing local test packages.

@@ -10,6 +10,8 @@ the same task. Preserve the original scope when the user asks for progress.
 Follow the shared [continuation contract](../loop-and-implement/references/continuation.md)
 at handoffs or after an interruption; stop at the Spec only when that is the
 requested deliverable.
+Read that contract on entry and bind the development task when host hook
+context is available; preserve its scope across later skills.
 
 This module produces one small, reviewable business Spec per change in the
 user's application repository, in the user's language, and freezes it as an

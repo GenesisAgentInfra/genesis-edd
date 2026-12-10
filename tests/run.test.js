@@ -18,7 +18,7 @@ import {
   FAILURE, SUCCESS, runIds, rows, find, tally, sha256, valueOf, refused, scratch, tree, actionOf, assertGapShape, assertNoRoutes, assertSuggestion,
 } from './helpers/run.js';
 
-test('a head run is refused until a baseline is recorded, and workflow status allows and suggests recording one', (t) => {
+test('a head run is refused until a baseline is recorded, and workflow status prepares its expected results first', (t) => {
   const { repo, tools, runs } = readyProject(t);
   const calls = tools.runs().length;
   assert.throws(() => startRun(repo, CHANGE), (error) => {
@@ -44,7 +44,8 @@ test('a head run is refused until a baseline is recorded, and workflow status al
   assert.deepEqual([baseline.allowed, baseline.needed, baseline.blocked_by], [true, true, []], JSON.stringify(baseline));
   const head = status.actions.find((entry) => entry.command.join(' ') === ['run', 'start', CHANGE, '--repo', repo].join(' '));
   assert.ok(head.blocked_by.includes('baseline_missing'), JSON.stringify(head));
-  assertSuggestion(status, ['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  assert.equal(status.continuation.reason, 'baseline_expectations');
+  assert.equal(status.suggestion, null);
 });
 
 test('a baseline attempt that errored does not count: head runs are still refused, the gap says why, and a baseline is still wanted', (t) => {
@@ -77,7 +78,8 @@ test('a baseline attempt that errored does not count: head runs are still refuse
   assert.ok(status.layers.baseline.gaps.some((gap) => gap.code === 'baseline_missing'), JSON.stringify(status.layers.baseline));
   const baseline = actionOf(status, 'run', 'start', '--baseline');
   assert.deepEqual([baseline.allowed, baseline.needed], [true, true], JSON.stringify(baseline));
-  assertSuggestion(status, ['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  assert.equal(status.continuation.reason, 'baseline_expectations');
+  assert.equal(status.suggestion, null);
 });
 
 test('a baseline with no runnable package is blocked, executes nothing and does not count', (t) => {
