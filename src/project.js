@@ -71,16 +71,19 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:8da0ce9322a2d01b342e98325e0a5e61a4687952c71f2990d3b291bbb839fede',
     'sha256:77b83502c895970be863bf5483d1a52a87c97fa21af1c616677ec3798da7798b',
     'sha256:e9381136d3b41c67607dcf64a8b4d1284c6ca8d7b2705f6ec3632f584e511182',
+    'sha256:bdc1df0e5eda66ac3114b304253f337600ab09d00fde6a8a592dde1f62ba794c',
   ],
   'agent-spec/references/commands.md': [
     'sha256:745a643300658ff0e60e56b5abc44b072a53ed1503f8047db69e3da4a5eaef8e',
     'sha256:bac692effb2c406d815a8698fe9858137ec9787cc334691eea7bf92d521e717b',
+    'sha256:99f6ffa7cb5f0095d49426190c93db09a71490aa8552d2c15fc980d54d5bdd40',
   ],
   'agent-spec/scripts/run.mjs': ['sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
   'write-eval/references/commands.md': [
     'sha256:e2a280d55366a09f6de36fb502661b7c0172d5d047e0396862273315a1faab55',
     'sha256:29c4a147502fc2e574ffe52181e8b9f5286fc5f695973e2fdba2c5ecda0e6eec',
     'sha256:548fb18088e2aaf2a93e33b1474d17a96391ebb60a730ac6c0c5aead81efd431',
+    'sha256:fccef6050736924d6b808227c427b79d11ee725dcaa55e4a65885963ee0e5697',
   ],
   'write-eval/SKILL.md': [
     'sha256:b69332f0b245da3688691ba4e68afd7347b3af23c32a60db44716bdc331e7524',
@@ -98,6 +101,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:976b6a4ccca5150b33dc7b1ef12eb69117dd78731adda7e7739590ca2c14054e',
     'sha256:5588f5cf75bebdf2068d1ee5a1a16fa05e5712d379db19885f43a5d51e0630cf',
     'sha256:a421aa7b9438e0d21bc3f53394c218737bd7c5d778f8d09ddc631246e7e046da',
+    'sha256:101fcb732ae8bf68564489750788cc4d9ed9e485f90b1228f0237b4d6bf6948d',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
@@ -107,6 +111,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:e1a4e40cfce128b60be85df2bab4975240b6b98b5ce323b2f9c59880569a13e2',
     'sha256:dea77886d0dcacefcd6d266851449d411ad24f73566d45cadcc8f68c893d0de7',
     'sha256:52b957ab9d7a30eecfb9b60c456ca02dc7cfe7dfead3cee4bd0b51e6a29717a8',
+    'sha256:bc571913cb181720cbd34a344ba6228072740c3f59aff181c2f95e3bbb81b5e4',
   ],
   'run-eval/references/runs.md': [
     'sha256:1920ab143fdcb5610bb6ab13428df70ea047631618180420cd7165c0abc91497',
@@ -163,6 +168,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:c4894acdc731881b116489c674aff91bcdfce121d8c31571f97ec8929b86561b',
     'sha256:0c761ca769a691e019e8ff40be54f21fb4a16c332151d16afe3a16ee23bcbd1b',
     'sha256:f7414979e0e734aac83bcda8a55b45e9e720088d9e371821867121cf5a58b9fb',
+    'sha256:8d27f41985463ee7203835c22e9b05af3d38807f7a830eedc698a2130df9c3f4',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
@@ -177,6 +183,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:43b166ad028cf13feca35dc29755e54ee8f356ea8c3343d8903237dcc9ef156b',
     'sha256:8af35f32c10e3621dfce1efbef09cb63ed29e8e123beb04c1e28ba7c5be23cc0',
     'sha256:7348afd20706b8f67b32387d5aa856a9fe7cead800d3bf7ee23e98de20ec6dee',
+    'sha256:7c50e4e4605bdb7c10fef763a0bfc435581f2a1167cd5e16c0b6cbd3dcf3497d',
   ],
   'write-eval/references/environment.md': [
     'sha256:50b827232d9df5f55ed603fc8d670440f5cd877b33f581b82aa7ee0768aaa964',
@@ -184,6 +191,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:b685f82053c46456c153e5919313fa6a0b411b0b9a661bfc9430e81240697281',
     'sha256:3c0edfe8d6e27f1616383b99dc7363cbeee0a21b6f5354e8194848014709523a',
     'sha256:a6c94d4caf466172ea52c3b0fbbefc0a2515f9b1abb76d3f1d88051d3a579d5e',
+    'sha256:36f276b1f48e7688a87b0d1b22206cbf14442e4b3b1473cf4a39ce15b170e5cf',
   ],
   'loop-and-implement/SKILL.md': [
     'sha256:f6d465429f1ba6b352a61a3b26bd35be1e5ee9f2203dd207f24b2a89a4fe69dc',
@@ -204,6 +212,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:0ca9ca5950b07c1f246990dc8233d3896d35fa263fd892c1a866d83a8a323a66',
     'sha256:925e75baf7076dbc83b9e4377d99f7d8b8f01b2640c22b5642e32ab16d567128',
     'sha256:c17c1f7a57aa5e34d6612716b068d6bfc271abf1dc4341820c7a10a5e159e5e2',
+    'sha256:5c7f55d66ada5f2c0425bf2828ffb60003ef995c7a972a0708e91d1f30a5b18b',
   ],
   'loop-and-implement/references/loop.md': [
     'sha256:0cb1255bfbebe071950ce6b7c858a00c5c8e2de919091743af7186d6fc5ba78d',
@@ -229,6 +238,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:68af04a5ca0ad904be46b8848ce7ef1dd0ace879382b5f13f7885b0f3a7ee0d2',
     'sha256:0bc27e727a654b52135b5be91f11f7ecbe1f64389f96032d3dba379e2d20433a',
     'sha256:63a6e7013708eb4bd17bb526eef4e0fb67e7cbb76f0d3d8635b3bb5dd05650d4',
+    'sha256:046434294c30f6545f45a9c44b93addd5c3d2f39321b7ab4f34225652fc8b784',
   ],
   'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/checks.json': [
     'sha256:45dc740258bd10610c08cf72d899d076bc69a8563652eb1fd0ef641de375f7b2',
@@ -243,6 +253,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:d87deb6f8639b53215820d648430068d9f12a1226adc56a63a19afe6f87f3353',
     'sha256:147fcbf4a62c3714eabee7fe46daefe76c5768ecfab608a8d125ac23b7a6bfbb',
     'sha256:f64b5116b8ee41732d3df4e6b80ed326659c88f4e8d0542cd356adb8d1cdce8f',
+    'sha256:ea47939b85864a1c62a620316fd4fd0d839e982129b9c35373ea05fb96acc26a',
   ],
   'write-eval/examples/reportbot/.dockerignore': [
     'sha256:0ed2f109490a48faf8bc3ade6f4c152a59d80479a2726fd162176d1d8f92caab',
@@ -256,10 +267,12 @@ const PREVIOUS_SKILL_HASHES = {
   ],
   'loop-and-implement/references/review-and-accept.md': ['sha256:4881ba4fbc89e891726a9bf89c99bcded27c1cb20fcdf78f2f7cc33576f32a4e'],
   'run-eval/references/confirming.md': ['sha256:03688ee58f29e3467a04819b6a4799457b0be21fee424455650ec327bd1f7587'],
-  'write-eval/references/harbor-live.md': ['sha256:ffd1787289d49a54e97434b119d19903c0051e19584837830c65ea9d0510a1eb'],
-  'write-eval/references/judgment.md': ['sha256:27ae7ddc636f1fe4dd27a49d0b8f12cf04ac3a8c81a20675412a46efc03f1c56'],
-  'write-eval/references/prove.md': ['sha256:2c32279298153c5cd2556c0b931b1f0497d60e3b865700ac48a0bc0fa02f42a4'],
-  'write-eval/references/readiness.md': ['sha256:4bf856b03e32ef3b4d5bb351f01a7ca2b3dc1160241066de4b1994de257f0554'],
+  'write-eval/references/harbor-live.md': ['sha256:ffd1787289d49a54e97434b119d19903c0051e19584837830c65ea9d0510a1eb', 'sha256:ad0ab35f17bf0c4484e5302ba089635e13ad713a09a1a520e1b5ccf2eba72269'],
+  'write-eval/references/judgment.md': ['sha256:27ae7ddc636f1fe4dd27a49d0b8f12cf04ac3a8c81a20675412a46efc03f1c56', 'sha256:26af2e15747206ddb922e94b0e9f5aae82916e009522ea9af528c4970dcdaf27'],
+  'write-eval/references/prove.md': ['sha256:2c32279298153c5cd2556c0b931b1f0497d60e3b865700ac48a0bc0fa02f42a4', 'sha256:c358df997fbb254df06bab03a8600bd3120a6710951b3ab91273feb59879f286'],
+  'write-eval/references/readiness.md': ['sha256:4bf856b03e32ef3b4d5bb351f01a7ca2b3dc1160241066de4b1994de257f0554', 'sha256:4c9e03839ab27a5984d57aa70f89cf1d48b9f1d93976e90e583be95327803eec'],
+  'write-eval/assets/record.py': ['sha256:252aec60cc26399135b89515322ffe72eecefe22b87ca6d00bc6f5029141b84b'],
+  'write-eval/references/harbor-images.md': ['sha256:5a4c2c03a552ef9f3dcbe73e4c768949dae6edb878e91ef93f3795576b51f5e3'],
 };
 // Files Genesis itself writes are not changes to the application.
 const GENERATED = ['openspec/', '.genesis/', ...SKILLS.flatMap((skill) => [`.agents/skills/${skill}/`, `.claude/skills/${skill}/`])];

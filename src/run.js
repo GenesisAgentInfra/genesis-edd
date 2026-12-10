@@ -9,7 +9,7 @@ import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
   PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
-  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
+  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
@@ -911,14 +911,9 @@ function packageLayout(root, id) {
 // with tests/ and the step's tests/ merged into /tests, and keeps what it
 // wrote under steps/STEP/verifier/: each check is read only from the folder
 // of the step it is at, so a result another step's verifier wrote for it
-// never counts. layout is stepLayout's.
-function verifierResults(trialDirectory, layout = null) {
-  const read = (directory) => {
-    try {
-      const found = readJSON(path.join(directory, 'check-results.json')).results;
-      return Array.isArray(found) ? found.map(asRecorded) : [];
-    } catch { return []; }
-  };
+// never counts. layout is stepLayout's. read gives the entries, each with
+// the id of its check, of one verifier folder: its check results by default.
+function verifierResults(trialDirectory, layout = null, read = recordedResults) {
   const ordered = Array.isArray(layout?.steps) ? layout.steps : [];
   if (ordered.length) {
     const byStep = Object.fromEntries(ordered.map((step) => [step, path.join(trialDirectory, 'steps', step, 'verifier')]));
@@ -954,6 +949,45 @@ const asRecorded = (entry) => {
   const cause = blockedCause(entry);
   return cause ? { ...entry, result: 'unknown', blocked: cause } : entry;
 };
+const recordedResults = (directory) => {
+  try {
+    const found = readJSON(path.join(directory, 'check-results.json')).results;
+    return Array.isArray(found) ? found.map(asRecorded) : [];
+  } catch { return []; }
+};
+
+// The near misses checks.py generated in one verifier folder, beside the
+// check results, from the evidence of the trial: nearmiss.json, as [{ id,
+// real, mutations: [{ name, expect, got }] }].
+const recordedNearMisses = (directory) => {
+  try {
+    const found = readJSON(path.join(directory, 'nearmiss.json')).checks;
+    return isObject(found) ? Object.entries(found).filter(([, entry]) => isObject(entry)).map(([id, entry]) => ({ ...entry, id })) : [];
+  } catch { return []; }
+};
+
+// The near misses of a fixture's attempts that completed, for the checks ids
+// names (each with a rule the fixture expects to pass): { check: { proved,
+// failed: [{ name, expect, got }] } }. proved counts the mutations that had
+// to fail and failed; a mutation that got another result than it expects is
+// a failed proof of its check. {} when no trial wrote nearmiss.json, as for
+// a verifier that does not run checks.py. folder is the fixture's call
+// folder, which its attempts' trials are under.
+function nearMissesOf(folder, attempts, ids, layout) {
+  const found = {};
+  for (const attempt of attempts ?? []) {
+    if (attempt.status !== 'completed' || !attempt.trial) continue;
+    for (const entry of verifierResults(path.join(folder, attempt.trial), layout, recordedNearMisses).results) {
+      if (!ids.includes(entry.id) || !Array.isArray(entry.mutations)) continue;
+      found[entry.id] ??= { proved: 0, failed: [] };
+      for (const { name = null, expect = null, got = null } of entry.mutations.filter(isObject)) {
+        if (got !== expect) found[entry.id].failed.push({ name, expect, got });
+        else if (expect === 'fail') found[entry.id].proved += 1;
+      }
+    }
+  }
+  return found;
+}
 
 // The exception Harbor recorded for a trial, or null: the trial's own first,
 // then the first step that raised. A trial with steps records a step's
@@ -2134,6 +2168,10 @@ export const proofKey = (id, then) => `${id}\n${thenKey(then)}`;
 // - counterexample: a reviewer's counterexample of the line that the last
 //   `eval check` of the package as it is proved (counterexamples names them);
 //   for a line a code test checks, only a code patch counts.
+// - near_miss: every gating check of the line has a rule (near_miss on the
+//   line's row) and is bound to it alone, and the last `eval check` of the
+//   package as it is proved generated near misses of each one that had to
+//   fail and failed, from the evidence of fixtures it proved.
 // Trials are never a source. missing says why each source does not hold,
 // when none does. head defaults to the packages as eval validate lists them.
 // A line the user judges needs no proof. When a judge check judges it, its
@@ -2247,7 +2285,12 @@ export function lineProofs(repo, name, evals, { base = null, head = null } = {})
     if (!written.length) {
       missing.push(`no reviewer counterexample fails only this line${codeLine ? ' as a code patch its code tests fail on' : judge ? `, naming it in its then and expecting fail for ${checks.join(', ')}` : ''}`);
     } else if (!proved.length) missing.push(`${written.join(', ')} ${written.length === 1 ? 'is' : 'are'} not proved by the last \`eval check\` of ${row.case} as it is`);
-    const sources = [...(failed ? ['baseline_failure'] : []), ...(proved.length ? ['counterexample'] : [])];
+    // The near misses of each check of the line, from the fixtures proved.
+    const nearMisses = (check) => (current ? (last?.fixtures ?? []).filter((entry) => provedFixture(entry?.name)) : [])
+      .reduce((sum, entry) => sum + (entry.near_misses?.[check]?.proved ?? 0), 0);
+    const unmissed = !judge && row.near_miss === true && !grouped.length ? checks.filter((check) => !nearMisses(check)) : null;
+    if (unmissed?.length) missing.push(`the last \`eval check\` of ${row.case} as it is proved no generated near miss of ${unmissed.join(', ')}`);
+    const sources = [...(failed ? ['baseline_failure'] : []), ...(proved.length ? ['counterexample'] : []), ...(unmissed && !unmissed.length ? ['near_miss'] : [])];
     proofs.set(proofKey(row.case, row.then), { sources, baseline: failed ? base.run_id : null, counterexamples: proved, ...(grouped.length ? { group_checks: grouped } : {}),
       ...(judge ? { judge: true, judge_checks: checks } : {}), ...(sources.length ? {} : { missing }) });
   }
@@ -2522,10 +2565,14 @@ function patchFixtureCall(repo, item, directory, checks, target, fixture, option
 // checked is listed with why, and the others go on. The Harbor calls of the
 // fixtures and probes run up to --jobs at the same time, as a run's packages
 // do. A package's digests and files are read again after its trials: a
-// package or kit changed meanwhile records no proof
-// (package_changed_during_check). A package whose shared verifier code
+// package, or a kit file it rests on (kitScope), changed meanwhile records no
+// proof (package_changed_during_check), and its calls that have not begun by
+// then are not made. A package whose shared verifier code
 // differs from the kit's is refused (shared_code_mismatch). A package written
-// against a Spec draft can be proved.
+// against a Spec draft can be proved. A fixture that expects a check with a
+// rule to pass holds only while every near miss checks.py generated from its
+// evidence (nearmiss.json) got the result it expects; the record counts, for
+// each such check, the near misses that had to fail and failed.
 const COVERAGE_GAPS = ['integration_pending', 'scenario_uncovered', 'requirement_uncovered', 'then_uncovered', 'case_draft', 'cases_missing'];
 
 export function checkEval(repo, name, options = {}) {
@@ -2591,8 +2638,8 @@ export function checkEval(repo, name, options = {}) {
     jobs = jobsOf(options, tools);
     toolsReady = true;
   };
-  // A package in checks.json 1.1 is proved by its probe in either tier; its
-  // fixtures, if any, are proved too.
+  // A package in checks.json 1.1 or 1.2 is proved by its probe in either
+  // tier; its fixtures, if any, are proved too.
   const kit = kitDirectory(repo);
   const before = finished.length ? evalSnapshot(repo, name) : null;
   const kitStamps = before ? stampsOf(kit, Object.keys(before.kit)) : {};
@@ -2624,7 +2671,7 @@ export function checkEval(repo, name, options = {}) {
       return wholeKept ? was : null;
     };
     const keepProbe = probeHolds(last, item);
-    const probeNeeded = item.schema_version === '1.1';
+    const probeNeeded = ['1.1', '1.2'].includes(item.schema_version);
     mkdirSync(target, { recursive: true });
     const declaredFixtures = Array.isArray(declared.fixtures) ? declared.fixtures : [];
     const kept = new Map(declaredFixtures.map((fixture) => [fixture.name, keptFixture(fixture)]).filter(([, entry]) => entry));
@@ -2659,25 +2706,41 @@ export function checkEval(repo, name, options = {}) {
   // The record of a package once its Harbor calls have ended.
   const settle = ({ item, directory, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, alone, tasks }) => {
     const outcomeOf = (taskName) => tasks.find((task) => task.name === taskName).outcome;
+    // A fixture that expects a check with a rule to pass proves it can fail
+    // too: checks.py judges near misses of the fixture's evidence beside it,
+    // and the fixture holds only while each got the result it expects.
+    const layout = stepLayout(directory, checks);
+    const ruled = checks.filter((check) => isObject(check?.rule)).map((check) => check.id);
     const ran = new Map(toRun.map((fixture) => {
       const outcome = outcomeOf(fixture.name);
       const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
+      const generated = nearMissesOf(path.join(target, fixture.name), outcome.attempts, ruled.filter((id) => fixture.expect[id] === 'pass'), layout);
       return [fixture.name, { name: fixture.name, expect: fixture.expect, got, execution: outcome.execution,
-        ok: outcome.execution.status === 'completed' && Object.entries(fixture.expect).every(([id, result]) => got[id] === result), attempts: outcome.attempts,
-        fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}) }];
+        ok: outcome.execution.status === 'completed' && Object.entries(fixture.expect).every(([id, result]) => got[id] === result)
+          && Object.values(generated).every((entry) => !entry.failed.length), attempts: outcome.attempts,
+        fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}),
+        ...(Object.keys(generated).length ? { near_misses: generated } : {}) }];
     }));
     const fixtures = declaredFixtures.map((fixture) => ran.get(fixture.name) ?? kept.get(fixture.name));
+    // The near misses proved for each check, over the fixtures.
+    const nearMisses = {};
+    for (const fixture of fixtures) {
+      for (const [id, entry] of Object.entries(isObject(fixture.near_misses) ? fixture.near_misses : {})) nearMisses[id] = (nearMisses[id] ?? 0) + (entry?.proved ?? 0);
+    }
     const probe = keepProbe ? last.probe : probeNeeded ? probeRecord(item, checks, outcomeOf(PROBE_FOLDER)) : null;
     // What the fixtures took together, from their attempts; the probe keeps its own.
     const usage = toRun.length ? usageOf([...ran.values()].flatMap((fixture) => fixture.attempts ?? [])) : last?.usage ?? usageOf([]);
     // The package and the kit as they are after its trials, by content and by
-    // when each file was last written: an edit put back still shows.
+    // when each file was last written: an edit put back still shows. Only the
+    // kit files the package rests on count, so an edit to a verifier module
+    // it does not list leaves its proof standing.
     const after = evalSnapshot(repo, name);
+    const rests = kitScope(directory);
     const moved = [...new Set([...(() => {
       const changed = evalFilesChanged({ packages: { [item.id]: before.packages[item.id] }, kit: before.kit }, { packages: { [item.id]: after.packages[item.id] }, kit: after.kit });
       const own = changed.packages[item.id];
-      return [...(typeof own === 'string' ? [`${item.id}/ (${own})`] : (own ?? []).map((file) => `${item.id}/${file}`)), ...changed.kit.map((file) => `kit/${file}`)];
-    })(), ...restamped(stamps, directory).map((file) => `${item.id}/${file}`), ...restamped(kitStamps, kit).map((file) => `kit/${file}`)])].sort();
+      return [...(typeof own === 'string' ? [`${item.id}/ (${own})`] : (own ?? []).map((file) => `${item.id}/${file}`)), ...changed.kit.filter(rests).map((file) => `kit/${file}`)];
+    })(), ...restamped(stamps, directory).map((file) => `${item.id}/${file}`), ...restamped(kitStamps, kit).filter(rests).map((file) => `kit/${file}`)])].sort();
     const changedDuring = moved.length > 0 || after.task_digest[item.id] !== before.task_digest[item.id];
     // How its Harbor calls ran: how many calls could run at the same time,
     // why this package's ran alone if they did, and that Harbor stopped the
@@ -2690,6 +2753,7 @@ export function checkEval(repo, name, options = {}) {
     const summary = { schema_version: '1.1', case: item.id, checked_at: new Date().toISOString(), task_digest: item.task_digest, run_digest: item.run_digest,
       proof_digest: item.proof_digest ?? null,
       passed: fixtures.every((fixture) => fixture.ok) && (!probeNeeded || probe?.ok === true), fixtures: fixtures.map(({ attempts, ...fixture }) => fixture), usage,
+      ...(Object.keys(nearMisses).length ? { near_misses: nearMisses } : {}),
       ...(probe ? { probe } : {}), host_env: { mode: host.mode, names: host.names }, ...ranAs };
     progress(`eval check ${item.id}: finished, ${changedDuring ? 'package changed during the check' : summary.passed ? 'proved' : 'not proved'}`);
     // The record is replaced; writeJSON never overwrites a file. A package
@@ -2720,6 +2784,12 @@ export function checkEval(repo, name, options = {}) {
   const queue = [];
   const scratch = [];
   const settleDone = () => { while (open.length && open[0].tasks.every((task) => task.outcome)) cases.push(settle(open.shift())); };
+  // A package written to since the check began, in its own files or in a kit
+  // file it rests on, records no proof (settle), so its calls that have not
+  // begun are not made.
+  const written = (entry) => restamped(entry.stamps, entry.directory).length > 0 || restamped(kitStamps, kit).some(kitScope(entry.directory));
+  const notMade = ({ entry }) => ({ outcome: { id: entry.item.id, execution: { status: 'error', reason: 'package_changed_during_check' },
+    results: entry.checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] } });
   try {
     for (let position = 0; position < finished.length || queue.length;) {
       while (queue.length < jobs.value && position < finished.length) {
@@ -2731,7 +2801,7 @@ export function checkEval(repo, name, options = {}) {
       }
       const wave = nextWave(queue, jobs.value, (task) => task.entry.alone.length > 0);
       for (const task of wave) {
-        const opened = task.open();
+        const opened = written(task.entry) ? notMade(task) : task.open();
         if (opened.scratch) scratch.push(opened.scratch);
         Object.assign(task, { call: opened.call ?? null, outcome: opened.outcome ?? null });
       }
@@ -2750,14 +2820,29 @@ export function checkEval(repo, name, options = {}) {
   const fixtureFailed = cases.filter((item) => item.fixtures.some((fixture) => !fixture.ok)).map((item) => item.case);
   const changedDuring = cases.filter((item) => item.package_changed_during_check).map((item) => item.case);
   const liveChecked = finished.filter((item) => liveCase(item) && cases.some((entry) => entry.case === item.id)).map((item) => item.id);
+  // A generated near miss that got another result than it expects is a
+  // failed proof of its check: one gap for each package and check, naming
+  // its mutations and the fixtures whose evidence they came from.
+  const nearMissGaps = cases.filter((item) => item.recorded).flatMap((item) => {
+    const byCheck = new Map();
+    for (const fixture of item.fixtures) {
+      for (const [check, entry] of Object.entries(fixture.near_misses ?? {})) {
+        for (const mutation of entry.failed) byCheck.set(check, [...(byCheck.get(check) ?? []), { fixture: fixture.name, ...mutation }]);
+      }
+    }
+    return [...byCheck].map(([check, mutations]) => ({ code: 'near_miss_failed', kind: 'artifact', owner: 'agent', layer: 'package', case: item.case, check, mutations,
+      message: `${item.case}/${check}: generated near misses got another result than they expect: ${mutations.map((entry) => `${entry.name} (from fixture ${entry.fixture}) expects ${entry.expect}, got ${entry.got}`).join('; ')}. The rule of ${check} in tests/checks.json decides them; a near miss is never edited.` }));
+  });
+  const gaps = [...refused, ...nearMissGaps];
   return {
     change: name, passed, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
-    ...(refused.length ? { refused, gaps: refused } : {}),
+    ...(refused.length ? { refused } : {}), ...(gaps.length ? { gaps } : {}),
     proved: cases.filter((item) => item.passed && item.recorded).map((item) => item.case),
     // What did not hold, by package: a probe that judged a result when
     // nothing was done, or did not complete; a fixture that did not get the
     // result it expects (the verifier, the environment or the fixture is
-    // wrong; never its expectation); a package changed while it was checked.
+    // wrong; never its expectation), or one of whose generated near misses
+    // did not (near_miss_failed); a package changed while it was checked.
     failed: { probe_judged: probeJudged, probe_errored: probeErrored, fixture_failed: fixtureFailed, package_changed_during_check: changedDuring },
     host_env: hostRecord(host),
     // A check runs the fixtures, never the program under test, so it says
@@ -4075,7 +4160,7 @@ function recordRun(repo, name, options, held, joined = null) {
       const at = String(entry).indexOf(':');
       return at > 0 ? judgeKey(String(entry).slice(0, at), String(entry).slice(at + 1)) : String(entry);
     }));
-    const manual = ran.flatMap((item) => (Array.isArray(item.scenario?.manual) ? item.scenario.manual : [])
+    const manual = ran.flatMap((item) => manualEntries(item)
       .filter((entry) => !heldJudged.has(judgeKey(item.id, entry.then)))
       .map((entry) => ({ case: item.id, then: thenKey(entry.then), reason: entry.reason.trim() })));
     comparison = { schema_version: '1.0', run_id: runId, baseline: record.baseline, base_run: record.base_run, results, manual };

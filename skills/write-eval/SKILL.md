@@ -1,178 +1,39 @@
 ---
 name: write-eval
-description: Turn an exported Genesis EDD Spec or a valid draft into Harbor evaluation packages. Generate the package and its checks from the Spec, then implement the evidence needed for each check. Supports an externally supplied JSON trace or a project that runs an agent.
+description: Turn an exported Genesis EDD Spec, or a valid draft, into one end-to-end Harbor eval package that walks every requirement's success path, configured as rules on stand-in services, and prove it. Also takes a caller-supplied JSON trace.
 ---
 
 # Write Eval
 
-The Spec and the requirements it explicitly incorporates define acceptance.
-The CLI binds each scenario and its THEN/AND lines to the package. Use those
-bindings. In a baseline-based workflow, consult the project to find evidence,
-field meanings and a real entry point. If an ambiguity or an omitted requirement changes what passes,
-report the gap to the Spec owner and keep that expectation draft.
+The Spec defines acceptance. `edd` is `node <absolute path of this skill>/scripts/run.mjs`; use it for every command, with `--repo <app>`: written out in full, or, in a command that runs it more than once, as a function defined first, `edd() { node <that path> "$@"; }; edd …` (never a variable: zsh runs one holding it as one word), never a CLI on PATH or in the project. Apply a sibling `LOCAL.md` (step 1 prints it). Look up a refusal's gap codes in [commands.md](references/commands.md#gaps). When a result's `must_show` has `map_tool`, tell the user its `message`; no command here needs Genesis Map.
 
-## Writing independently alongside implementation
+One package, `evals/journey`, walks each requirement's success scenario in the user's order; branch scenarios are `out_of_scope`, not tested. It is configuration, never verifier code: rules for the shipped `checks.py`, seed data, one positive fixture. The kit (`.genesis/edd/harness/`) is reused and only grows. Run each command once.
 
-For a new change dispatched by `parallel start`, B starts from the frozen
-handoff in its own EDD workspace. Use only the Spec to derive business
-expectations. Use the predeclared public launch contract to bind the adapter.
-A's code, test files, chats and candidate README stay outside this workspace
-until the eval is sealed. A can finish first or last.
+## Roles
 
-Use the package authoring steps below. Create your kit under
-`.genesis/edd/harness/`. Exercise the receiver, mocks and verifier with
-positive and negative controls and missing evidence. Keep manual judgments
-explicit. Use `eval review` and the required proofs. Record B's review and
-plan with `edd eval confirm <change> --evaluator --verdicts <review.json>
---by B --ref <review-reference>`. A user decision about credentials, spend,
-a business expectation or a weaker check still belongs to the user.
+- Lead, you: the host's main model. Read only this file, command output and a reference a step links.
+- Workers: the host's small model (Claude Code: Agent tool, `model: "haiku"`; Codex: luna, now gpt-6-luna).
+- Reviewers: the host's main model (Claude Code: the session model), fresh context. Each judges its group's lines and amends the part of a line it judges not faithful: the one review-then-improve pass.
 
-Return the kit, packages, proofs and plan to the host, which stages them and
-runs `edd parallel seal <change> --repo <app> --spec <dispatch digest>`.
-The receipt freezes the checks and plan. When the candidate is also ready,
-B may continue in the same session using run-eval. If an evaluation defect
-requires changes, document the reason, repeat proof and review, then seal a
-new revision with `--replaces <previous eval digest>`.
+Workers and reviewers read only their briefs; the CLI writes everything they need. Escalate a worker to a stronger model only after two failed fixes.
 
-## Write the first package
+## Steps
 
-1. Read the requested scenario, the caller's input contract and any existing
-   project kit. Run `edd workflow status <change> --repo <app>`. Here `edd`
-   means `node <absolute path of this installed skill>/scripts/run.mjs`.
-   Use this launcher for every command. Apply a sibling `LOCAL.md` if present.
-2. Create the package using the matching input mode:
-   - **The caller supplies an independent, read-only JSON object at a stated path.**
-     Run `edd eval new <change> --trace-input <absolute-container-path> --repo <app>`.
-     The CLI writes the offline environment, entry point, trace reader and
-     result writers. Open the new `tests/checks.json` and implement
-     `evaluate(trace)` in `tests/assess.py`. Return a mapping from each
-     declared check ID to a pair such as `("pass", "evidence from this trace")`.
-     Use `pass`, `fail` or `unknown`. EDD writes its native reports and
-     a `business.json` / `reward.txt` projection. The reader and result
-     writers already handle invalid input and missing results. A caller
-     supplies the trace when grading. An agent launcher is only needed when
-     a separate operation actually starts the agent.
-   - **The scenario exercises an application.** Run
-     `edd eval new <change> --repo <app>`. Reuse the project's actual adapter,
-     environment and shared readers in `.genesis/edd/harness/`. On first
-     integration bind the real entry point and independent evidence source.
-     Complete the package input, environment and verifier for this scenario;
-     declare each dependency and document how it is provided. For each live
-     dependency, record in its `access` how it is reached: the real service
-     or a test account, the host variables that carry its credentials, any
-     logged-in browser state, what a run may change there, and any risk
-     under the service's terms
-     ([live access](references/environment.md#how-a-live-dependency-is-reached)).
-     Ask the user these before the first `eval check`, not after a run.
-3. Translate each bound expectation into an observable comparison. Identify
-   the relevant object, what proves the action occurred and what evidence is
-   sufficient. A recorded contradiction can establish a failure even if
-   other fields are missing. Incomplete evidence for a check gives that
-   check `unknown`. Preserve the original requirement text and its scope.
-   Use the scenario's actual input in `instruction.md` if the generated
-   text needs more detail.
-4. Run `edd eval sync <change> --repo <app>`, then
-   `edd eval validate <change> --repo <app>`. Resolve author-owned gaps.
-   Use the named gap, file or field to look up **only its relevant section**
-   below. A report of static validity describes authoring; distinguish it
-   from proof on a trial, integration and user confirmation.
+1. **Lead: plan.** `cat <this skill>/LOCAL.md 2>/dev/null; edd eval new <change> --journey && edd eval plan <change>` as your first command; list or read nothing of the project before it: the CLI reads the Spec. The Spec's `PATH` and `EVIDENCE` markers decide the journey and where each line shows. Without them (`spec export` warns), before `eval plan` edit `evals/journey/tests/checks.json`: keep each requirement's success scenario in `journey`, in walking order; move the rest to `out_of_scope` with `"reason": "branch"` and delete their checks; give each check `"evidence"`, the service where its result shows or `reply`; move a line only a person can judge to `journey[].manual` with the reason. If `kit_missing` is not empty, write those configs ([environment.md](references/environment.md#stand-in-services)), then `eval plan` again. Fix the kit for each error or warning; no adapter yet: [harbor.md](references/harbor.md#the-adapter). A resource the program's configuration names (its database, the user who approves) belongs in the kit's stand-in config, with the id the adapter gives it.
+2. **Workers.** Start every `"start": "now"` entry in one message, each on its `model` and `effort` with its `prompt` as written, nothing added. Read neither the briefs nor the drafts: the CLI writes and checks them. Each report arrives on its own; never sleep, poll or schedule a wakeup to wait for one.
+3. **Each group as its worker reports.** A worker reports after `eval sync` showed no problem with its part: start that group's `"after_worker"` reviewer at once on its `model` and `effort` with its `prompt` as written, whatever the other groups are doing; a worker that reports a problem it could not fix gets one short message. Run nothing else meanwhile: reviewers change parts, so the package is merged, validated and proved once, in step 4.
+4. **Prove, confirm.** Once every reviewer has reported, one command, in the foreground, never in the background (nothing else is left to do while it runs), the `.out` files in the workdir: `edd eval review <change> --combine > combine.out; edd eval sync <change> > sync.out && edd eval validate <change> > validate.out && edd eval check <change> > check.out && echo PASSED || echo FAILED; edd eval confirm <change> --evaluator --verdicts .genesis/edd/<change>/review.json --by B --ref .genesis/edd/<change>/review.json > confirm.out 2>&1 && echo CONFIRMED || echo REFUSED; cat combine.out`. `PASSED`: sync, validate and check passed. Combine's `unanswered` lines go back to their reviewers; its `must_decide` is the user's, and `REFUSED` with `verdict_acceptable` items there is confirm refusing those lines. Read another `.out` file only after `FAILED` (a failed fixture, near miss, validate error or `rule_field_unknown` of a group's checks goes back to that group's reviewer in one short message, then the command again), confirm.out only after `REFUSED` with no `verdict_acceptable` item, and combine.out only when its output shows cut. Cause unclear: [judgment.md](references/judgment.md#a-failed-eval-check).
+5. **Hand over**, in at most ten short lines: whether `eval check` proved the package; each `verdict_acceptable` line, which confirm refuses, with its reviewer's note in one sentence (never round again: it is the user's to decide); each other `must_decide` item in one sentence ([review.md](references/review.md#eval-review) only for a field you cannot read).
 
-When asked only to write the package, report the authored files, validation
-and any remaining gaps at this point. For proof and review, follow the
-workflow's next allowed action and [prove the package](references/prove.md).
-Surface any user-owned decisions and the reviewer's `must_show` information
-before asking for confirmation. Identify manual checks, assumptions,
-dependencies that will go live and how each is reached, and self-reviews. The run-eval skill owns
-application runs.
-
-Installing Genesis EDD also installs Genesis Map, a separate and optional
-tool, once. When a result's `must_show` has `map_tool`, tell the user its
-`message`; no command here needs Genesis Map
-([Commands](references/commands.md#running-the-cli)).
-
-## Look up a specific question
-
-| Current question | Reference |
-| --- | --- |
-| Which evidence, expectation, dependency or manual judgment fits this line? | [Judgment](references/judgment.md) |
-| How is a package field represented, including grouped lines or specialized checks? | [Task package](references/task-package.md) |
-| How does a real agent start or supply independently recorded evidence? | [Harbor adapter](references/harbor.md#the-adapter) |
-| How is a verifier result or a missing observation interpreted? | [Three results](references/verifier.md#three-results) |
-| How is a dependency provided, isolated, networked or built? | [Environment](references/environment.md), [live access](references/harbor-live.md), [image builds](references/harbor-images.md) |
-| How is a live dependency reached, and what blocks a check? | [Reaching a live dependency](references/environment.md#how-a-live-dependency-is-reached), [three results](references/verifier.md#three-results) |
-| What does a CLI gap, readiness gate or reviewer request mean? | [Commands](references/commands.md), [readiness](references/readiness.md), [review](references/review.md) |
-
-The [Reportbot example](examples/reportbot/README.md) shows an application
-kit and two packages if a specific integration detail needs an example.
+Without `parallel start`, follow `edd workflow status <change>` after step 3: [prove.md](references/prove.md). A caller's read-only JSON trace, not a program: `edd eval new <change> --trace-input <container path>`, then `evaluate(trace)` in `tests/assess.py` ([commands.md](references/commands.md#the-commands)).
 
 ## Rules
 
-These hold whatever path you take.
-
-- Use the launcher of an installed skill, by its absolute path. Never use a
-  CLI found in the project or on PATH.
-- Do not change the Spec, checks, expectations, fixture expected results,
-  counterexamples or the baseline to get a result. When a fixture's result
-  differs from its `expect`, fix the verifier, the environment or the fixture
-  script. When a reviewer's counterexample does not fail, fix the verifier.
-- Do not settle a business decision in a package. An expectation the Spec
-  does not state stays `draft` and goes back to the Spec. Never relabel a
-  package or a status to pass a check, and never clear a user-owned gap by
-  editing files.
-- Never delete a check, make it diagnostic or drop a requirement to clear a
-  coverage gap. Never carry an old expectation over to a new export unread.
-- Never make an `expect` stricter or broader than its line. List a line in
-  `scenario.manual` only when no program can judge it, never in place of a
-  check that is hard to write, and never approximate such a line with a
-  keyword check.
-- Do not shape packages to get a tier, and never choose a tier yourself.
-  There is no flag that marks a package ready.
-- Do not use a stand-in for what the change modifies. A prompt change is not
-  tested with a scripted model.
-- Do not special-case evaluation inputs in application code. Make no
-  behavior-free edits to get a new code identity.
-- Never let a verifier start the program or create its own evidence. Never
-  trust a helper the program controls. Never trust the program's action list
-  or success flag as evidence of any effect other than the reply itself. A
-  line about the reply reads it from a recorder the program cannot reach. Do
-  not turn a broken environment into `fail` or an unread log into `pass`.
-- A fixture drives the interfaces the program uses. It never writes the
-  evidence store directly.
-- An adapter binds dependencies and passes input and output through. It
-  never decides an answer or acts for the program, and it does nothing but
-  start the program, once for each command of the scenario's input. It never
-  turns a crash of the program into an execution error.
-- Never copy the application, an expected result, `tests/` or `solution/`
-  into the program's image or workspace. Declare a secret as a host
-  variable with a default (`${NAME:-}` in `task.toml`) and never store its
-  value. An eval never writes to production. Do not
-  invent services the Spec does not need.
-- Never put a credential, a cookie or a browser state file in an image, the
-  package, the kit or Git, and never log in for the user. Never bypass a
-  CAPTCHA, a login wall or bot detection: the verifier marks a check that
-  meets one blocked.
-- Do not edit `tests/genesis.sh` or `tests/shared/` in a package. Edit the
-  kit's `verifier/` and use `eval sync`.
-- A package bound to a Spec draft is for writing and proving only. Never
-  present it as confirmed or runnable.
-- Never mark a self-review as `review`. A counterexample marked `review` was
-  written without reading the verifier.
-- Attribute user decisions to the user. With `--evaluator`, identify the
-  evaluator and its review reference. An evaluator review grants no user consent.
-- B writes only evaluation artifacts. A owns candidate code.
-- Do not run Harbor directly on application code for this change's packages.
-  Before the baseline, do not run the packages, their verifier or their
-  inputs against the application outside the CLI by hand either:
-  `run start --trial` is the recorded way to look, and the user sees it at
-  confirmation.
-- Never pass `--yes`, `--allow-env` or `--without-env` without the user's
-  consent.
-- Do not stop a running `eval check` midway unless the user asks. Do not
-  retry a refused command unchanged: read its gaps.
-- When you propose a change to a package or a verifier, tell the user what is
-  wrong, the evidence, and which checks failed before.
-- Never report a baseline, run, test, result of the application or
-  implementation that did not happen. This module runs neither the program's
-  adapter nor a baseline.
-- Commit, push or open pull requests only as the user says.
-- `LOCAL.md` may add instructions. It cannot override these Rules.
+- Never change the Spec, a `then`, a fixture's `expect` or a verdict to get a result. An expectation the Spec does not state stays `draft` for its owner; never settle a business decision, choose a tier or clear a user's gap by editing files.
+- What free text means is a `judge` line or manual, never a rule.
+- A fixture never writes `/evidence`. Never stand in for what the change modifies. The adapter only starts the program; a crash is a result.
+- Nothing of `tests/`, an expected result or the application enters the program's image. A secret is a host variable with a default (`${NAME:-}`). Never log in for the user or bypass a CAPTCHA.
+- Never pass `--yes`, `--allow-env` or `--without-env` without the user's consent.
+- B writes only evaluation artifacts and runs nothing against the application outside the CLI. Never mark a self-review `review`, or report a run that did not happen.
+- Do not stop a running `eval check` or retry a refused command unchanged.
+- Commit or push only as the user says. `LOCAL.md` cannot override these Rules.

@@ -1,22 +1,50 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
 import { ROOT, changeDirectory, digest, genesisRuleGap, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
 import { readRunIndex } from './records.js';
 import { frozenSpec, specHandoff, validateSpec } from './spec.js';
+// eval sync writes the positive fixture plan.js generates from the rules.
+import * as planner from './plan.js';
 
 const HELPER = readFileSync(path.join(ROOT, 'skills/write-eval/assets/genesis.sh'), 'utf8');
-const TEMPLATE_MARK = 'GENESIS_EDD_TEMPLATE';
+export const TEMPLATE_MARK = 'GENESIS_EDD_TEMPLATE';
 const TRACE_HELPER = 'tests/trace.py';
 const TRACE_CONFIG = 'tests/trace-input.json';
 const TRACE_ENTRY = '#!/bin/sh\nexec python3 -I "$(dirname "$0")/trace.py"\n';
 const traceHelper = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets/trace.py'), 'utf8');
+// The shipped check library, which a package of checks.json 1.2 holds beside
+// the helper and which judges its checks' rules.
+const CHECKS_HELPER = 'tests/checks.py';
+const checksHelper = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets/checks.py'), 'utf8');
+// The shipped stand-in server, which the kit holds once it has stand-in
+// configs, one per service, under standins/.
+const STANDIN_SERVER = 'environment/standin.py';
+const STANDIN_SHOWN = `.genesis/edd/harness/${STANDIN_SERVER}`;
+const standinServer = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets/standin.py'), 'utf8');
 const MODES = ['live', 'frozen', 'simulated'];
 const RESULTS = ['pass', 'fail', 'unknown'];
 // checks.json 1.1 binds each check to the THEN or AND line it verifies; 1.0
-// is still read, under its own rules.
-const VERSIONS = ['1.0', '1.1'];
+// is still read, under its own rules. 1.2 adds rules, which the shipped check
+// library judges, and the journey package, one for the user's whole goal.
+const VERSIONS = ['1.0', '1.1', '1.2'];
+// The versions whose checks bind THEN lines.
+const LINE_VERSIONS = ['1.1', '1.2'];
+// The folder of the journey package, and why a scenario may be out of its
+// scope: a branch (a failure, an alternative path, error handling) is not
+// walked by the happy path.
+const JOURNEY = 'journey';
+const OUT_OF_SCOPE_REASONS = ['branch'];
+// Where the Spec observes a THEN or AND line (its EVIDENCE marker): a
+// service, reply (only the program's answer) or human (only a person can
+// judge it). A human line is the user's, never a check.
+const EVIDENCE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// A field of the program's JSON reply an EVIDENCE reply names: a dotted path,
+// digits for list positions.
+const REPLY_FIELD = /^[^\s.]+(?:\.[^\s.]+)*$/;
+const HUMAN = 'human';
+const HUMAN_REASON = 'only a person can judge this (Spec EVIDENCE human)';
 // Who wrote a fixture: the package's author, a reviewer who wrote it from the
 // scenario without reading the verifier, or the author doing that review alone.
 const ORIGINS = ['author', 'review', 'self-review'];
@@ -193,6 +221,21 @@ function harnessSettings(directory) {
   return { agent: nonempty(harness?.agent) ? harness.agent : null, model: nonempty(harness?.model) ? harness.model : null };
 }
 
+// The form every non-empty line of instruction.md takes for the kit's
+// adapter: harness.json's instruction_line, a regular expression.
+// { form } (null when it names none), or { problem } when it is no valid one.
+export function instructionForm(kit) {
+  let harness = null;
+  try { harness = readJSON(path.join(kit, 'harness.json')); } catch { return { form: null }; }
+  if (harness?.instruction_line === undefined) return { form: null };
+  try {
+    if (typeof harness.instruction_line !== 'string' || !harness.instruction_line) throw new Error('it is no text');
+    return { form: new RegExp(harness.instruction_line) };
+  } catch (error) {
+    return { form: null, problem: `the kit's harness.json instruction_line is no regular expression (${error.message})` };
+  }
+}
+
 // The kit files no `eval check` proof rests on: harness.json, which names the
 // evaluated agent and its model, and the adapter modules at the kit's root
 // that Harbor imports for that agent. Fixtures and the probe run agents of
@@ -244,15 +287,24 @@ const sharedIn = (directory) => {
 // Whether a file of verifier/, by its path there, is one a package uses.
 const sharedCovers = (shared, relative) => shared === null || shared.some((entry) => relative === entry || relative.startsWith(`${entry}/`));
 
+// Whether a file of the kit, by its path there, is one a package rests on:
+// every file but the modules of verifier/ its shared list leaves out. A
+// module it does not list is not copied into the package (writeShared), so
+// the package cannot run it, and an edit to it changes nothing the package
+// rests on.
+export function kitScope(directory) {
+  const shared = sharedIn(directory);
+  return (relative) => !relative.startsWith('verifier/') || sharedCovers(shared, relative.slice('verifier/'.length));
+}
+
 // The kit as one package's digests count it: the whole kit for a package
 // that lists no shared modules; for one that does, the kit without the files
-// of verifier/ it does not list. A module it does not list is not copied
-// into the package (writeShared), so the package cannot run it, and an edit
-// to it changes nothing the package rests on.
+// of verifier/ it does not list (kitScope).
 function kitOf(kit, directory) {
   const shared = sharedIn(directory);
   if (shared === null) return kit;
-  const entries = kit.entries.filter(({ relative }) => !relative.startsWith('verifier/') || sharedCovers(shared, relative.slice('verifier/'.length)));
+  const rests = kitScope(directory);
+  const entries = kit.entries.filter(({ relative }) => rests(relative));
   return { ...kit, lines: entries.map(({ line }) => line), entries,
     verifier: kit.verifier.filter((line) => sharedCovers(shared, line.slice(0, line.lastIndexOf('\n')))) };
 }
@@ -1158,9 +1210,27 @@ const scenariosOf = (handoff) => handoff.requirements.flatMap((requirement) =>
     requirement: requirement.id, requirement_name: requirement.name, statement: requirement.statement ?? '', state: requirement.state ?? null, ...scenario,
   })));
 const scenarioKey = (scenario) => `${scenario?.requirement}\n${scenario?.name}`;
-// A package is matched to its scenario by the requirement and name its
-// checks.json gives.
-const namesScenario = (checks) => record(checks?.scenario) && nonempty(checks.scenario.requirement) && nonempty(checks.scenario.name);
+const namedEntry = (entry) => record(entry) && nonempty(entry.requirement) && nonempty(entry.name);
+const nameOf = ({ requirement, name }) => ({ requirement, name });
+// The scenarios a package is written for, by the requirement and name its
+// checks.json gives: its scenario, or, in a journey package, those on its
+// journey, in the order the user walks them. [{ requirement, name }].
+export function scenariosNamed(checks) {
+  if (Array.isArray(checks?.journey)) return checks.journey.filter(namedEntry).map(nameOf);
+  return namedEntry(checks?.scenario) ? [nameOf(checks.scenario)] : [];
+}
+// The scenarios a journey package leaves out of its scope by design: never
+// packaged, never a gap. [{ requirement, name }].
+const outOfScope = (checks) => (Array.isArray(checks?.journey) && Array.isArray(checks.out_of_scope) ? checks.out_of_scope.filter(namedEntry).map(nameOf) : []);
+const namesScenario = (checks) => scenariosNamed(checks).length > 0;
+// The lines a package leaves to the user, each { then, reason }: those of
+// scenario.manual, or of each journey entry's manual.
+export const manualEntries = (checks) => (Array.isArray(checks?.journey) ? checks.journey : [checks?.scenario])
+  .flatMap((entry) => (record(entry) && Array.isArray(entry.manual) ? entry.manual : []));
+// The digest of the scenarios a journey walks, in order, from each one's
+// scenarioDigest: two exports that give it the same ask the same of the
+// journey. found gives { requirement, scenario } for each.
+const journeyDigest = (found) => digest(canonical(found.map((entry) => scenarioDigest(entry.requirement, entry.scenario))));
 
 // The text of a scenario as a package is bound to it: its requirement's id,
 // name and statement, and the scenario's name and every GIVEN, WHEN and THEN
@@ -1177,7 +1247,7 @@ export function scenarioDigest(requirement, scenario) {
 
 // A scenario of a handoff by its requirement and name: { requirement,
 // scenario } or null.
-function findScenario(handoff, requirementId, name) {
+export function findScenario(handoff, requirementId, name) {
   const requirement = (Array.isArray(handoff?.requirements) ? handoff.requirements : []).find((entry) => entry?.id === requirementId);
   const scenario = (Array.isArray(requirement?.scenarios) ? requirement.scenarios : []).find((entry) => entry?.name === name);
   return requirement && scenario ? { requirement, scenario } : null;
@@ -1253,12 +1323,16 @@ function specBlocked(gaps, needs = 'the current exported Spec') {
 }
 
 // Each scenario of the Spec with the folders of the packages whose
-// checks.json names it.
+// checks.json names it: as its scenario, on its journey, or out of its
+// journey's scope.
 function packagesOf(root, handoff) {
   const scenarios = scenariosOf(handoff);
   const owners = new Map(scenarios.map((item) => [scenarioKey(item), []]));
   for (const item of readCases(root)) {
-    if (namesScenario(item.checks)) owners.get(scenarioKey(item.checks.scenario))?.push(item.id);
+    for (const named of [...scenariosNamed(item.checks), ...outOfScope(item.checks)]) {
+      const owner = owners.get(scenarioKey(named));
+      if (owner && !owner.includes(item.id)) owner.push(item.id);
+    }
   }
   return scenarios.map((item) => ({ ...item, packages: owners.get(scenarioKey(item)) }));
 }
@@ -1289,8 +1363,9 @@ function freeCase(root, id) {
   return `${stem}-s${index}`;
 }
 
-// The scenarios of the frozen Spec that no package names yet: what `eval new`
-// writes, unless a folder whose checks.json names no scenario may be theirs.
+// The scenarios of the frozen Spec that no package names yet, on a journey or
+// out of its scope included: what `eval new` writes, unless a folder whose
+// checks.json names no scenario may be theirs.
 export function unpackagedScenarios(repo, name, handoff) {
   return packagesOf(path.join(eddDirectory(repo, name), 'evals'), handoff).filter((item) => !item.packages.length)
     .map((item) => ({ requirement: item.requirement, name: item.name }));
@@ -1304,11 +1379,11 @@ export function requireSpec(repo, name, stage = null) {
   return handoff;
 }
 
-const taskToml = (name, item) => `schema_version = "1.4"
+const taskToml = (name, folder, description) => `schema_version = "1.4"
 
 [task]
-name = "genesis-edd/${name}--${item.case}"
-description = ${JSON.stringify(`${item.requirement} ${item.requirement_name}: ${item.name}`)}
+name = "genesis-edd/${name}--${folder}"
+description = ${JSON.stringify(description)}
 
 [verifier]
 timeout_sec = 600.0
@@ -1326,7 +1401,7 @@ build_timeout_sec = 600.0
 // remote service, a model included, decides its result. task.toml stays
 // public, since Harbor's egress sidecar would take over every service without
 // network settings of its own.
-const sealedCompose = `# The evaluated program runs without network access, so no remote service,
+export const sealedCompose = `# The evaluated program runs without network access, so no remote service,
 # a model included, can decide its result. Add environment/Dockerfile, or a
 # build for main, to make the environment. With stand-in services, give every
 # service only networks declared internal: true instead of network_mode: none,
@@ -1336,10 +1411,19 @@ services:
     network_mode: none
 `;
 
+const setupLines = (item) => [...item.given.map((line) => `GIVEN ${line}`), ...item.when.map((line) => `WHEN ${line}`)].join('\n');
 const instruction = (item) => `<!-- ${TEMPLATE_MARK}: replace this file with the exact input the evaluated agent receives.
 Trigger this scenario; do not mention checks, expected results or scoring.
 
-${[...item.given.map((line) => `GIVEN ${line}`), ...item.when.map((line) => `WHEN ${line}`)].join('\n')}
+${setupLines(item)}
+-->
+`;
+// The journey package's input: the user's whole goal, walked through every
+// scenario on the journey in order.
+const journeyInstruction = (items) => `<!-- ${TEMPLATE_MARK}: replace this file with the exact input the evaluated agent receives.
+Give the user's whole goal, so that the agent walks every scenario below in this order; do not mention checks, expected results or scoring.
+
+${items.map((item) => `${item.requirement} "${item.name}":\n${setupLines(item)}`).join('\n\n')}
 -->
 `;
 
@@ -1415,13 +1499,20 @@ ${checks.map((check) => `gate ${check.id} unknown "not implemented: ${check.expe
 finish
 `;
 
-// Writes the shipped helper and a copy of the kit's verifier/ folder into a
-// package's tests/: of the modules its checks.json lists in shared, when it
-// lists them (sharedOf), else of the whole folder.
+// Whether a package holds the shipped check library: one of checks.json 1.2.
+function shipsChecks(directory) {
+  try { return readJSON(path.join(directory, 'tests/checks.json'))?.schema_version === '1.2'; } catch { return false; }
+}
+
+// Writes the shipped helper, the shipped check library for a package of
+// checks.json 1.2, and a copy of the kit's verifier/ folder into a package's
+// tests/: of the modules its checks.json lists in shared, when it lists them
+// (sharedOf), else of the whole folder.
 function writeShared(directory, kit) {
   const tests = path.join(directory, 'tests');
   mkdirSync(tests, { recursive: true });
   writeFileSync(path.join(tests, 'genesis.sh'), HELPER);
+  if (shipsChecks(directory)) writeFileSync(path.join(directory, CHECKS_HELPER), checksHelper());
   const target = path.join(tests, 'shared');
   rmSync(target, { recursive: true, force: true });
   const shared = path.join(kit, 'verifier');
@@ -1436,7 +1527,33 @@ function writeShared(directory, kit) {
   }
 }
 
-// One package per scenario of the Spec that has none yet. What an existing
+// Writes a new package: task.toml, the sealed docker-compose.yaml, the input,
+// tests/checks.json, the shared code and the skeleton tests/test.sh, with one
+// gating check per THEN or AND line: then names the line, and expect starts as
+// its text until the author makes it concrete.
+function writePackage(directory, { task, input, declared, kit, traceInput }) {
+  mkdirSync(path.join(directory, 'tests'), { recursive: true });
+  mkdirSync(path.join(directory, 'environment'), { recursive: true });
+  writeFileSync(path.join(directory, 'task.toml'), task, { flag: 'wx' });
+  writeFileSync(path.join(directory, 'environment/docker-compose.yaml'), sealedCompose, { flag: 'wx' });
+  writeFileSync(path.join(directory, 'instruction.md'), input, { flag: 'wx' });
+  writeJSON(path.join(directory, 'tests/checks.json'), declared);
+  writeShared(directory, kit);
+  if (traceInput) writeTracePackage(directory, traceInput, declared.checks);
+  writeFileSync(path.join(directory, 'tests/test.sh'), traceInput ? TRACE_ENTRY : testScript(declared.checks), { flag: 'wx' });
+  chmodSync(path.join(directory, 'tests/test.sh'), 0o755);
+}
+
+// One package per scenario of the Spec that has none yet, or, with journey,
+// the journey package: one end-to-end package for the user's whole goal, in
+// evals/journey, with every scenario of the Spec on its journey, in the
+// Spec's order, and one gating check per THEN or AND line of each. The lead
+// orders the journey as the user walks it and moves each branch scenario
+// (a failure, an alternative path, error handling) and its checks to
+// out_of_scope. When the Spec marks its scenarios, those marked PATH branch
+// start out of scope, a line marked EVIDENCE human starts on its scenario's
+// manual list, and each check carries its line's EVIDENCE (and, for reply,
+// the reply fields it names as reply_fields). What an existing
 // package owns is never rewritten, the shipped helper and the kit's shared
 // verifier code included: `eval sync` brings those in line, and out_of_line
 // names the packages where they differ. A folder whose checks.json names no
@@ -1450,9 +1567,11 @@ function writeShared(directory, kit) {
 // an export. When the Spec is exported, draft changes nothing.
 export function newEval(repo, name, options = {}) {
   const traceInput = options.traceInput;
+  const journey = options.journey === true;
   if (traceInput !== undefined && !validTracePath(traceInput)) {
     throw new Error('--trace-input requires an absolute normalized container file path for trusted evidence, outside the agent and verifier log directories.');
   }
+  if (traceInput !== undefined && journey) throw new Error('--trace-input writes one trace package per scenario, and --journey one package for the whole journey: give one of them.');
   const frozen = frozenSpec(repo, name);
   const warnings = [];
   let source = frozen.handoff ? { id: frozen.handoff.id, handoff: frozen.handoff.handoff, draft: false } : null;
@@ -1478,52 +1597,87 @@ export function newEval(repo, name, options = {}) {
   mkdirSync(kit, { recursive: true });
   if (!existsSync(path.join(kit, 'PROJECT.md'))) writeFileSync(path.join(kit, 'PROJECT.md'), projectNotes);
   const created = [];
-  const kept = [];
+  const kept = new Set();
   const skipped = [];
-  for (const scenario of plan) {
-    if (scenario.packages.length) { kept.push(...scenario.packages); continue; }
-    const folders = unclaimed.get(stemOf(scenario.requirement)) ?? [];
-    if (folders.length) { skipped.push({ requirement: scenario.requirement, name: scenario.name, folders }); continue; }
-    const item = { ...scenario, case: freeCase(root, scenario.case) };
-    const directory = path.join(root, item.case);
-    // One check per THEN or AND line: then names the line, and expect starts
-    // as its text until the author makes it concrete.
-    const checks = item.then.map((line, index) => ({ id: `c${index + 1}`, intent: item.requirement, then: line, expect: line, role: 'gating' }));
-    mkdirSync(path.join(directory, 'tests'), { recursive: true });
-    mkdirSync(path.join(directory, 'environment'), { recursive: true });
-    writeFileSync(path.join(directory, 'task.toml'), taskToml(name, item), { flag: 'wx' });
-    writeFileSync(path.join(directory, 'environment/docker-compose.yaml'), sealedCompose, { flag: 'wx' });
-    const input = traceInput ? `${item.when.join('\n')}\n` : instruction(item);
-    writeFileSync(path.join(directory, 'instruction.md'), input, { flag: 'wx' });
-    writeShared(directory, kit);
-    if (traceInput) writeTracePackage(directory, traceInput, checks);
-    writeFileSync(path.join(directory, 'tests/test.sh'), traceInput ? TRACE_ENTRY : testScript(checks), { flag: 'wx' });
-    chmodSync(path.join(directory, 'tests/test.sh'), 0o755);
-    writeJSON(path.join(directory, 'tests/checks.json'), {
-      schema_version: '1.1', status: 'confirmed',
-      spec_ref: { id: name, sha256: source.id, ...(source.draft ? { draft: true } : {}),
-        scenario_sha256: scenarioDigest({ id: item.requirement, name: item.requirement_name, statement: item.statement }, item) },
-      scenario: { requirement: item.requirement, name: item.name, manual: [] },
-      dependencies: [],
-      checks,
-      fixtures: [],
+  // A journey package records no scenario digest: the lead edits its journey.
+  const specRef = (scenarioSha) => ({ id: name, sha256: source.id, ...(source.draft ? { draft: true } : {}), ...(scenarioSha ? { scenario_sha256: scenarioSha } : {}) });
+  const requirementOf = (item) => ({ id: item.requirement, name: item.requirement_name, statement: item.statement });
+  // The Spec's markers: a scenario marked PATH branch is out of the journey's
+  // scope, a line marked EVIDENCE human is the user's, and any other EVIDENCE
+  // is where a line's check reads: reply with the paths of the reply's fields
+  // that show the result keeps them as reply_fields. Without markers every
+  // scenario is walked.
+  const marked = plan.some((item) => item.path !== undefined || Array.isArray(item.evidence));
+  const walked = plan.filter((item) => item.path !== 'branch');
+  const evidenceOf = (item, index) => {
+    const given = Array.isArray(item.evidence) ? item.evidence[index] : null;
+    const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
+    return evidence ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
+  };
+  if (journey && existsSync(path.join(root, JOURNEY))) kept.add(JOURNEY);
+  else if (journey) {
+    const checks = walked.flatMap((item) => item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? []
+      : [{ intent: item.requirement, then: line, expect: line, role: 'gating', ...evidenceOf(item, index) }])))
+      .map((check, index) => ({ id: `c${index + 1}`, ...check }));
+    writePackage(path.join(root, JOURNEY), {
+      task: taskToml(name, JOURNEY, `The user's journey: ${walked.map((item) => `${item.requirement} ${item.name}`).join('; ')}`),
+      input: journeyInstruction(walked), kit,
+      declared: {
+        schema_version: '1.2', status: 'confirmed',
+        spec_ref: specRef(null),
+        journey: walked.map((item) => ({ requirement: item.requirement, name: item.name,
+          manual: item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? [{ then: line, reason: HUMAN_REASON }] : [])) })),
+        out_of_scope: plan.filter((item) => item.path === 'branch').map((item) => ({ requirement: item.requirement, name: item.name, reason: 'branch' })),
+        dependencies: [],
+        checks,
+        fixtures: [],
+      },
     });
-    created.push(item.case);
+    created.push(JOURNEY);
+  } else {
+    for (const scenario of plan) {
+      if (scenario.packages.length) { scenario.packages.forEach((id) => kept.add(id)); continue; }
+      // A journey folder that names no scenario may hold any of them.
+      const folders = [...(unnamed.includes(JOURNEY) ? [JOURNEY] : []), ...(unclaimed.get(stemOf(scenario.requirement)) ?? [])];
+      if (folders.length) { skipped.push({ requirement: scenario.requirement, name: scenario.name, folders }); continue; }
+      const item = { ...scenario, case: freeCase(root, scenario.case) };
+      writePackage(path.join(root, item.case), {
+        task: taskToml(name, item.case, `${item.requirement} ${item.requirement_name}: ${item.name}`),
+        input: traceInput ? `${item.when.join('\n')}\n` : instruction(item), kit, traceInput,
+        declared: {
+          schema_version: '1.1', status: 'confirmed',
+          spec_ref: specRef(scenarioDigest(requirementOf(item), item)),
+          scenario: { requirement: item.requirement, name: item.name, manual: [] },
+          dependencies: [],
+          checks: item.then.map((line, index) => ({ id: `c${index + 1}`, intent: item.requirement, then: line, expect: line, role: 'gating' })),
+          fixtures: [],
+        },
+      });
+      created.push(item.case);
+    }
   }
   if (source.draft && created.length && !existsSync(draftFile(repo, name, source.id))) writeJSON(draftFile(repo, name, source.id), source.handoff);
-  const outOfLine = [...new Set(sharedCodeMismatches(repo, name, kept).map((entry) => entry.case))];
+  const outOfLine = [...new Set(sharedCodeMismatches(repo, name, [...kept]).map((entry) => entry.case).filter(Boolean))];
   const ignored = ignoredArtifacts(repo, name).warning;
   if (ignored) warnings.push(ignored);
+  // What the Spec's markers leave to the lead: scenarios without PATH, and
+  // lines on the journey without EVIDENCE.
+  const pathless = plan.filter((item) => item.path === undefined).length;
+  const unsourced = walked.reduce((count, item) => count + item.then.filter((line, index) => !evidenceOf(item, index).evidence).length, 0);
   return {
-    change: name, spec: source.id, draft: source.draft, directory: root, kit, created, kept, skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
-    note: traceInput
+    change: name, spec: source.id, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
+    note: journey && marked
+      ? `${created.length ? 'The journey package' : 'The journey package is there already and was not rewritten. It'} follows the Spec's markers: the scenarios marked PATH success or not marked are on its journey, in the Spec's order, and those marked branch are out_of_scope with reason branch. Each THEN or AND line on the journey has a gating check carrying the Spec's EVIDENCE as evidence (the reply fields an EVIDENCE reply names as reply_fields, which its reply rule reads besides exit_status and signal), but a line marked human, which its scenario's manual lists for the user.${pathless || unsourced ? ` The Spec leaves ${[pathless ? `${pathless} scenario${pathless === 1 ? '' : 's'} without PATH` : '', unsourced ? `${unsourced} line${unsourced === 1 ? '' : 's'} without EVIDENCE` : ''].filter(Boolean).join(' and ')} for the lead to decide: a branch scenario moves with its checks to out_of_scope, and a line only a person can judge moves to its scenario's manual list.` : ''} Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed.${source.draft ? ' It is bound to the Spec draft: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.' : ''}`
+      : journey
+      ? `${created.length ? 'The journey package' : 'The journey package is there already and was not rewritten. It'} lists every scenario of the Spec on its journey, in the Spec's order, with one gating check per THEN or AND line of each, whose then names the line and whose expect starts as its text. Order journey as the user walks the goal, each requirement's success path, and move every branch scenario (a failure, an alternative path, error handling) with its checks to out_of_scope with reason branch: those are neither packaged nor reported as gaps. Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed.${source.draft ? ' It is bound to the Spec draft: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.' : ''}`
+      : traceInput
       ? `Read each created package's tests/assess.py for its Spec check IDs and requirements. Implement evaluate(trace) there, returning {check_id: ("pass" | "fail" | "unknown", evidence_string)}. The caller supplies read-only JSON at ${traceInput}. The assigned environment, input reader, verdicts and output formats are generated. An agent adapter is separate from trace grading.`
       : `Each new package has one gating check per THEN or AND line, whose then names the line and whose expect starts as its text. Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed, and its environment is finished once environment/Dockerfile or a build for main is added. No Task.md is written.${source.draft ? ' The new packages are bound to the Spec draft: they can be validated and proved, and nothing confirms, baselines or runs them until they are bound to an export.' : ''}`,
     suggestion: { command: ['eval', 'validate', name, '--repo', repo], why: 'lists what each package still needs before it can run' },
   };
 }
 
-function readCases(root) {
+export function readCases(root) {
   if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory())
     .sort((a, b) => a.name.localeCompare(b.name)).map((entry) => {
@@ -1535,14 +1689,21 @@ function readCases(root) {
     });
 }
 
+// Whether the kit holds the shipped stand-in server: once it has a stand-in
+// config under standins/, or a copy of the server already.
+const kitStandins = (kit) => existsSync(path.join(kit, STANDIN_SERVER)) || ownFiles(path.join(kit, 'standins')).some((file) => file.endsWith('.json'));
+
 // Where the code a package shares with every other one differs from the
 // shipped copies: tests/genesis.sh against the helper this release ships,
-// tests/shared/ against the kit's verifier/ folder, or against the modules
-// of it the package lists in shared (sharedOf), and any genesis.sh or
-// shared/ under a step's tests/, which Harbor lays over tests/ for that step.
-// [{ case, file, expected, actual }]: file relative to the package, expected
-// and actual its digests, null where there should be no file or is none.
-// Read-only.
+// tests/checks.py, in a package of checks.json 1.2, against the check
+// library it ships, tests/shared/ against the kit's verifier/ folder, or
+// against the modules of it the package lists in shared (sharedOf), and any
+// genesis.sh, shared/ or such checks.py under a step's tests/, which Harbor
+// lays over tests/ for that step. [{ case, file, expected, actual }]: file
+// relative to the package, expected and actual its digests, null where there
+// should be no file or is none. The kit's copy of the shipped stand-in
+// server, which every package's stand-ins run, comes first when it differs,
+// with case null and file its path in the project. Read-only.
 export function sharedCodeMismatches(repo, name, ids) {
   const root = path.join(eddDirectory(repo, name), 'evals');
   const verifier = path.join(kitDirectory(repo), 'verifier');
@@ -1551,10 +1712,21 @@ export function sharedCodeMismatches(repo, name, ids) {
   const shipped = digest(HELPER);
   const kit = byFile(verifier);
   const found = [];
+  if (kitStandins(kitDirectory(repo))) {
+    const expected = digest(standinServer());
+    const actual = read(path.join(kitDirectory(repo), STANDIN_SERVER));
+    if (actual !== expected) found.push({ case: null, file: STANDIN_SHOWN, expected, actual });
+  }
   for (const id of ids ?? []) {
     const directory = path.join(root, id);
     const helper = read(path.join(directory, 'tests/genesis.sh'));
     if (helper !== shipped) found.push({ case: id, file: 'tests/genesis.sh', expected: shipped, actual: helper });
+    const ships = shipsChecks(directory);
+    if (ships) {
+      const expected = digest(checksHelper());
+      const actual = read(path.join(directory, CHECKS_HELPER));
+      if (actual !== expected) found.push({ case: id, file: CHECKS_HELPER, expected, actual });
+    }
     if (tracePackage(directory)) {
       const expected = digest(traceHelper());
       const actual = read(path.join(directory, TRACE_HELPER));
@@ -1573,7 +1745,9 @@ export function sharedCodeMismatches(repo, name, ids) {
       const tests = path.join(directory, 'steps', step, 'tests');
       for (const file of ownFiles(tests)) {
         const relative = relativeOf(tests, file);
-        if (relative === 'genesis.sh' || relative.startsWith('shared/')) found.push({ case: id, file: `steps/${step}/tests/${relative}`, expected: null, actual: read(file) });
+        if (relative === 'genesis.sh' || relative.startsWith('shared/') || (ships && relative === 'checks.py')) {
+          found.push({ case: id, file: `steps/${step}/tests/${relative}`, expected: null, actual: read(file) });
+        }
       }
     }
   }
@@ -1627,16 +1801,442 @@ function unlistedShared(directory, verifier, files, listed) {
   return [...found].filter((file) => !file.split('/').includes('__pycache__')).sort();
 }
 
+// The kit's stand-in config of each service, read once: { config, fields }
+// or { problem }. fields are the field names the stand-in shows
+// (serviceFields), with those of the package's seed data when directory, the
+// package's folder, is given.
+function standinReader(kit, directory = null) {
+  const found = new Map();
+  return (service) => {
+    if (!found.has(service)) {
+      const file = path.join(kit, 'standins', `${service}.json`);
+      const shown = `.genesis/edd/harness/standins/${service}.json`;
+      let entry;
+      try { entry = { config: readJSON(file) }; } catch (error) {
+        entry = { problem: isFile(file) ? `the kit's stand-in config of ${service}, ${shown}, cannot be read (${error.message})`
+          : `${service} has no stand-in config in the kit (${shown}): a rule reads the ledger of a stand-in the kit configures` };
+      }
+      if (record(entry.config)) {
+        let seed = null;
+        try { seed = directory ? readJSON(path.join(directory, SEEDS, `${service}.json`)) : null; } catch { /* no seed data */ }
+        entry.fields = serviceFields([entry.config, ...(record(seed) ? [seed] : [])]);
+      }
+      found.set(service, entry);
+    }
+    return found.get(service);
+  };
+}
+
+// A recipe: a check names an operation of a kit stand-in config instead of
+// writing its rule, {"op": "<service>.<operation>", "args": {...}}. The
+// operation gives its params, each with what it is ("(optional)", or
+// "(optional; ...)", in one that may be left out), the rule that covers every form the protocol
+// allows for its effect, and one request a correct program sends, both with
+// {param} placeholders.
+const RECIPE_OP = /^([a-z0-9][a-z0-9_-]*)\.([A-Za-z0-9_-]+)$/;
+const optionalParam = (description) => typeof description === 'string' && /\(optional\b/i.test(description);
+const DROPPED = Symbol('dropped');
+
+// value with every {param} placeholder filled from args, in keys too. A
+// string that is one placeholder takes the arg's JSON value; inside a longer
+// string the arg is written as text. Any other {name}, such as a path
+// segment the stand-in binds, stays. A param args leave out drops a key or a
+// list item that is its placeholder, and, in a rule, every where entry that
+// names it in its field or its condition; elsewhere its placeholder becomes
+// empty text.
+function fillPlaceholders(value, params, args, rule) {
+  const absent = (name) => Object.hasOwn(params, name) && !Object.hasOwn(args, name);
+  const names = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]);
+  const mentions = (item) => (typeof item === 'string' ? names(item).some(absent)
+    : Array.isArray(item) ? item.some(mentions) : record(item) && Object.entries(item).some(([key, entry]) => mentions(key) || mentions(entry)));
+  const text = (item) => item.replace(/\{(\w+)\}/g, (whole, name) => (!Object.hasOwn(params, name) ? whole : absent(name) ? ''
+    : typeof args[name] === 'string' ? args[name] : JSON.stringify(args[name])));
+  const fill = (item, where = false) => {
+    if (typeof item === 'string') {
+      const name = item.match(/^\{(\w+)\}$/)?.[1];
+      if (!name || !Object.hasOwn(params, name)) return text(item);
+      return absent(name) ? DROPPED : structuredClone(args[name]);
+    }
+    if (Array.isArray(item)) return item.map((entry) => fill(entry)).filter((entry) => entry !== DROPPED);
+    if (!record(item)) return item;
+    return Object.fromEntries(Object.entries(item).filter(([key, entry]) => !(where && (mentions(key) || mentions(entry))))
+      .map(([key, entry]) => [text(key), fill(entry, rule && key === 'where')]).filter(([, entry]) => entry !== DROPPED));
+  };
+  const filled = fill(value);
+  return filled === DROPPED ? null : filled;
+}
+
+// A recipe expanded from the kit's stand-in configs (standin gives each
+// service's, as standinReader does): { service, operation, rule, request,
+// problems: [text] }, rule and request null when a problem is found.
+function recipeOf(recipe, standin) {
+  const refused = (text, found = {}) => ({ service: null, operation: null, ...found, rule: null, request: null, problems: [text] });
+  if (!record(recipe) || Object.keys(recipe).some((key) => !['op', 'args'].includes(key))) {
+    return refused('recipe is {"op": "<service>.<operation>", "args": {...}}: an operation of a stand-in config in the kit\'s standins/ and the values of its params.');
+  }
+  const [, service, operation] = (typeof recipe.op === 'string' && recipe.op.match(RECIPE_OP)) || [];
+  if (!service) return refused(`recipe.op ${JSON.stringify(recipe.op ?? null)} is no "<service>.<operation>", such as "slack.post_message".`);
+  const found = standin(service);
+  if (found.problem) return refused(`recipe.op ${recipe.op}: ${found.problem}.`);
+  const operations = record(found.config?.operations) ? found.config.operations : {};
+  const op = operations[operation];
+  if (!record(op) || !record(op.rule)) {
+    const known = Object.keys(operations);
+    return refused(`recipe.op ${recipe.op}: the kit's stand-in config of ${service} has no operation ${operation}${known.length ? `; its operations are ${known.join(', ')}` : ', and no operations'}.`, { service });
+  }
+  if (recipe.args !== undefined && !record(recipe.args)) return refused(`recipe.args maps each param of ${recipe.op} to its value.`, { service, operation });
+  const params = record(op.params) ? op.params : {};
+  const args = recipe.args ?? {};
+  const shown = (keys) => keys.map((key) => `${key} (${params[key]})`).join(', ');
+  const missing = Object.keys(params).filter((key) => !optionalParam(params[key]) && !Object.hasOwn(args, key));
+  const unknown = Object.keys(args).filter((key) => !Object.hasOwn(params, key));
+  const problems = [
+    ...(missing.length ? [`recipe ${recipe.op} needs ${shown(missing)}.`] : []),
+    ...(unknown.length ? [`recipe ${recipe.op} has no param ${unknown.join(', ')}; its params are ${Object.keys(params).length ? shown(Object.keys(params)) : 'none'}.`] : []),
+  ];
+  if (problems.length) return { service, operation, rule: null, request: null, problems };
+  return { service, operation, rule: fillPlaceholders(op.rule, params, args, true),
+    request: record(op.request) ? sentRequest(fillPlaceholders(op.request, params, args, false)) : null, problems: [] };
+}
+
+// A filled request as a correct program sends it: {"$base64url": text}
+// becomes the base64url of the text, without padding (a Gmail message), and
+// the path is percent-encoded but for / and a %XX already there, since an arg
+// may hold a space or a colon; the stand-in and checks.py decode it again.
+function sentRequest(request) {
+  const encoded = (value) => (Array.isArray(value) ? value.map(encoded)
+    : record(value) && Object.keys(value).length === 1 && typeof value.$base64url === 'string' ? Buffer.from(value.$base64url, 'utf8').toString('base64url')
+      : record(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encoded(item)])) : value);
+  const sent = encoded(request);
+  if (typeof sent.path !== 'string') return sent;
+  const [route, ...query] = sent.path.split('?');
+  return { ...sent, path: [route.replace(/%(?![0-9A-Fa-f]{2})|[^A-Za-z0-9\-._~%/]/gu, (char) => encodeURIComponent(char)), ...query].join('?') };
+}
+
+// A recipe expanded from the kit's stand-in configs of the project (recipeOf).
+export const expandRecipe = (repo, recipe) => recipeOf(recipe, standinReader(kitDirectory(repo)));
+
+// The parts workers write in parallel, one per group of scenarios, in the
+// package's parts/ folder as <n>.json, n the group's number from 1:
+//   {"rules": {"c3": rule | {"recipe": {...}}},
+//    "manual": [{"check": "c7", "reason": "why only a person can judge its line"}],
+//    "seed": {"<service>": {"<collection>": [items]}},
+//    "instruction": "the user's words for the group's scenarios"}
+// `eval sync` merges them in group order; they stay as the source.
+const PARTS = 'parts';
+const PART_FIELDS = ['rules', 'manual', 'seed', 'instruction'];
+// A package's seed data, one file per stand-in, merged after the kit's config.
+const SEEDS = 'environment/standins';
+const partFiles = (directory) => {
+  const folder = path.join(directory, PARTS);
+  return ownFiles(folder).filter((file) => path.dirname(file) === folder && file.endsWith('.json'));
+};
+
+// The field that keys a collection's items: the key of the first route on it
+// that names one, the package's seed routes first, as the stand-in tries
+// them, or id.
+const keyField = (configs, collection) => configs.flatMap((config) => (Array.isArray(config?.routes) ? config.routes : []))
+  .find((route) => record(route) && route.collection === collection && nonempty(route.key))?.key ?? 'id';
+
+// What merging a package's parts gives, without writing anything: checks, its
+// checks.json with each part's rules and recipes set on their checks, each
+// recipe expanded into its check's rule, and each check a part leaves to the
+// user removed, from the fixtures' expectations too, its line moved to the
+// manual lines of its scenario with the part's reason and the check's id (a
+// part that names the check in its rules again brings it back); seeds, [{ file, config }], the seed file of each
+// service a part seeds, each collection a part names holding the parts'
+// items, concatenated in group order; instruction, the parts' instructions
+// joined in group order, or null when no part gives one. A package without
+// parts still gets its recipes expanded. problems: [{ part, check, text,
+// recipe }], part and check null where there is none, recipe true for a
+// recipe that cannot be expanded.
+function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
+  const problems = [];
+  const problem = (part, check, text, recipe = false) => problems.push({ part, check, text, ...(recipe ? { recipe } : {}) });
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const files = partFiles(directory);
+  if (files.length && checks.schema_version !== '1.2') problem(PARTS, null, 'parts belong to a package of checks.json 1.2, whose checks hold rules.');
+  const { form } = instructionForm(kitDirectory(repo));
+  const parts = [];
+  for (const file of checks.schema_version === '1.2' ? files : []) {
+    const shown = relativeOf(directory, file);
+    if (leftOut.has(shown)) continue;
+    const number = path.basename(file, '.json');
+    if (!/^[1-9]\d*$/.test(number)) { problem(shown, null, 'a part is named <n>.json, n the number of its group from 1.'); continue; }
+    let part;
+    try { part = readJSON(file); } catch (error) { problem(shown, null, `it cannot be read (${error.message.split('\n')[0]}).`); continue; }
+    if (!record(part)) { problem(shown, null, `a part is a JSON object with ${PART_FIELDS.join(', ')}.`); continue; }
+    const extra = Object.keys(part).filter((key) => !PART_FIELDS.includes(key));
+    if (extra.length) problem(shown, null, `${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field of a part, which has ${PART_FIELDS.join(', ')}.`);
+    parts.push({ shown, number: Number(number), part });
+  }
+  parts.sort((a, b) => a.number - b.number);
+  const next = structuredClone(checks);
+  const all = list(next.checks);
+  const entries = (Array.isArray(next.journey) ? next.journey : [next.scenario]).filter(record);
+  const checkOf = (id) => all.find((check) => record(check) && check.id === id);
+  const movedLines = (id) => entries.flatMap((entry) => list(entry.manual)).filter((line) => record(line) && line.check === id);
+  // The part that names each check, as a rule, a recipe or a manual line.
+  const owner = new Map();
+  const claim = (shown, id) => {
+    if (!owner.has(id)) { owner.set(id, shown); return true; }
+    problem(shown, id, `${id} is named ${owner.get(id) === shown ? 'more than once in this part' : `in ${owner.get(id)} too`}: a check belongs to one part, as a rule, a recipe or a manual line.`);
+    return false;
+  };
+  // The entry of the scenario that holds a check's line: the only one of its
+  // requirement on the journey, else the one whose scenario in the Spec export
+  // the package is bound to has the line.
+  let handoff;
+  const specHandoff = () => {
+    const ref = record(next.spec_ref) ? next.spec_ref : {};
+    if (handoff === undefined) { try { handoff = boundHandoff(repo, ref.id, ref.sha256, ref.draft === true); } catch { handoff = null; } }
+    return handoff;
+  };
+  const holderOf = (requirement, text) => {
+    const candidates = entries.filter((entry) => entry.requirement === requirement);
+    if (candidates.length < 2) return candidates[0] ?? null;
+    return candidates.find((entry) => list(findScenario(specHandoff(), entry.requirement, entry.name)?.scenario.then).some((line) => thenKey(String(line)) === thenKey(text))) ?? null;
+  };
+  // A check a part moved to the manual lines, back as a gating check of its
+  // lines, with the evidence the Spec's EVIDENCE marker gives its first line.
+  const restore = (id) => {
+    const lines = movedLines(id).map((line) => line.then);
+    const holder = entries.find((entry) => list(entry.manual).some((line) => record(line) && line.check === id));
+    if (!holder) return null;
+    holder.manual = holder.manual.filter((line) => !(record(line) && line.check === id));
+    const scenario = findScenario(specHandoff(), holder.requirement, holder.name)?.scenario;
+    const index = list(scenario?.then).findIndex((line) => thenKey(String(line)) === thenKey(String(lines[0])));
+    const given = Array.isArray(scenario?.evidence) ? scenario.evidence[index] : null;
+    const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
+    const marks = evidence && evidence !== 'human' ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
+    const check = { id, intent: holder.requirement, ...(lines.length > 1 ? { then_group: lines } : { then: lines[0] }), expect: lines.join(' '), role: 'gating', ...marks };
+    all.push(check);
+    return check;
+  };
+  // Moves a check's line to the manual lines: null, or what keeps it from moving.
+  const moveToManual = (id, reason) => {
+    const check = checkOf(id);
+    if (!check) {
+      const lines = movedLines(id);
+      lines.forEach((line) => { line.reason = reason; });
+      return lines.length ? null : `${id} is no check of the package: a manual entry names a check of this group, and a line already judged by the user (Spec EVIDENCE human) has no check and needs no entry.`;
+    }
+    const texts = Array.isArray(check.then_group) ? check.then_group : [check.then];
+    if (!texts.every(nonempty)) return `${id} names no THEN or AND line to move.`;
+    const holders = texts.map((text) => holderOf(check.intent, text));
+    const lost = texts.filter((text, index) => !holders[index]);
+    if (lost.length) return `which scenario on the journey holds "${lost.join('", "')}" cannot be told from ${id}'s intent ${check.intent ?? 'none'}.`;
+    all.splice(all.indexOf(check), 1);
+    for (const fixture of list(next.fixtures)) if (record(fixture?.expect)) delete fixture.expect[id];
+    texts.forEach((text, index) => {
+      const holder = holders[index];
+      holder.manual = [...list(holder.manual).filter((line) => !(record(line) && thenKey(String(line.then ?? '')) === thenKey(text))), { then: text, reason, check: id }];
+    });
+    return null;
+  };
+  const rules = [];
+  const manual = [];
+  const seeds = new Map();
+  const keyed = new Map();
+  for (const { shown, part } of parts) {
+    if (part.rules !== undefined && !record(part.rules)) problem(shown, null, 'rules maps a check id to its rule, or to {"recipe": {"op": "<service>.<operation>", "args": {...}}}.');
+    for (const [id, given] of Object.entries(record(part.rules) ? part.rules : {})) {
+      if (!claim(shown, id)) continue;
+      const recipe = record(given) && given.recipe !== undefined;
+      if (!record(given) || (recipe && Object.keys(given).length !== 1)) { problem(shown, id, `rules.${id} is a rule, or {"recipe": {...}} and nothing else.`); continue; }
+      const check = checkOf(id) ?? restore(id);
+      if (!check) { problem(shown, id, `${id} is no check of the package.`); continue; }
+      if (recipe) check.recipe = given.recipe;
+      else { check.rule = given; delete check.recipe; }
+      rules.push(id);
+    }
+    if (part.manual !== undefined && !Array.isArray(part.manual)) problem(shown, null, 'manual lists {"check": id, "reason": why only a person can judge its line}.');
+    for (const [index, given] of list(part.manual).entries()) {
+      if (!record(given) || !nonempty(given.check) || !nonempty(given.reason) || Object.keys(given).some((key) => !['check', 'reason'].includes(key))) {
+        problem(shown, null, `manual entry ${index + 1} is {"check": id, "reason": why only a person can judge its line}.`);
+        continue;
+      }
+      if (!claim(shown, given.check)) continue;
+      const kept = moveToManual(given.check, given.reason.trim());
+      if (kept) problem(shown, given.check, kept);
+      else manual.push(given.check);
+    }
+    if (part.seed !== undefined && !record(part.seed)) problem(shown, null, 'seed maps a service to its collections, each a list of items.');
+    for (const [service, collections] of Object.entries(record(part.seed) ? part.seed : {})) {
+      const found = standin(service);
+      if (found.problem) { problem(shown, null, `seed.${service}: ${found.problem}.`); continue; }
+      if (!record(collections)) { problem(shown, null, `seed.${service} maps each collection to a list of items.`); continue; }
+      if (!seeds.has(service)) {
+        const file = `${SEEDS}/${service}.json`;
+        let config = {};
+        try { config = readJSON(path.join(directory, file)); } catch (error) {
+          if (existsSync(path.join(directory, file))) problem(null, null, `${file} cannot be read (${error.message.split('\n')[0]}).`);
+        }
+        seeds.set(service, { file, config: record(config) ? config : {}, collections: new Map() });
+      }
+      const seed = seeds.get(service);
+      for (const [collection, items] of Object.entries(collections)) {
+        if (!Array.isArray(items) || !items.every(record)) { problem(shown, null, `seed.${service}.${collection} is a list of items, each a JSON object.`); continue; }
+        const key = keyField([seed.config, found.config], collection);
+        // An item two parts give alike is one item, such as a resource the
+        // program's configuration names that several scenarios use.
+        const kept = [];
+        for (const item of items) {
+          if (item[key] === undefined || item[key] === null) { kept.push(item); continue; }
+          const at = `${service}\n${collection}\n${String(item[key])}`;
+          const other = keyed.get(at);
+          if (!other) { keyed.set(at, { part: shown, text: canonical(item) }); kept.push(item); }
+          else if (other.part === shown || other.text !== canonical(item)) problem(shown, null, `seed.${service}.${collection}: ${other.part === shown ? 'this part holds two items' : `this part and ${other.part} both hold an item`} with ${key} ${JSON.stringify(item[key])}, unlike each other; the items of a collection never share a key, unless two parts give the same item alike.`);
+        }
+        seed.collections.set(collection, [...(seed.collections.get(collection) ?? []), ...kept]);
+      }
+    }
+    if (part.instruction !== undefined && !nonempty(part.instruction)) problem(shown, null, 'instruction is the user\'s words for the group\'s scenarios, as text.');
+    else if (form && nonempty(part.instruction)) {
+      const wrong = part.instruction.split('\n').map((line, index) => [line.trim(), index + 1]).filter(([line]) => line && !form.test(line)).map(([, number]) => number);
+      if (wrong.length) problem(shown, null, `instruction line${wrong.length > 1 ? 's' : ''} ${wrong.join(', ')} ${wrong.length > 1 ? 'are' : 'is'} not in the form the kit's adapter reads, which harness.json's instruction_line gives: ${form.source}`);
+    }
+  }
+  for (const check of all.filter((entry) => record(entry) && entry.recipe !== undefined)) {
+    const expanded = recipeOf(check.recipe, standin);
+    if (expanded.problems.length) expanded.problems.forEach((text) => problem(owner.get(check.id) ?? null, check.id, text, true));
+    else check.rule = expanded.rule;
+  }
+  const words = parts.map(({ part }) => part.instruction).filter(nonempty);
+  return {
+    parts: parts.map(({ shown }) => shown), checks: next, rules, manual, owner,
+    recipes: all.filter((check) => record(check) && check.recipe !== undefined).map((check) => check.id),
+    seeds: [...seeds.values()].map(({ file, config, collections }) => ({ file, config: { ...config, collections: { ...(record(config.collections) ? config.collections : {}), ...Object.fromEntries(collections) } } })),
+    instruction: words.length ? `${words.map((text) => text.trim()).join('\n\n')}\n` : null, problems,
+  };
+}
+
+// The files of a package a merge (partsMerge) would change, by their path in
+// it: [{ file, text }], each with its new content. checks.json and the seed
+// files count as changed only when their content differs, not their layout.
+function mergeChanges(directory, merge) {
+  const sameJSON = (relative, value) => { try { return canonical(readJSON(path.join(directory, relative))) === canonical(value); } catch { return false; } };
+  const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
+  let words = null;
+  try { words = readFileSync(path.join(directory, 'instruction.md'), 'utf8'); } catch { /* none */ }
+  return [
+    ...(sameJSON('tests/checks.json', merge.checks) ? [] : [{ file: 'tests/checks.json', text: jsonText(merge.checks) }]),
+    ...merge.seeds.filter((seed) => !sameJSON(seed.file, seed.config)).map((seed) => ({ file: seed.file, text: jsonText(seed.config) })),
+    ...(merge.instruction === null || merge.instruction === words ? [] : [{ file: 'instruction.md', text: merge.instruction }]),
+  ];
+}
+
+// Merges a package's parts into its files (partsMerge), writing only what
+// changes, each file whole through a temporary one: a second run changes
+// nothing. A part with a problem is left out and the others merge, so each of
+// their workers can check its own part while that one is fixed; a problem of
+// no one part merges nothing. { parts, rules, recipes, manual, seeds,
+// instruction, written, applied, left_out, problems: [{ part, check, text }] }:
+// rules the checks a part gives a rule or a recipe, recipes the checks whose
+// rule was expanded from one, manual the checks moved to the manual lines,
+// seeds the seed files the parts fill, instruction whether they give the
+// input, written the files changed, applied whether the merge was written,
+// left_out the parts with a problem it leaves out.
+// Writes each merged part, with the checks it gives as checks.py reads them
+// and the top-level happened, into its group's review brief, between the
+// markers eval plan leaves there, so the reviewer reads them with the brief.
+function writeMerged(repo, directory, merge) {
+  const briefs = path.join(directory, '..', '..', 'briefs');
+  const checks = Array.isArray(merge.checks.checks) ? merge.checks.checks.filter(record) : [];
+  for (const shown of merge.parts) {
+    const file = path.join(briefs, `review-${path.basename(shown, '.json')}.md`);
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    const start = text.indexOf(planner.MERGED_OPEN);
+    const end = text.indexOf(planner.MERGED_CLOSE);
+    if (start < 0 || end < start) continue;
+    let part;
+    try { part = readJSON(path.join(directory, shown)); } catch { continue; }
+    const json = (value) => `\`\`\`json\n${JSON.stringify(value, null, 1)}\n\`\`\``;
+    const body = `As of the last eval sync. ${relativeOf(repo, path.join(directory, shown))}, the part you amend:\n${json(part)}\nThe checks it gives as checks.py reads them (recipes expanded), and the top-level happened:\n${json({ happened: merge.checks.happened, checks: checks.filter((check) => merge.owner.get(check.id) === shown) })}`;
+    const next = `${text.slice(0, start + planner.MERGED_OPEN.length)}\n${body}\n${text.slice(end)}`;
+    if (next !== text) writeFileSync(file, next);
+  }
+}
+
+export function mergeParts(repo, directory) {
+  let checks;
+  try { checks = readJSON(path.join(directory, 'tests/checks.json')); } catch { checks = null; }
+  if (!record(checks)) return { parts: [], rules: [], recipes: [], manual: [], seeds: [], instruction: false, written: [], problems: [{ part: null, check: null, text: 'tests/checks.json is missing or no JSON object.' }] };
+  const kitReader = standinReader(kitDirectory(repo));
+  const found = partsMerge(repo, directory, checks, kitReader);
+  const problems = found.problems.map(({ part, check, text }) => ({ part, check, text }));
+  const leftOut = [...new Set(problems.map((entry) => entry.part))];
+  let merge = found;
+  if (problems.length && leftOut.every((part) => part && part !== PARTS)) merge = partsMerge(repo, directory, checks, kitReader, new Set(leftOut));
+  const applied = !merge.problems.length;
+  const changes = applied ? mergeChanges(directory, merge) : [];
+  for (const { file, text } of changes) {
+    const target = path.join(directory, file);
+    const temporary = `${target}.${process.pid}.tmp`;
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(temporary, text);
+    renameSync(temporary, target);
+  }
+  // What eval validate reports of each merged rule a part gives, read
+  // against the stand-ins with the seed just written.
+  const reader = standinReader(kitDirectory(repo), directory);
+  const flagged = !applied || !Array.isArray(merge.checks.checks) ? [] : merge.checks.checks.filter((check) => record(check) && merge.owner.has(check.id) && check.rule !== undefined)
+    .flatMap((check) => [...ruleProblems(check.rule, reader), ...evidenceProblems(check), ...replyFieldProblems(check)].map(({ text }) => ({ part: merge.owner.get(check.id), check: check.id, text })));
+  if (applied) writeMerged(repo, directory, merge);
+  return { parts: merge.parts, rules: merge.rules, recipes: merge.recipes, manual: merge.manual, seeds: merge.seeds.map((seed) => seed.file),
+    instruction: merge.instruction !== null, written: changes.map((change) => change.file),
+    applied, left_out: applied && problems.length ? leftOut : [], problems, rule_problems: flagged };
+}
+
 // Brings the code packages share in line, explicitly: for each package, or
-// those cases names, writes the shipped helper to tests/genesis.sh and the
-// kit's verifier/ folder to tests/shared/ where they differ (only the modules
-// a package lists in shared, when it lists them), and removes a
-// genesis.sh or shared/ under a step's tests/, which would stand in for them
-// in that step. Each package written changes, its run digest included, so a
-// confirmation or a loop sees a changed package, unless the copies were only
-// missing, as on a clone (Git does not hold them): then the digest is again
-// the one recorded. { change, written: [{ case, files, removed, run_digest:
-// { from, to } }], unchanged }.
+// those cases names, writes the shipped helper to tests/genesis.sh, the
+// shipped check library to tests/checks.py of a package of checks.json 1.2,
+// and the kit's verifier/ folder to tests/shared/ where they differ (only the
+// modules a package lists in shared, when it lists them), and removes a
+// genesis.sh, shared/ or such checks.py under a step's tests/, which would
+// stand in for them in that step. Each package written changes, its run
+// digest included, so a confirmation or a loop sees a changed package, unless
+// the copies were only missing, as on a clone (Git does not hold them): then
+// the digest is again the one recorded. The kit's copy of the shipped
+// stand-in server is written too where it differs, once the kit has stand-in
+// configs (kit lists it): it is part of every package. A package of
+// checks.json 1.2, or one with parts, then gets its parts merged and its
+// recipes expanded (mergeParts), a part with a problem left out, and, when
+// that merge is written, the positive fixture plan.js generates from its
+// rules. { change, kit, written: [{ case, files, removed, run_digest: { from,
+// to } }], unchanged, merged: [{ case, parts, rules, recipes, manual, seeds,
+// instruction, left_out (the parts with a problem), rule_problems: [{ part,
+// check, text }] (what eval validate reports of a part's rule) }], problems:
+// [{ case, part, check, text }], generated: [{ case, ...fixture }] }.
+// What a sync (syncEval) found of one part, parts/<n>.json: its own problems
+// (and any that merge nothing), the rule_problems of its rules, and its checks
+// the generated fixture leaves unsatisfied or waiting; ok when there is none.
+// A package-wide entry of unsatisfied (happened, reply) and the other parts
+// with a problem are shown, but they are not this part's.
+export function syncPart(repo, name, result, n) {
+  const shown = `${PARTS}/${n}.json`;
+  const item = readCases(path.join(eddDirectory(repo, name), 'evals')).find((entry) => existsSync(path.join(entry.directory, shown)));
+  if (!item) return { change: name, part: shown, ok: false, problems: [{ check: null, text: `${shown} is in no package.` }] };
+  let part = null;
+  try { part = readJSON(path.join(item.directory, shown)); } catch { /* its problem is in problems */ }
+  const mine = new Set([...Object.keys(record(part?.rules) ? part.rules : {}), ...(Array.isArray(part?.manual) ? part.manual.filter(record).map((entry) => entry.check) : [])]);
+  const here = (entry) => entry.case === item.id;
+  const problems = result.problems.filter((entry) => here(entry) && (entry.part === shown || !entry.part || entry.part === PARTS)).map(({ check, text }) => ({ check, text }));
+  const merged = result.merged.find(here);
+  const rule_problems = (merged?.rule_problems ?? []).filter((entry) => entry.part === shown).map(({ check, text }) => ({ check, text }));
+  const generated = result.generated.find(here);
+  const unsatisfied = (generated?.unsatisfied ?? []).filter((entry) => mine.has(entry.check));
+  const waiting = (generated?.waiting ?? []).filter((id) => mine.has(id));
+  return {
+    change: name, case: item.id, part: shown,
+    ok: Boolean(merged) && !problems.length && !rule_problems.length && !unsatisfied.length && !waiting.length,
+    problems, rule_problems, unsatisfied, waiting,
+    package_unsatisfied: (generated?.unsatisfied ?? []).filter((entry) => ['happened', 'reply'].includes(entry.check)),
+    other_parts_with_problems: [...new Set(result.problems.filter((entry) => here(entry) && entry.part && entry.part !== PARTS && entry.part !== shown).map((entry) => entry.part))],
+  };
+}
+
 export function syncEval(repo, name, options = {}) {
   const root = path.join(eddDirectory(repo, name), 'evals');
   const items = readCases(root);
@@ -1645,17 +2245,27 @@ export function syncEval(repo, name, options = {}) {
   if (unknown.length) throw new Error(`No package named ${unknown.join(', ')}.`);
   const chosen = items.filter((item) => !wanted || wanted.includes(item.id));
   const kitDir = kitDirectory(repo);
+  const kitWritten = sharedCodeMismatches(repo, name, []).map((entry) => entry.file);
+  if (kitWritten.length) {
+    mkdirSync(path.join(kitDir, path.dirname(STANDIN_SERVER)), { recursive: true });
+    writeFileSync(path.join(kitDir, STANDIN_SERVER), standinServer());
+  }
+  const copied = (file) => file === 'tests/genesis.sh' || file === CHECKS_HELPER || file.startsWith('tests/shared/');
   const written = [];
   const unchanged = [];
+  const merged = [];
+  const problems = [];
+  const generated = [];
   for (const item of chosen) {
-    const mismatches = sharedCodeMismatches(repo, name, [item.id]);
-    if (!mismatches.length) { unchanged.push(item.id); continue; }
+    const mismatches = sharedCodeMismatches(repo, name, [item.id]).filter((entry) => entry.case === item.id);
+    const merging = shipsChecks(item.directory) || partFiles(item.directory).length > 0;
+    if (!mismatches.length && !merging) { unchanged.push(item.id); continue; }
     const before = runDigest(item.directory, readKit(repo));
     const files = [];
     const removed = [];
-    if (mismatches.some((entry) => entry.file === 'tests/genesis.sh' || entry.file.startsWith('tests/shared/'))) {
+    if (mismatches.some((entry) => copied(entry.file))) {
       writeShared(item.directory, kitDir);
-      files.push(...mismatches.filter((entry) => entry.file === 'tests/genesis.sh' || entry.file.startsWith('tests/shared/')).map((entry) => entry.file));
+      files.push(...mismatches.filter((entry) => copied(entry.file)).map((entry) => entry.file));
     }
     if (mismatches.some((entry) => entry.file === TRACE_HELPER)) {
       writeFileSync(path.join(item.directory, TRACE_HELPER), traceHelper());
@@ -1672,42 +2282,79 @@ export function syncEval(repo, name, options = {}) {
       const tests = path.join(item.directory, 'steps', step, 'tests');
       rmSync(path.join(tests, 'genesis.sh'), { force: true });
       rmSync(path.join(tests, 'shared'), { recursive: true, force: true });
+      if (entry.file.endsWith('/tests/checks.py')) rmSync(path.join(tests, 'checks.py'), { force: true });
       removed.push(entry.file);
     }
-    written.push({ case: item.id, files, removed, run_digest: { from: before, to: runDigest(item.directory, readKit(repo)) } });
+    // The workers' parts and the recipes, then the positive fixture generated
+    // from the rules, once the merge found no problem.
+    const merge = merging ? mergeParts(repo, item.directory) : null;
+    if (merge?.problems.length) problems.push(...merge.problems.map((entry) => ({ case: item.id, ...entry })));
+    if (merge?.applied) {
+      files.push(...merge.written);
+      if (merge.parts.length || merge.recipes.length) {
+        merged.push({ case: item.id, parts: merge.parts, rules: merge.rules, recipes: merge.recipes, manual: merge.manual, seeds: merge.seeds, instruction: merge.instruction,
+          ...(merge.left_out.length ? { left_out: merge.left_out } : {}), rule_problems: merge.rule_problems });
+      }
+      if (shipsChecks(item.directory) && typeof planner.generateFixture === 'function') {
+        const fixture = planner.generateFixture(repo, name, item.directory);
+        generated.push({ case: item.id, ...fixture });
+        files.push(...(fixture?.written ?? []));
+      }
+    }
+    if (!files.length && !removed.length) { unchanged.push(item.id); continue; }
+    written.push({ case: item.id, files: [...new Set(files)], removed, run_digest: { from: before, to: runDigest(item.directory, readKit(repo)) } });
   }
+  const kitNote = kitWritten.length ? ` ${STANDIN_SHOWN} was written from the stand-in server this release ships: it is part of every package, so each one's run digest changed with it, unless the copy was only missing, as on a clone.` : '';
+  const problemNote = problems.length ? ` ${[...new Set(problems.map((entry) => entry.case))].join(', ')} ${problems.length === 1 ? 'has a problem' : 'have problems'} in a part or a recipe (problems): a part with one is left out of the merge (merged's left_out) and the others merge, and a problem of no one part merges nothing; fix the part named and run eval sync again.` : '';
   return {
-    change: name, written, unchanged,
-    note: written.length ? 'A package written here has another run digest than before (run_digest). A confirmation or a loop covers it when the new digest is the one it recorded, as on a clone, where these copies were missing; otherwise it no longer does.' : 'Every package already holds the shipped helper and the kit\'s verifier code.',
-    suggestion: written.length ? { command: ['eval', 'validate', name, '--repo', repo], why: 'shows each package as it is now' } : null,
+    change: name, kit: kitWritten, written, unchanged, merged, problems, generated,
+    note: written.length || kitWritten.length || problems.length ? `${written.length ? 'A package written here has another run digest than before (run_digest). A confirmation or a loop covers it when the new digest is the one it recorded, as on a clone, where these copies were missing; otherwise it no longer does.' : ''}${kitNote}${problemNote}`.trim()
+      : 'Every package already holds the shipped helper and the kit\'s verifier code, and what its parts and recipes give.',
+    suggestion: written.length || kitWritten.length ? { command: ['eval', 'validate', name, '--repo', repo], why: 'shows each package as it is now' } : null,
   };
 }
 
 // Why a package bound to an older export or a draft cannot be re-bound to
 // the current export: its requirement text or the GIVEN, WHEN and THEN lines
-// of its scenario differ from those of the Spec it was bound to, or a line
-// one of its checks, its then_groups, its scenario.manual or its fixtures
-// names is no THEN or AND line of the current scenario. [] when it can.
-// basis says what the old scenario was read from.
+// of its scenario, or of a scenario on its journey, differ from those of the
+// Spec it was bound to, a journey and its out_of_scope no longer name every
+// scenario of the current export, or a line one of its checks, its
+// then_groups, its manual lines or its fixtures names is no THEN or AND line
+// of the current scenarios. [] when it can. basis says what the old
+// scenarios were read from.
 function rebindCheck(repo, name, item, from, current) {
   const reasons = [];
   const checks = item.checks;
   const ref = record(checks.spec_ref) ? checks.spec_ref : {};
   if (ref.id !== name) reasons.push(`spec_ref names change ${ref.id ?? 'none'}, not ${name}`);
   if (!from.sha256) reasons.push('spec_ref names no Spec');
-  if (checks.schema_version !== '1.1') reasons.push('it uses checks.json 1.0, whose checks name no THEN line, so its lines cannot be checked against the current export');
-  const { requirement: requirementId, name: scenarioName } = checks.scenario;
-  const now = findScenario(current.handoff, requirementId, scenarioName);
-  if (!now) return { reasons: [...reasons, `the current export has no scenario "${scenarioName}" of ${requirementId}`], basis: null, digest: null };
-  if (now.requirement.state === 'proposed') reasons.push(`${requirementId} is proposed in the current export, and a proposed requirement never becomes a check`);
-  const nowDigest = scenarioDigest(now.requirement, now.scenario);
+  if (!LINE_VERSIONS.includes(checks.schema_version)) reasons.push('it uses checks.json 1.0, whose checks name no THEN line, so its lines cannot be checked against the current export');
+  const named = scenariosNamed(checks);
+  const journey = Array.isArray(checks.journey);
+  const shown = (scenario) => `scenario "${scenario.name}" of ${scenario.requirement}`;
+  const nowFound = named.map((scenario) => findScenario(current.handoff, scenario.requirement, scenario.name));
+  const absent = named.filter((scenario, index) => !nowFound[index]);
+  if (absent.length) return { reasons: [...reasons, `the current export has no ${absent.map(shown).join(', no ')}`], basis: null, digest: null };
+  for (const found of nowFound) {
+    if (found.requirement.state === 'proposed') reasons.push(`${found.requirement.id} is proposed in the current export, and a proposed requirement never becomes a check`);
+  }
+  if (journey) {
+    const listed = new Set([...named, ...outOfScope(checks)].map(scenarioKey));
+    const unlisted = scenariosOf(current.handoff).filter((scenario) => !listed.has(scenarioKey(scenario)));
+    if (unlisted.length) reasons.push(`its journey and out_of_scope do not name ${unlisted.map(shown).join(', ')} of the current export`);
+    const gone = outOfScope(checks).filter((scenario) => !findScenario(current.handoff, scenario.requirement, scenario.name));
+    if (gone.length) reasons.push(`out_of_scope names ${gone.map(shown).join(', ')}, which the current export does not hold`);
+  }
+  const digestOf = (found) => (journey ? journeyDigest(found) : scenarioDigest(found[0].requirement, found[0].scenario));
+  const nowDigest = digestOf(nowFound);
   let was = null;
   let basis = null;
   const old = from.sha256 ? boundHandoff(repo, name, from.sha256, from.draft === true) : null;
   if (old) {
-    const found = findScenario(old, requirementId, scenarioName);
-    if (!found) reasons.push(`the Spec it is bound to (${short(from.sha256)}) has no scenario "${scenarioName}" of ${requirementId}`);
-    else { was = scenarioDigest(found.requirement, found.scenario); basis = from.draft ? 'kept_draft' : 'export'; }
+    const oldFound = named.map((scenario) => findScenario(old, scenario.requirement, scenario.name));
+    const lost = named.filter((scenario, index) => !oldFound[index]);
+    if (lost.length) reasons.push(`the Spec it is bound to (${short(from.sha256)}) has no ${lost.map(shown).join(', no ')}`);
+    else { was = digestOf(oldFound); basis = from.draft ? 'kept_draft' : 'export'; }
   } else if (from.sha256 && nonempty(ref.scenario_sha256)) {
     // Neither the export nor a kept draft with that digest is here: the
     // package's own record of its scenario is all there is, and the rebound
@@ -1717,16 +2364,16 @@ function rebindCheck(repo, name, item, from, current) {
   } else if (from.sha256) {
     reasons.push(`the Spec it is bound to (${short(from.sha256)}) cannot be read: neither an export nor a kept draft with that digest is in this project, and spec_ref records no scenario_sha256`);
   }
-  if (was !== null && was !== nowDigest) reasons.push(`the requirement text or the GIVEN, WHEN, THEN or AND lines of scenario "${scenarioName}" differ from those of ${short(from.sha256)}`);
-  const linesNow = new Set((now.scenario.then ?? []).map((line) => thenKey(String(line))));
+  if (was !== null && was !== nowDigest) reasons.push(`the requirement text or the GIVEN, WHEN, THEN or AND lines of ${journey ? 'a scenario on its journey' : `scenario "${named[0].name}"`} differ from those of ${short(from.sha256)}`);
+  const linesNow = new Set(nowFound.flatMap((found) => (found.scenario.then ?? []).map((line) => thenKey(String(line)))));
   const list = (value) => (Array.isArray(value) ? value : []);
-  const named = [
+  const lineNames = [
     ...list(checks.checks).flatMap((check) => [...(nonempty(check?.then) ? [check.then] : []), ...list(check?.then_group).filter(nonempty)]),
-    ...list(checks.scenario.manual).map((entry) => entry?.then).filter(nonempty),
+    ...manualEntries(checks).map((entry) => entry?.then).filter(nonempty),
     ...list(checks.fixtures).map((fixture) => fixture?.then).filter(nonempty),
   ];
-  const missing = [...new Set(named.filter((text) => !linesNow.has(thenKey(text))))];
-  if (missing.length) reasons.push(`${missing.map((text) => `"${text}"`).join(', ')} ${missing.length === 1 ? 'is' : 'are'} no THEN or AND line of the scenario in the current export`);
+  const missing = [...new Set(lineNames.filter((text) => !linesNow.has(thenKey(text))))];
+  if (missing.length) reasons.push(`${missing.map((text) => `"${text}"`).join(', ')} ${missing.length === 1 ? 'is' : 'are'} no THEN or AND line of ${journey ? 'a scenario on the journey' : 'the scenario'} in the current export`);
   return { reasons, basis, digest: nowDigest };
 }
 
@@ -1756,7 +2403,7 @@ export function rebindEval(repo, name) {
     const { reasons, basis, digest: scenario } = rebindCheck(repo, name, item, from, current);
     if (reasons.length) { result.stale.push({ case: item.id, from, reasons }); continue; }
     const entry = { from, to: current.id, at, basis };
-    const next = { ...item.checks, spec_ref: { id: name, sha256: current.id, scenario_sha256: scenario },
+    const next = { ...item.checks, spec_ref: { id: name, sha256: current.id, ...(Array.isArray(item.checks.journey) ? {} : { scenario_sha256: scenario }) },
       rebound: [...(Array.isArray(item.checks.rebound) ? item.checks.rebound : []), entry] };
     writeFileSync(path.join(item.directory, 'tests/checks.json'), `${JSON.stringify(next, null, 2)}\n`);
     result.rebound.push({ case: item.id, ...entry });
@@ -3128,6 +3775,287 @@ const namesAgentLogs = (directory, files) => files.filter((file) => {
 const helperCalls = (text) => [...text.matchAll(/^[ \t]*(gate|note|gate_code|note_code|judge)[ \t]+["']?([A-Za-z0-9_-]+)["']?(?:[ \t]+["']?([^\s"']+)["']?)?(?:[ \t]+["']?(\d+)["']?)?/gm)]
   .map((match) => ({ fn: match[1], id: match[2], program: match[3] ?? null, seconds: match[4] === undefined ? null : Number(match[4]) }));
 
+// The rules of checks.json 1.2, which the shipped check library judges from
+// the evidence: the fields of each type beside type, and those it needs. An
+// effect or no_effect rule is a matcher, whose service is checked with it.
+const MATCHER_FIELDS = ['service', 'method', 'path', 'where', 'status'];
+const RULE_FIELDS = {
+  effect: { required: [], allowed: [...MATCHER_FIELDS, 'count'] },
+  no_effect: { required: [], allowed: MATCHER_FIELDS },
+  order: { required: ['first', 'then'], allowed: ['first', 'then'] },
+  state: { required: ['service', 'collection', 'key'], allowed: ['service', 'collection', 'key', 'key_field', 'where', 'absent'] },
+  unchanged: { required: ['service'], allowed: ['service', 'except'] },
+  reply: { required: ['where'], allowed: ['record', 'where'] },
+  all: { required: ['rules'], allowed: ['rules'] },
+  any: { required: ['rules'], allowed: ['rules'] },
+};
+// The rules an all or any rule holds, at any depth, and the rule itself.
+const ruleTree = (rule) => (record(rule) && ['all', 'any'].includes(rule.type) && Array.isArray(rule.rules) ? [rule, ...rule.rules.flatMap(ruleTree)] : [rule]);
+// What where may name: a field of a ledger record, or of a reply record.
+const LEDGER_FIELDS = ['body', 'query', 'path', 'headers', 'response'];
+// The fields of a ledger record where may name whole.
+const WHOLE_FIELDS = ['path', 'method', 'body', 'response'];
+const REPLY_FIELDS = ['exit_status', 'signal', 'stdout', 'stderr', 'stdin'];
+// How equals and in compare: id is equal once "-" is dropped and case ignored;
+// handle, once a leading @, u/ or /u/ is dropped and case ignored.
+const COMPARES = ['exact', 'casefold', 'trim', 'number', 'id', 'handle'];
+const CONDITIONS = `a plain value, or one of {"equals": value, "compare": ${COMPARES.join('|')}}, {"in": [values], "compare": ...}, {"not": value}, {"present": true|false}, {"contains": value}, {"mentions": "text" or ["text", ...], "compare": "casefold"}`;
+const statusCode = (value) => Number.isInteger(value) && value >= 100 && value <= 599;
+// A status a matcher accepts: a class such as "2xx", or a code.
+const statusOf = (value) => (typeof value === 'string' && /^[1-5]xx$/.test(value)) || statusCode(value);
+const countOf = (value) => Number.isInteger(value) && value >= 0;
+// The parts of a path in the stand-in's pattern syntax: {name} matches one
+// segment, a final * the rest.
+const pathParts = (text) => text.replace(/^\/+|\/+$/g, '').split('/');
+const bindsAny = (part) => /^\{\w+\}$/.test(part);
+// Whether two such paths can match one request.
+function pathsMeet(first, second) {
+  const [a, b] = [pathParts(first), pathParts(second)];
+  for (let index = 0; ; index += 1) {
+    if ((a[index] === '*' && index === a.length - 1) || (b[index] === '*' && index === b.length - 1)) return true;
+    if (a[index] === undefined || b[index] === undefined) return a[index] === b[index];
+    if (a[index] !== b[index] && !bindsAny(a[index]) && !bindsAny(b[index])) return false;
+  }
+}
+
+// What is wrong with the where of a rule: [{ text }]. kind is ledger (a
+// matcher's, by a field of the request or the answer, path.<name> a segment
+// its path binds, path and method the request's own, as for one effect
+// reached through several routes, body and response the whole of each), reply (a field of a reply record,
+// stdout.json.<path> its stdout read as JSON) or state (a field of an item).
+// A reply rule judges nothing but its where, which names a field therefore.
+function whereProblems(where, kind, boundPath) {
+  if (!record(where) || (kind === 'reply' && !Object.keys(where).length)) return [{ text: `where maps a field to the condition it must meet: ${CONDITIONS}.` }];
+  return Object.entries(where).flatMap(([field, condition]) => {
+    const problems = [];
+    const [root, ...rest] = field.split('.');
+    const name = rest.join('.');
+    const request = kind === 'ledger' && !WHOLE_FIELDS.includes(field);
+    if (request && (!LEDGER_FIELDS.includes(root) || !name)) problems.push(`where.${field}: a field of a ledger record is ${LEDGER_FIELDS.map((entry) => `${entry}.<name>`).join(', ')}, or ${WHOLE_FIELDS.join(', ')}`);
+    else if (request && root === 'path' && !(nonempty(boundPath) && (pathParts(boundPath).includes(`{${name}}`) || (name === '_rest' && pathParts(boundPath).at(-1) === '*')))) problems.push(`where.${field}: the matcher's path binds no segment {${name}}${name === '_rest' ? ' (a final * binds the rest as _rest)' : ''}`);
+    if (kind === 'reply' && !REPLY_FIELDS.includes(field) && !/^stdout\.json\.\S/.test(field)) problems.push(`where.${field}: a field of a reply record is ${REPLY_FIELDS.join(', ')} or stdout.json.<path>`);
+    if (kind === 'state' && !field.split('.').every(nonempty)) problems.push(`where.${field}: a field of the item, dotted`);
+    if (field.split('.').filter((step) => step === '*').length > 1) problems.push(`where.${field}: one * per field, for every item of one list`);
+    if (record(condition)) {
+      const keys = Object.keys(condition);
+      const compared = ['equals', 'in', 'mentions'].find((key) => keys.includes(key));
+      const fits = compared ? keys.every((key) => [compared, 'compare'].includes(key)) && (condition.compare === undefined || COMPARES.includes(condition.compare))
+          && (compared === 'equals' || (compared === 'in' ? Array.isArray(condition.in) && condition.in.length > 0
+            : nonempty(condition.mentions) || (Array.isArray(condition.mentions) && condition.mentions.length > 0 && condition.mentions.every(nonempty))))
+        : keys.length === 1 && (keys[0] === 'present' ? typeof condition.present === 'boolean' : ['not', 'contains'].includes(keys[0]));
+      if (!fits) problems.push(`where.${field}: a condition is ${CONDITIONS}`);
+    }
+    return problems.map((text) => ({ text: `${text}.` }));
+  });
+}
+
+// A field rule_field_unknown checks against what a stand-in shows, without its
+// root: of the request's body or query, or of the answer.
+const ROOTED = /^(?:body|query|response)\.(.+)$/;
+// The field names a stand-in shows (configs: the kit's config, then the
+// package's seed data), for rule_field_unknown: each dotted path, list
+// positions as #, of its items, of its routes' answers ("{items}" and
+// "{item}" read as the items of the route's collection, each shaped by
+// `each`) and of its operations' requests, and the fields its routes match
+// on or fill in and its operations' rules read, each without its root. A
+// {param} segment stands for any one segment.
+function serviceFields(configs) {
+  const names = new Set();
+  const add = (name) => String(name).split('.').forEach((_, at, steps) => names.add(steps.slice(0, at + 1).join('.')));
+  const rooted = (field) => { const name = String(field).match(ROOTED)?.[1]; if (name) add(name); };
+  const items = new Map();
+  for (const config of configs) {
+    for (const [collection, list] of Object.entries(record(config.collections) ? config.collections : {})) {
+      items.set(collection, [...(items.get(collection) ?? []), ...(Array.isArray(list) ? list : [])]);
+    }
+  }
+  // context gives what "{items}" and "{item}" stand for in a route's answer.
+  const walk = (value, prefix = '', context = {}) => {
+    const many = value === '{items}';
+    const template = many ? context.items : value === '{item}' ? context.item : undefined;
+    if (template) {
+      if (many && prefix) add(`${prefix}#`);
+      template.forEach((item) => walk(item, many && prefix ? `${prefix}#.` : prefix, many ? { item: context.item } : {}));
+    } else if (typeof value === 'string') for (const match of value.matchAll(/\{((?:body|query)\.[\w.]+)\}/g)) rooted(match[1]);
+    else if (Array.isArray(value)) {
+      if (prefix) add(`${prefix}#`);
+      value.forEach((item) => walk(item, prefix ? `${prefix}#.` : '', context));
+    } else if (record(value)) for (const [key, item] of Object.entries(value)) { add(`${prefix}${key}`); walk(item, `${prefix}${key}.`, context); }
+  };
+  const ruleNames = (rule) => {
+    if (!record(rule)) return;
+    const where = record(rule.where) ? Object.keys(rule.where) : [];
+    if (rule.type === 'state') [...where, ...(nonempty(rule.key_field) ? [rule.key_field] : [])].forEach(add);
+    else where.forEach(rooted);
+    ruleNames(rule.first);
+    ruleNames(rule.then);
+    if (Array.isArray(rule.rules)) rule.rules.forEach(ruleNames);
+  };
+  for (const list of items.values()) walk(list);
+  for (const config of configs) {
+    for (const route of Array.isArray(config.routes) ? config.routes.filter(record) : []) {
+      const own = items.get(route.collection) ?? [];
+      const shaped = route.each === undefined ? own : [route.each];
+      if (record(route.when)) Object.keys(route.when).forEach(rooted);
+      if (record(route.match)) Object.entries(route.match).forEach(([field, ref]) => { add(field); rooted(ref); });
+      if (nonempty(route.key_from)) rooted(route.key_from);
+      if (route.action === 'list' && nonempty(route.wrap) && route.body === undefined) walk(shaped, `${route.wrap}.`, { item: own });
+      if (nonempty(route.answer_field)) own.forEach((item) => walk(item?.[route.answer_field]));
+      walk(route.each, '', { item: own });
+      walk(route.body, '', { items: shaped, item: own });
+      for (const step of Array.isArray(route.sequence) ? route.sequence.filter(record) : []) walk(step.body);
+    }
+    for (const op of Object.values(record(config.operations) ? config.operations : {}).filter(record)) {
+      ruleNames(op.rule);
+      if (!record(op.request)) continue;
+      walk(op.request.body);
+      walk(op.request.form);
+      if (record(op.request.query)) Object.keys(op.request.query).forEach(add);
+      const query = typeof op.request.path === 'string' ? op.request.path.split('?')[1] : undefined;
+      if (query) for (const key of new URLSearchParams(query).keys()) add(key);
+    }
+  }
+  return names;
+}
+
+// Whether a stand-in shows a field (serviceFields gives its names), the
+// field without its root. Its part before a json or mime step, which decodes
+// a value, is what counts, list positions as #.
+function knownField(names, field) {
+  const steps = field.split('.').map((step) => (/^\d+$/.test(step) || step === '*' ? '#' : step));
+  const decoded = steps.findIndex((step) => step === 'json' || step === 'mime');
+  const name = (decoded > 0 ? steps.slice(0, decoded) : steps).join('.').replace(/^(?:#\.)+/, '');
+  if (names.has(name)) return true;
+  const pattern = (known) => new RegExp(`^${known.split('.').map((step) => (/^\{\w+\}$/.test(step) ? '[^.]+' : step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('\\.')}$`);
+  return [...names].some((known) => known.includes('{') && pattern(known).test(name));
+}
+
+// rule_field_unknown: a warning for a field of a rule that the stand-in of its
+// service shows nowhere (knownField), as a field name a worker invented.
+const unknownField = (field, service) => ({ text: `rule_field_unknown: ${field} appears in no route, operation, sample or seed item of the ${service} stand-in, so it may be no field of the protocol.`, warning: true });
+
+// What is wrong with a matcher of the ledger a stand-in keeps: [{ text,
+// warning }]. Its service must have a stand-in config in the kit (standin
+// gives { config } or { problem }); a path no route of that config answers
+// is a warning, as the stand-in answers it 404, and so is a field of the
+// request or the answer the stand-in shows nowhere (rule_field_unknown).
+function matcherProblems(matcher, standin, allowed = MATCHER_FIELDS) {
+  if (!record(matcher)) return [{ text: `a matcher is {${MATCHER_FIELDS.join(', ')}}, service required.` }];
+  const problems = [];
+  const add = (text, warning = false) => problems.push({ text: `${text}.`, ...(warning ? { warning } : {}) });
+  const extra = Object.keys(matcher).filter((key) => !allowed.includes(key));
+  if (extra.length) add(`${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field here, which has ${allowed.filter((key) => key !== 'type').join(', ')}`);
+  if (matcher.method !== undefined && !(nonempty(matcher.method) && /^(?:[A-Za-z]+|\*)$/.test(matcher.method))) add('method is an HTTP method, such as POST');
+  if (matcher.path !== undefined && !(typeof matcher.path === 'string' && matcher.path.startsWith('/'))) add('path starts with /, in the stand-in\'s pattern syntax: {name} one segment, a final * the rest');
+  if (matcher.where !== undefined) problems.push(...whereProblems(matcher.where, 'ledger', typeof matcher.path === 'string' ? matcher.path : null));
+  if (matcher.status !== undefined && matcher.status !== 'any' && !statusOf(matcher.status)
+    && !(Array.isArray(matcher.status) && matcher.status.length && matcher.status.every(statusOf))) add('status is a class such as "2xx", "any", a status code or a list of them');
+  problems.push(...serviceProblems(matcher.service, standin));
+  const config = nonempty(matcher.service) ? standin(matcher.service)?.config : null;
+  if (record(config) && typeof matcher.path === 'string' && matcher.path.startsWith('/')) {
+    const method = nonempty(matcher.method) ? matcher.method.toUpperCase() : null;
+    const routes = (Array.isArray(config.routes) ? config.routes : []).filter((route) => record(route) && typeof route.path === 'string');
+    const answers = routes.some((route) => pathsMeet(route.path, matcher.path)
+      && (!method || method === '*' || [method, '*'].includes(String(route.method ?? 'GET').toUpperCase())));
+    if (!answers) add(`no route of the kit's stand-in config of ${matcher.service} answers ${method ?? 'any method on'} ${matcher.path}, so the stand-in answers it 404`, true);
+  }
+  const fields = nonempty(matcher.service) ? standin(matcher.service)?.fields : null;
+  for (const field of fields && record(matcher.where) ? Object.keys(matcher.where) : []) {
+    const name = field.match(ROOTED)?.[1];
+    if (name && !knownField(fields, name)) problems.push(unknownField(`where.${field}`, matcher.service));
+  }
+  return problems;
+}
+
+// What is wrong with the service a rule names: [{ text }].
+function serviceProblems(service, standin) {
+  if (!nonempty(service) || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(service)) return [{ text: 'service names a stand-in by the name of its config in the kit\'s standins/ folder.' }];
+  const found = standin(service);
+  return found.problem ? [{ text: `${found.problem}.` }] : [];
+}
+
+// What is wrong with a check's rule: [{ text, warning }], as the shipped check
+// library reads it: a known type, its required fields and no others, the
+// shape of each, and services the kit configures.
+function ruleProblems(rule, standin) {
+  const fields = record(rule) ? RULE_FIELDS[rule.type] : null;
+  if (!fields) return [{ text: `rule is an object whose type is ${Object.keys(RULE_FIELDS).join(', ')}.` }];
+  const problems = [];
+  const add = (text) => problems.push({ text: `${text}.` });
+  const matcher = ['effect', 'no_effect'].includes(rule.type);
+  const lacking = fields.required.filter((key) => rule[key] === undefined);
+  if (lacking.length) add(`a ${rule.type} rule needs ${lacking.join(' and ')}`);
+  if (matcher) problems.push(...matcherProblems(rule, standin, ['type', ...fields.allowed]));
+  else {
+    const extra = Object.keys(rule).filter((key) => key !== 'type' && !fields.allowed.includes(key));
+    if (extra.length) add(`${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field of a ${rule.type} rule, which has ${fields.allowed.join(', ')}`);
+  }
+  if (rule.type === 'effect' && rule.count !== undefined && !countOf(rule.count) && !(record(rule.count) && Object.keys(rule.count).length
+    && Object.entries(rule.count).every(([key, value]) => ['min', 'max'].includes(key) && countOf(value)) && !(rule.count.min > rule.count.max))) {
+    add('count is a number of matching records, or {"min": n}, {"max": n} or both');
+  }
+  if (rule.type === 'order') {
+    for (const key of ['first', 'then']) if (rule[key] !== undefined) problems.push(...matcherProblems(rule[key], standin).map((problem) => ({ ...problem, text: `${key}: ${problem.text}` })));
+  }
+  if (['state', 'unchanged'].includes(rule.type) && rule.service !== undefined) problems.push(...serviceProblems(rule.service, standin));
+  if (rule.type === 'state') {
+    if (rule.collection !== undefined && !nonempty(rule.collection)) add('collection names a collection of the stand-in');
+    if (rule.key !== undefined && !nonempty(rule.key) && !Number.isInteger(rule.key)) add('key is the key of the item, a string or a whole number');
+    if (rule.key_field !== undefined && !nonempty(rule.key_field)) add('key_field names the field that holds the key; leave it out for id');
+    if (rule.absent !== undefined && typeof rule.absent !== 'boolean') add('absent is true when the item must not exist, or false');
+    if (rule.where !== undefined) problems.push(...whereProblems(rule.where, 'state'));
+    const known = nonempty(rule.service) ? standin(rule.service)?.fields : null;
+    for (const field of known ? [...(record(rule.where) ? Object.keys(rule.where) : []), ...(nonempty(rule.key_field) ? [rule.key_field] : [])] : []) {
+      if (!knownField(known, field)) problems.push(unknownField(field === rule.key_field ? `key_field ${field}` : `where.${field}`, rule.service));
+    }
+  }
+  const exception = (entry) => record(entry) && Object.keys(entry).every((key) => ['collection', 'key', 'key_field', 'fields'].includes(key)) && nonempty(entry.collection)
+    && (entry.key === undefined || nonempty(entry.key) || Number.isInteger(entry.key)) && (entry.key_field === undefined || nonempty(entry.key_field))
+    && (entry.fields === undefined || (Array.isArray(entry.fields) && entry.fields.every(nonempty)));
+  if (rule.type === 'unchanged' && rule.except !== undefined && !(Array.isArray(rule.except) && rule.except.every(exception))) {
+    add('except lists what may change, each {"collection": c, "key": k, "key_field": f, "fields": [names]}: without fields the whole item, without key the whole collection');
+  }
+  if (rule.type === 'reply') {
+    const chosen = record(rule.record) && Object.keys(rule.record).length === 1 && record(rule.record.where) && Object.keys(rule.record.where).length;
+    if (rule.record !== undefined && rule.record !== 'last' && !(countOf(rule.record) && rule.record > 0) && !chosen) add('record is {"where": W}, the last reply record that meets W (what the program was asked: {"stdin": {"mentions": "..."}}), "last", or a record number from 1');
+    if (chosen) problems.push(...whereProblems(rule.record.where, 'reply').map((problem) => ({ ...problem, text: `record.${problem.text}` })));
+    if (rule.where !== undefined) problems.push(...whereProblems(rule.where, 'reply'));
+  }
+  if (['all', 'any'].includes(rule.type) && rule.rules !== undefined) {
+    if (!Array.isArray(rule.rules) || !rule.rules.length) add(`rules lists the rules of the ${rule.type} rule, one or more`);
+    else rule.rules.forEach((sub, at) => problems.push(...ruleProblems(sub, standin).map((problem) => ({ ...problem, text: `rules[${at}]: ${problem.text}` }))));
+  }
+  return problems;
+}
+
+// Where a rule reads what it judges: the services of its matchers or its
+// state, or reply.
+const ruleReads = (rule) => [...new Set(ruleTree(rule).flatMap((entry) => (!record(entry) ? [] : entry.type === 'reply' ? ['reply']
+  : (entry.type === 'order' ? [entry.first, entry.then] : [entry]).map((part) => (record(part) ? part.service : null)).filter(nonempty))))];
+
+// A check's rule that reads another place than the one where the Spec
+// observes its line (its evidence): [{ text, warning }].
+function evidenceProblems(check) {
+  if (!record(check.rule) || typeof check.evidence !== 'string' || !EVIDENCE.test(check.evidence) || check.evidence === HUMAN) return [];
+  const read = ruleReads(check.rule);
+  return read.length && !read.includes(check.evidence) ? [{ text: `the Spec observes its line in ${check.evidence}, and its rule reads ${read.join(' and ')}.`, warning: true }] : [];
+}
+
+// The fields a reply rule of a check observed in the reply reads beyond
+// exit_status, signal and the reply_fields the Spec names for its line (a
+// step * reads a list the Spec names by position): [{ text, warning }].
+function replyFieldProblems(check) {
+  if (check.evidence !== 'reply' || !record(check.rule)) return [];
+  const replyFields = Array.isArray(check.reply_fields) ? check.reply_fields.filter((field) => typeof field === 'string') : [];
+  return [...new Set(ruleTree(check.rule).filter((entry) => record(entry) && entry.type === 'reply' && record(entry.where)).flatMap((entry) => Object.keys(entry.where)))]
+    .filter((field) => {
+      const steps = field.split('.');
+      return !(['exit_status', 'signal'].includes(field) || (steps[0] === 'stdout' && steps[1] === 'json' && replyFields.some((path) => path.split('.')
+        .every((step, index) => steps[index + 2] === step || (steps[index + 2] === '*' && /^\d+$/.test(step))))));
+    })
+    .map((field) => ({ text: `rule_field_unknown: where.${field} is no field the Spec names for its line, which are exit_status, signal${replyFields.length ? ` and ${replyFields.map((path) => `stdout.json.${path}`).join(', ')}` : ' (its EVIDENCE names no field of the reply)'}.`, warning: true }));
+}
+
 function validateCase(context, item, fail, warn, issue) {
   const { repo, handoff, name, dockerignore, kit, source } = context;
   const { directory, checks } = item;
@@ -3184,16 +4112,21 @@ function validateCase(context, item, fail, warn, issue) {
     issue('expected_results_exposed', entry.message, { path: entry.file, ...(entry.service ? { service: entry.service } : {}), ...(entry.source ? { source: entry.source } : {}) });
   }
   if (!record(checks)) { fail(`tests/checks.json is missing or not a JSON object${item.unreadable ? `: ${item.unreadable}` : '.'}`); return summary; }
-  if (!VERSIONS.includes(checks.schema_version)) fail('schema_version must be "1.0" or "1.1".');
+  if (!VERSIONS.includes(checks.schema_version)) fail('schema_version must be "1.0", "1.1" or "1.2".');
   summary.schema_version = checks.schema_version ?? null;
   // A 1.0 package is read under the rules it was written for.
-  const current = checks.schema_version === '1.1';
+  const current = LINE_VERSIONS.includes(checks.schema_version);
   const list = (value) => (Array.isArray(value) ? value : []);
   const NEW_CHECK_FIELDS = ['then', 'then_group', 'kind', 'command', 'program', 'timeout_sec', 'absence'];
   if (checks.schema_version === '1.0' && (list(checks.checks).some((check) => record(check) && NEW_CHECK_FIELDS.some((key) => check[key] !== undefined))
     || (record(checks.scenario) && checks.scenario.manual !== undefined)
     || list(checks.fixtures).some((fixture) => record(fixture) && ['origin', 'note', 'then', 'kind', 'patch'].some((key) => fixture[key] !== undefined)))) {
     fail(`${NEW_CHECK_FIELDS.join(', ')} of a check, scenario.manual, and origin, note, then, kind and patch of a fixture belong to checks.json 1.1. Set schema_version to "1.1", or remove them.`);
+  }
+  const journeyPackage = checks.journey !== undefined;
+  if (checks.schema_version !== '1.2' && (journeyPackage || checks.out_of_scope !== undefined || checks.happened !== undefined
+    || list(checks.checks).some((check) => record(check) && ['rule', 'recipe', 'evidence', 'reply_fields'].some((key) => check[key] !== undefined)))) {
+    fail('rule, recipe, evidence and reply_fields of a check, and happened, journey and out_of_scope belong to checks.json 1.2. Set schema_version to "1.2", or remove them.');
   }
   if (!['draft', 'confirmed'].includes(checks.status)) fail('status must be draft or confirmed.');
   summary.status = checks.status ?? null;
@@ -3224,22 +4157,82 @@ function validateCase(context, item, fail, warn, issue) {
     }
   }
   const requirements = new Map(handoff.requirements.map((requirement) => [requirement.id, requirement]));
-  const scenario = checks.scenario;
-  const target = record(scenario) ? requirements.get(scenario.requirement)?.scenarios.find((entry) => entry.name === scenario.name) : undefined;
-  if (!target) {
-    // A requirement the Spec leaves out, proposed or held by an open
-    // question, never becomes a check.
-    const left = record(scenario) ? (Array.isArray(handoff.excluded) ? handoff.excluded : []).find((entry) => entry?.requirement === scenario.requirement) : undefined;
-    fail(left
-      ? `scenario names ${left.requirement}, which the ${source?.draft ? 'Spec draft' : 'exported Spec'} leaves out (${left.reason === 'open_question' ? 'an open question holds it' : 'it is proposed'}): a requirement left out of the Spec is not checked.`
-      : `scenario must name a requirement and one of its scenarios in the ${source?.draft ? 'Spec draft' : 'exported Spec'}.`);
-  } else summary.scenario = { requirement: scenario.requirement, name: scenario.name };
-  // The scenario's THEN and AND lines by their key, each with its first text:
-  // a line written twice in the Spec is one line.
+  const specName = source?.draft ? 'Spec draft' : 'exported Spec';
+  const findTarget = (named) => (namedEntry(named) ? requirements.get(named.requirement)?.scenarios.find((entry) => entry.name === named.name) : undefined);
+  // A requirement the Spec leaves out, proposed or held by an open question,
+  // never becomes a check.
+  const leftOut = (named) => {
+    const left = record(named) ? (Array.isArray(handoff.excluded) ? handoff.excluded : []).find((entry) => entry?.requirement === named.requirement) : undefined;
+    return left ? `${left.requirement}, which the ${specName} leaves out (${left.reason === 'open_question' ? 'an open question holds it' : 'it is proposed'}): a requirement left out of the Spec is not checked` : null;
+  };
+  // The scenarios the package's lines are of, each with the manual lines its
+  // package lists for it and where: its scenario, or those on its journey.
+  const targets = [];
+  if (journeyPackage) {
+    if (checks.scenario !== undefined) fail('A journey package names its scenarios in journey, so it has no scenario.');
+    if (!Array.isArray(checks.journey) || !checks.journey.length) fail('journey lists the scenarios the user walks, in that order, each {requirement, name}; it needs at least one.');
+    // Where each scenario is named: on the journey or out of its scope.
+    const placed = new Map();
+    const shown = (entry) => `scenario "${entry.name}" of ${entry.requirement}`;
+    for (const [index, entry] of list(checks.journey).entries()) {
+      const label = `journey entry ${index + 1}`;
+      if (!namedEntry(entry)) { fail(`${label} needs requirement and name: a scenario of the ${specName}.`); continue; }
+      const target = findTarget(entry);
+      if (!target) { fail(`${label} names ${leftOut(entry) ?? `${shown(entry)}, which the ${specName} does not hold`}.`); continue; }
+      if (placed.has(scenarioKey(entry))) { fail(`${label}: ${shown(entry)} is on the journey more than once.`); continue; }
+      placed.set(scenarioKey(entry), 'journey');
+      targets.push({ requirement: entry.requirement, name: entry.name, scenario: target, manual: entry.manual, label: `${label} manual` });
+    }
+    if (!Array.isArray(checks.out_of_scope)) fail(`out_of_scope lists every scenario of the ${specName} the journey does not walk, each {requirement, name, reason: "branch"}; use [] when it walks them all.`);
+    for (const [index, entry] of list(checks.out_of_scope).entries()) {
+      const label = `out_of_scope entry ${index + 1}`;
+      if (!namedEntry(entry) || !OUT_OF_SCOPE_REASONS.includes(entry.reason)) {
+        fail(`${label} needs requirement, name and reason ${OUT_OF_SCOPE_REASONS.map((reason) => `"${reason}"`).join(' or ')}: a scenario of the ${specName} the happy path does not walk, such as a failure, an alternative path or error handling.`);
+        if (!namedEntry(entry)) continue;
+      }
+      if (!findTarget(entry)) { fail(`${label} names ${shown(entry)}, which the ${specName} does not hold.`); continue; }
+      const was = placed.get(scenarioKey(entry));
+      if (was) { fail(`${label}: ${shown(entry)} is ${was === 'journey' ? 'on the journey too' : 'out of scope more than once'}; journey and out_of_scope name each scenario once.`); continue; }
+      placed.set(scenarioKey(entry), 'out_of_scope');
+    }
+    const unplaced = scenariosOf(handoff).filter((entry) => !placed.has(scenarioKey(entry)));
+    if (unplaced.length) fail(`journey and out_of_scope name every scenario of the ${specName} once, and neither names ${unplaced.map(shown).join(', ')}.`);
+    summary.journey = targets.map(nameOf);
+    summary.out_of_scope = list(checks.out_of_scope).filter((entry) => namedEntry(entry) && placed.get(scenarioKey(entry)) === 'out_of_scope')
+      .map((entry) => ({ ...nameOf(entry), reason: entry.reason }));
+  } else {
+    const scenario = checks.scenario;
+    const target = findTarget(scenario);
+    if (!target) {
+      const left = leftOut(scenario);
+      fail(left ? `scenario names ${left}.` : `scenario must name a requirement and one of its scenarios in the ${specName}.`);
+    } else {
+      summary.scenario = { requirement: scenario.requirement, name: scenario.name };
+      targets.push({ ...summary.scenario, scenario: target, manual: scenario.manual, label: 'scenario.manual' });
+    }
+  }
+  // The THEN and AND lines by their key, each with its first text: a line
+  // written twice in the Spec is one line, and so is a line of two scenarios
+  // on a journey. lineOf gives a journey's line its scenario, and journeyLines
+  // the lines of each requirement on the journey.
   const lineTexts = new Map();
-  for (const text of target?.then ?? []) if (!lineTexts.has(thenKey(text))) lineTexts.set(thenKey(text), text);
-  const setup = new Set([...(target?.given ?? []), ...(target?.when ?? [])].map(thenKey));
-  if (current && target && !lineTexts.size) fail(`Scenario "${target.name}" has no THEN line, so there is nothing to check.`);
+  const lineOf = new Map();
+  const journeyLines = new Map();
+  for (const target of targets) {
+    for (const text of target.scenario.then ?? []) {
+      const key = thenKey(text);
+      if (!journeyPackage) { if (!lineTexts.has(key)) lineTexts.set(key, text); continue; }
+      journeyLines.set(target.requirement, (journeyLines.get(target.requirement) ?? new Set()).add(key));
+      const first = lineOf.get(key);
+      if (!first) { lineTexts.set(key, text); lineOf.set(key, { requirement: target.requirement, scenario: target.name }); }
+      else if (first.scenario !== target.name || first.requirement !== target.requirement) {
+        warn(`${item.id}: "${text}" is a THEN or AND line of both scenario "${first.scenario}" and scenario "${target.name}" on the journey. Checks bind the text, so the copies count as one line, of "${first.scenario}".`);
+      }
+    }
+  }
+  const setup = new Set(targets.flatMap((target) => [...(target.scenario.given ?? []), ...(target.scenario.when ?? [])]).map(thenKey));
+  if (current) for (const target of targets) if (!(target.scenario.then ?? []).length) fail(`Scenario "${target.name}" has no THEN line, so there is nothing to check.`);
+  const lineScope = journeyPackage ? 'a scenario on the journey' : `scenario "${targets[0]?.name}"`;
   // The key of the line a then names, or null when it names none.
   const bind = (label, value) => {
     if (Array.isArray(value)) {
@@ -3247,7 +4240,7 @@ function validateCase(context, item, fail, warn, issue) {
       return null;
     }
     if (!nonempty(value)) { fail(`${label}: then must be one THEN or AND line of the scenario.`); return null; }
-    if (!target) return null;
+    if (!targets.length) return null;
     const key = thenKey(value);
     if (lineTexts.has(key)) return key;
     const bare = thenKey(value.replace(KEYWORD, ''));
@@ -3255,20 +4248,23 @@ function validateCase(context, item, fail, warn, issue) {
     const word = value.match(KEYWORD)?.[1].toUpperCase();
     const hint = (word === 'THEN' || word === 'AND') && lineTexts.has(bare) ? ' The THEN or AND keyword is not part of the line.'
       : setup.has(key) || setup.has(bare) ? ' That is a GIVEN or WHEN line, which sets the scenario up; a check verifies a THEN or AND line.' : '';
-    fail(`${label}: then "${value}" is not a THEN or AND line of scenario "${target.name}".${hint} Its lines, exactly: ${quoted([...lineTexts.values()])}.`);
+    fail(`${label}: then "${value}" is not a THEN or AND line of ${lineScope}.${hint} Its lines, exactly: ${quoted([...lineTexts.values()])}.`);
     return null;
   };
   // The lines the user judges, each with its reason.
   const manual = new Map();
-  if (current && scenario?.manual !== undefined) {
-    if (!Array.isArray(scenario.manual)) fail('scenario.manual must be a list of {then, reason}; use [] when a gating check verifies every line.');
-    for (const [index, entry] of list(scenario.manual).entries()) {
-      const label = `scenario.manual entry ${index + 1}`;
+  for (const target of current ? targets : []) {
+    if (target.manual === undefined) continue;
+    if (!Array.isArray(target.manual)) fail(`${target.label} must be a list of {then, reason}; use [] when a gating check verifies every line.`);
+    for (const [index, entry] of list(target.manual).entries()) {
+      const label = `${target.label} entry ${index + 1}`;
       if (!record(entry)) { fail(`${label} needs then, the line, and reason, why no program can judge it.`); continue; }
       if (!nonempty(entry.reason)) fail(`${label} needs reason: why no program can judge the line.`);
+      if (entry.check !== undefined && !(typeof entry.check === 'string' && /^[A-Za-z0-9_-]+$/.test(entry.check))) fail(`${label}: check is the id of the check a part moved here, as \`eval sync\` writes it.`);
       const key = bind(label, entry.then);
       if (key === null) continue;
-      if (manual.has(key)) fail(`${label}: "${lineTexts.get(key)}" is in scenario.manual more than once.`);
+      if (journeyPackage && !(target.scenario.then ?? []).some((text) => thenKey(text) === key)) fail(`${label}: "${lineTexts.get(key)}" is no THEN or AND line of scenario "${target.name}".`);
+      else if (manual.has(key)) fail(`${label}: "${lineTexts.get(key)}" is in ${journeyPackage ? 'the manual lines of the journey' : 'scenario.manual'} more than once.`);
       else manual.set(key, nonempty(entry.reason) ? entry.reason.trim() : null);
     }
   }
@@ -3320,6 +4316,30 @@ function validateCase(context, item, fail, warn, issue) {
     if (!Number.isInteger(check.timeout_sec) || check.timeout_sec < 1) { fail(`${label}: timeout_sec is a whole number of seconds above zero.`); return PROGRAM_SECONDS; }
     return check.timeout_sec;
   };
+  // The kit's stand-in config of each service a rule names: { config, fields }
+  // or { problem }.
+  const standin = standinReader(kit.directory, directory);
+  const report = (label, problem) => (problem.warning ? warn(`${item.id}: ${label}: ${problem.text}`) : fail(`${label}: ${problem.text}`));
+  // The workers' parts: what is wrong with them, and what of them `eval sync`
+  // has not merged yet. A recipe that cannot be expanded is told at its check.
+  if (partFiles(directory).length) {
+    const merge = partsMerge(repo, directory, checks, standin);
+    const shaped = merge.problems.filter((entry) => !entry.recipe);
+    for (const entry of shaped) fail(`${entry.part ?? PARTS}: ${entry.check ? `${entry.check}: ` : ''}${entry.text}`);
+    const unmerged = shaped.length ? [] : mergeChanges(directory, merge).map((change) => change.file);
+    if (unmerged.length) fail(`${PARTS}/ holds what \`eval sync\` has not merged into ${unmerged.join(', ')} yet.`);
+  }
+  if (checks.happened !== undefined) {
+    if (!Array.isArray(checks.happened) || !checks.happened.length) {
+      fail('happened lists what shows the scenario happened, each a matcher of a stand-in\'s ledger or {"reply": true}; leave it out for the default, a reply or a ledger record.');
+    }
+    for (const [index, entry] of list(checks.happened).entries()) {
+      const label = `happened entry ${index + 1}`;
+      if (record(entry) && entry.reply !== undefined) {
+        if (entry.reply !== true || Object.keys(entry).length !== 1) fail(`${label}: {"reply": true} names a reply record and nothing else.`);
+      } else for (const problem of matcherProblems(entry, standin)) report(label, problem);
+    }
+  }
   for (const check of list(checks.checks)) {
     const label = `check ${record(check) && nonempty(check.id) ? check.id : '?'}`;
     if (!record(check) || !/^[A-Za-z0-9_-]+$/.test(check.id ?? '') || !nonempty(check.expect) || !['gating', 'diagnostic'].includes(check.role)) {
@@ -3334,20 +4354,58 @@ function validateCase(context, item, fail, warn, issue) {
     // "no success notice was sent".
     if (check.absence !== undefined && typeof check.absence !== 'boolean') fail(`${label}: absence is true for a check that passes when something is not found, such as "no notice was sent", or false.`);
     if (check.absence === true && kind !== 'verifier') fail(`${label}: absence belongs to a verifier check; a ${kind} check cannot carry it.`);
+    // A rule is judged by the shipped check library, which records a gating row.
+    if (check.rule !== undefined && (kind !== 'verifier' || check.role !== 'gating')) fail(`${label}: rule belongs to a gating verifier check, whose result the shipped check library records.`);
+    else if (check.rule !== undefined) for (const problem of ruleProblems(check.rule, standin)) report(label, problem);
+    // A recipe names an operation of a kit stand-in config, which `eval sync`
+    // expands into the check's rule.
+    if (check.recipe !== undefined && (kind !== 'verifier' || check.role !== 'gating')) fail(`${label}: recipe belongs to a gating verifier check, whose rule \`eval sync\` expands from it.`);
+    else if (check.recipe !== undefined) {
+      const expanded = recipeOf(check.recipe, standin);
+      for (const text of expanded.problems) fail(`${label}: ${text}`);
+      if (!expanded.problems.length && check.rule === undefined) fail(`${label}: its recipe ${check.recipe.op} is not expanded into a rule yet; \`eval sync\` writes it.`);
+      else if (!expanded.problems.length && canonical(check.rule) !== canonical(expanded.rule)) {
+        fail(`${label}: its rule is not what its recipe ${check.recipe.op} expands to, and \`eval sync\` writes that expansion over it. Leave recipe out to keep a rule written by hand.`);
+      }
+    }
+    // evidence: where the Spec observes the line (its EVIDENCE marker).
+    if (check.evidence !== undefined && !(typeof check.evidence === 'string' && EVIDENCE.test(check.evidence) && check.evidence !== HUMAN)) {
+      fail(`${label}: evidence is where the Spec observes its line: a service, as the user names it (lowercase letters, digits and -), or reply. A line only a person can judge (human) is a manual line of its scenario, not a check.`);
+    } else if (check.evidence !== undefined && record(check.rule)) for (const problem of evidenceProblems(check)) report(label, problem);
+    // reply_fields: the fields of the program's JSON reply the Spec names for
+    // the line (EVIDENCE reply <path>...). Its reply rule reads exit_status,
+    // signal and those fields, or fields below them, and nothing else; a step
+    // * reads the list the Spec names by position (signals.*.url for
+    // signals.0.url), in any order.
+    const replyFields = Array.isArray(check.reply_fields) ? check.reply_fields : [];
+    if (check.reply_fields !== undefined && (check.evidence !== 'reply' || !replyFields.length || !replyFields.every((field) => typeof field === 'string' && REPLY_FIELD.test(field)))) {
+      fail(`${label}: reply_fields lists the paths of the fields of the program's JSON reply the Spec names for its line (dotted, digits for list positions, such as leads.0.author), on a check whose evidence is reply.`);
+    } else if (check.evidence === 'reply' && record(check.rule)) for (const problem of replyFieldProblems(check)) report(label, problem);
     if (current && check.role === 'gating') {
       // A gating check verifies one line of its own scenario, or a few that can only fail together.
-      if (summary.scenario && check.intent !== summary.scenario.requirement) {
+      // In a journey package, a line of a scenario of its intent on the journey.
+      if (journeyPackage) {
+        if (!journeyLines.has(check.intent)) {
+          fail(`${label} is gating, so its intent must be the requirement of a scenario on the journey${journeyLines.size ? ` (${[...journeyLines.keys()].join(', ')})` : ''}; it cites ${check.intent ?? 'no requirement'}. A check of another requirement can only be diagnostic.`);
+        }
+      } else if (summary.scenario && check.intent !== summary.scenario.requirement) {
         fail(`${label} is gating, so its intent must be ${summary.scenario.requirement}, the requirement of its scenario; it cites ${check.intent ?? 'no requirement'}. A check of another requirement can only be diagnostic.`);
       } else if (!summary.scenario && !requirements.has(check.intent)) {
         fail(`${label} cites ${check.intent ?? 'no requirement'}, which is not in the Spec. Every check needs a source.`);
       }
       if (kind === JUDGE) fail(`${label} is a judge, so its role is diagnostic: the user makes the line it judges gating when confirming the checks.`);
+      // A line bound, or null when it is a journey's line of another requirement.
+      const ownLine = (key) => {
+        if (!journeyPackage || key === null || !journeyLines.has(check.intent) || journeyLines.get(check.intent).has(key)) return key;
+        fail(`${label}: "${lineTexts.get(key)}" is a THEN or AND line of the journey, but of no scenario of ${check.intent}, its intent.`);
+        return null;
+      };
       let group = null;
       if (check.then_group !== undefined) {
         if (!Array.isArray(check.then_group) || check.then_group.length < 2 || check.then_group.length > GROUP_LIMIT) {
           fail(`${label}: then_group lists 2 to ${GROUP_LIMIT} THEN or AND lines of its scenario that can only fail together.`);
         } else {
-          const keys = check.then_group.map((value, index) => bind(`${label} then_group entry ${index + 1}`, value));
+          const keys = check.then_group.map((value, index) => ownLine(bind(`${label} then_group entry ${index + 1}`, value)));
           if (keys.every((key) => key !== null)) {
             if (new Set(keys).size !== keys.length) fail(`${label}: then_group names a line more than once.`);
             else group = keys;
@@ -3357,7 +4415,7 @@ function validateCase(context, item, fail, warn, issue) {
       const codeKind = kind === CODE_TEST ? { kind: CODE_TEST } : {};
       if (check.then === undefined && check.then_group === undefined) fail(`${label} is gating, so it needs then: the THEN or AND line of its scenario it verifies.`);
       else if (check.then !== undefined) {
-        const key = bind(label, check.then);
+        const key = ownLine(bind(label, check.then));
         if (key !== null && group && !group.includes(key)) fail(`${label}: then "${check.then}" is not one of its then_group lines.`);
         else if (key !== null && !group) add(bound, key, { check: check.id, expect: check.expect, ...codeKind });
       }
@@ -3432,13 +4490,14 @@ function validateCase(context, item, fail, warn, issue) {
   summary.manual = manual.size;
   const keyed = [...lineTexts].map(([key, text]) => {
     const status = !current ? 'unbound' : bound.has(key) ? 'gating' : manual.has(key) ? 'manual' : 'uncovered';
-    return [key, { then: text, status, gating: bound.get(key) ?? [], diagnostic: cited.get(key) ?? [], judges: judgedBy.get(key) ?? [],
+    return [key, { ...(journeyPackage ? lineOf.get(key) : {}), then: text, status, gating: bound.get(key) ?? [], diagnostic: cited.get(key) ?? [], judges: judgedBy.get(key) ?? [],
       ...(status === 'manual' && manual.get(key) ? { reason: manual.get(key) } : {}) }];
   });
   summary.lines = keyed.map(([, row]) => row);
   const allManual = lineTexts.size > 0 && [...lineTexts.keys()].every((key) => manual.has(key));
   if (!summary.gating && !(current && allManual)) {
-    fail(current ? 'At least one gating check is required, unless scenario.manual lists every THEN and AND line of the scenario.' : 'At least one gating check is required.');
+    fail(!current ? 'At least one gating check is required.' : journeyPackage ? 'At least one gating check is required, unless the manual lines of the journey list every THEN and AND line of it.'
+      : 'At least one gating check is required, unless scenario.manual lists every THEN and AND line of the scenario.');
   }
   // A fixture replaces the agent with a script, or the code with a patch, so
   // the real verifier can be shown to tell a right result, a wrong one and
@@ -3482,10 +4541,15 @@ function validateCase(context, item, fail, warn, issue) {
   // says what it expects of each, but a script may leave out a code test of
   // another line, whose result rests on the code, not on the script. A line
   // a then_group check shares with others needs a counterexample of its own
-  // that names it in then. A line a code test checks needs a code patch.
+  // that names it in then. A line a code test checks needs a code patch. A
+  // line whose every check has a rule, and that it shares with no other line,
+  // needs none (near_miss): the near misses the shipped check library makes
+  // from a fixture that passes those checks must fail them, and `eval check`
+  // proves they do.
   const gatingChecks = list(checks.checks).filter((check) => record(check) && check.role === 'gating' && ids.has(check.id));
   const gatingIds = gatingChecks.map((check) => check.id);
   const codeIds = new Set(gatingChecks.filter((check) => check.kind === CODE_TEST).map((check) => check.id));
+  const ruledIds = new Set(gatingChecks.filter((check) => record(check.rule) && (check.kind ?? 'verifier') === 'verifier').map((check) => check.id));
   for (const [key, row] of keyed) {
     if (row.status !== 'gating') { row.counterexamples = []; continue; }
     const own = new Set(row.gating.map((entry) => entry.check));
@@ -3498,6 +4562,7 @@ function validateCase(context, item, fail, warn, issue) {
       .map((fixture) => ({ fixture: fixture.name, origin: fixture.origin, ...(fixture.patch ? { code_patch: true } : {}) }));
     if (grouped) row.grouped = true;
     if (code) row.code_test = true;
+    if (!grouped && row.gating.every((entry) => ruledIds.has(entry.check))) row.near_miss = true;
   }
   if (!has('task.toml')) fail('task.toml is missing.');
   // Whether the package can run is worked out here, never declared by its author.
@@ -3549,13 +4614,17 @@ function validateCase(context, item, fail, warn, issue) {
   // check that asserts absence and for each gating check of a live package.
   // Harbor's nop agent never runs the scenario, so the probe cannot show what
   // such a check does when the evidence cannot be read, and "none were sent"
-  // passes on missing evidence.
-  const triggered = current ? gatingChecks.filter((check) => check.kind !== CODE_TEST && (check.absence === true || summary.live))
+  // passes on missing evidence. A check with a rule needs none: the near miss
+  // without any evidence must leave it unknown.
+  const triggered = current ? gatingChecks.filter((check) => check.kind !== CODE_TEST && !ruledIds.has(check.id) && (check.absence === true || summary.live))
     .filter((check) => !produced.get(check.id)?.has('unknown')).map((check) => `${check.id}${check.absence === true ? ' (asserts absence)' : ' (live package)'}`) : [];
-  const unreviewed = summary.lines.filter((row) => row.status === 'gating' && !row.counterexamples.length);
+  const unreviewed = summary.lines.filter((row) => row.status === 'gating' && !row.counterexamples.length && !row.near_miss);
+  // The checks with a rule no fixture expects to pass, of which no near miss
+  // can be made.
+  const unpassed = gatingChecks.filter((check) => ruledIds.has(check.id) && !produced.get(check.id)?.has('pass')).map((check) => check.id);
   // What the tier decides is left to finishCase, once the tier of the whole
   // change is known.
-  summary.pending = { missing, detail, current, uncovered, triggered, unreviewed, last: readCheckRecord(repo, name, item.id) };
+  summary.pending = { missing, detail, current, uncovered, triggered, unreviewed, unpassed, last: readCheckRecord(repo, name, item.id) };
   return summary;
 }
 
@@ -3566,7 +4635,10 @@ function validateCase(context, item, fail, warn, issue) {
 // proved by the accepted run. In the full tier every line a program checks
 // also needs a reviewer's counterexample, and each gating check that asserts
 // absence, or belongs to a live package, a fixture that leaves it unknown
-// with the scenario run (triggered). In the light tier, which holds only for
+// with the scenario run (triggered). A line whose checks all have a rule
+// (near_miss) needs neither, but a fixture that passes each such check
+// (unpassed): `eval check` proves the near misses made from it fail, and are
+// unknown without evidence. In the light tier, which holds only for
 // code whose result is fixed, each line's proof that its checks can fail is
 // asked for when the user confirms the checks (line_unproven), and again at
 // acceptance. Fixtures written anyway are still proved. Task.md and the
@@ -3585,6 +4657,9 @@ function finishCase(summary, tier) {
     if (!pending.current && pending.uncovered.length) lack('fixtures', `no fixture expects ${pending.uncovered.join(', ')}`);
     if (pending.current && pending.triggered.length) {
       lack('fixtures', `no fixture leaves ${pending.triggered.join(', ')} unknown with the scenario run and its evidence missing; the probe never runs the scenario, so it cannot show this`);
+    }
+    if (pending.unpassed.length) {
+      lack('fixtures', `no fixture expects pass for ${pending.unpassed.join(', ')}: the near misses that prove a check with a rule can fail are made from the evidence of a fixture it passes`);
     }
     // Every line a program checks needs a counterexample from a reviewer, which
     // eval check then proves the verifier rejects.
@@ -3665,9 +4740,19 @@ export function validateEval(repo, name) {
   const tier = changeTier(repo, validated.map((entry) => entry.summary), kitModel, { name, spec: source.id });
   const readiness = readinessTier(repo, name, source.id, validated.map((entry) => entry.summary), tier.eligible);
   const mismatches = sharedCodeMismatches(repo, name, items.map((item) => item.id));
-  // The packages bound to the Spec read here, by scenario, with their rows.
+  // The kit's copy of the shipped stand-in server, which every package's
+  // stand-ins run.
+  for (const entry of mismatches.filter((found) => !found.case)) {
+    gaps.push(gapOf('shared_code_mismatch', 'kit', 'agent', 'artifact', entry.actual === null
+      ? `${entry.file} is missing: the kit's copy of the stand-in server this release ships, which the stand-in configs under standins/ run, as before the first \`eval sync\`. \`eval sync\` writes it into the kit.`
+      : `${entry.file} differs from the stand-in server this release ships, so every package's stand-ins would run other code than the shipped one. The server is not edited in the kit; \`eval sync\` writes the shipped one.`,
+    { path: entry.file, files: [entry.file], mismatches: [entry] }));
+  }
+  // The packages bound to the Spec read here, by scenario, with their rows,
+  // and the scenarios a journey package leaves out of its scope.
   const perScenario = new Map();
   const counted = [];
+  const outOfScopeKeys = new Set();
   for (const { item, summary, errors, issues } of validated) {
     finishCase(summary, readiness);
     const { lines: rows, ...shown } = summary;
@@ -3685,9 +4770,10 @@ export function validateEval(repo, name) {
       const missing = own.filter((entry) => entry.actual === null && entry.expected !== null);
       const differing = own.filter((entry) => !missing.includes(entry));
       const named = (entries) => entries.map((entry) => entry.file).join(', ');
+      const helpers = missing.some((entry) => entry.file === CHECKS_HELPER) ? 'the shipped helper, of the shipped check library' : 'the shipped helper';
       gaps.push(gapOf('shared_code_mismatch', 'package', 'agent', 'artifact',
         `${item.id}: ${[
-          ...(missing.length ? [`${named(missing)} ${missing.length === 1 ? 'is' : 'are'} missing: the package's ${missing.length === 1 ? 'copy' : 'copies'} of the shipped helper or of the kit's verifier/ folder. Git does not keep these copies, so a clone starts without them. \`eval sync\` writes ${missing.length === 1 ? 'it' : 'them'} into the package.`] : []),
+          ...(missing.length ? [`${named(missing)} ${missing.length === 1 ? 'is' : 'are'} missing: the package's ${missing.length === 1 ? 'copy' : 'copies'} of ${helpers} or of the kit's verifier/ folder. Git does not keep these copies, so a clone starts without them. \`eval sync\` writes ${missing.length === 1 ? 'it' : 'them'} into the package.`] : []),
           ...(differing.length ? [`${named(differing)} ${differing.length === 1 ? 'differs' : 'differ'} from the shipped helper and the kit's verifier/ folder, so the package would not run the shared verifier code a review reads. Shared verifier code is edited in the kit; \`eval sync\` writes it into the package.`] : []),
         ].join(' ')}`,
         { case: item.id, path: where, files: own.map((entry) => entry.file), mismatches: own }));
@@ -3705,14 +4791,18 @@ export function validateEval(repo, name) {
         `${item.id} is bound to a Spec draft (${short(bound)}), not to an export: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.`,
         { case: item.id, path: `${where}/tests/checks.json`, draft: bound }));
     }
-    if (summary.scenario) {
-      const key = scenarioKey(summary.scenario);
-      const group = perScenario.get(key) ?? { requirement: summary.scenario.requirement, scenario: summary.scenario.name, packages: [] };
-      group.packages.push({ id: item.id, rows });
+    // A journey package's rows are each of the scenario on its journey the
+    // line is first of.
+    for (const scenario of summary.journey ?? (summary.scenario ? [summary.scenario] : [])) {
+      const key = scenarioKey(scenario);
+      const own = summary.journey ? rows.filter((row) => row.requirement === scenario.requirement && row.scenario === scenario.name) : rows;
+      const group = perScenario.get(key) ?? { requirement: scenario.requirement, scenario: scenario.name, packages: [] };
+      group.packages.push({ id: item.id, rows: own });
       perScenario.set(key, group);
-      counted.push({ id: item.id, key, rows });
+      counted.push({ id: item.id, key, rows: own });
       seen.add(key);
     }
+    for (const scenario of summary.out_of_scope ?? []) outOfScopeKeys.add(scenarioKey(scenario));
     if (summary.schema_version === '1.0') legacy.push(item.id);
     for (const check of Array.isArray(item.checks.checks) ? item.checks.checks : []) if (check?.role === 'gating') gated.add(check.intent);
     if (item.checks.status === 'draft') {
@@ -3802,15 +4892,28 @@ export function validateEval(repo, name) {
   }
   if (!kit.notes) warnings.push('The kit\'s PROJECT.md is missing or still the template: nothing records how the program is started, its dependencies or the known traps for the next package.');
   const kitVerifier = path.join(kit.directory, 'verifier');
-  const kitAgentLogs = namesAgentLogs(kitVerifier, ownFiles(kitVerifier).filter((file) => !file.split(path.sep).includes('__pycache__')));
+  const verifierFiles = ownFiles(kitVerifier).filter((file) => !file.split(path.sep).includes('__pycache__'));
+  const kitAgentLogs = namesAgentLogs(kitVerifier, verifierFiles);
   if (kitAgentLogs.length) warnings.push(`The kit's ${kitAgentLogs.map((file) => `verifier/${file}`).join(', ')} ${kitAgentLogs.length === 1 ? 'names' : 'name'} ${AGENT_LOGS_TEXT}`);
-  const uncovered = scenarios.filter((item) => !seen.has(scenarioKey(item)));
+  // A package without shared counts every file of the kit's verifier/, so one
+  // edit there changes all such packages: their proofs and their verdicts.
+  const whole = items.filter((item) => record(item.checks) && item.checks.shared === undefined).map((item) => item.id);
+  if (verifierFiles.length && whole.length > 1) {
+    warnings.push(`${whole.join(', ')} list no shared modules in tests/checks.json, so each counts every file of the kit's verifier/: any edit there changes all ${whole.length} packages, runs their proofs again and asks for their verdicts again. Split verifier/ by business area and list in shared only the modules each package uses.`);
+  }
+  // A scenario a journey package leaves out of its scope is no gap.
+  const uncovered = scenarios.filter((item) => !seen.has(scenarioKey(item)) && !outOfScopeKeys.has(scenarioKey(item)));
   for (const item of uncovered) {
     gaps.push(gapOf('scenario_uncovered', 'package', 'agent', 'artifact', `No package for scenario "${item.name}" of ${item.requirement}.`,
       { requirement_id: item.requirement, scenario: item.name, path: evalsPath }));
   }
-  // A requirement whose 1.1 packages leave every line to the user needs no gating check.
-  const ungated = source.handoff.requirements.filter((requirement) => !gated.has(requirement.id) && !judged.has(requirement.id)).map((requirement) => requirement.id);
+  // A requirement whose 1.1 packages leave every line to the user needs no
+  // gating check, and neither does one whose every scenario a journey package
+  // leaves out of its scope.
+  const outOfScopeOnly = (requirement) => requirement.scenarios.length > 0
+    && requirement.scenarios.every((scenario) => outOfScopeKeys.has(scenarioKey({ requirement: requirement.id, name: scenario.name })));
+  const ungated = source.handoff.requirements.filter((requirement) => !gated.has(requirement.id) && !judged.has(requirement.id) && !outOfScopeOnly(requirement))
+    .map((requirement) => requirement.id);
   for (const id of ungated) {
     gaps.push(gapOf('requirement_uncovered', 'package', 'agent', 'artifact', `${id} has no gating check. Every accepted requirement needs one before the change can pass.`,
       { requirement_id: id, path: evalsPath }));

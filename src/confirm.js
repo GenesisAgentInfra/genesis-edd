@@ -5,8 +5,8 @@ import { digest, readJSON, requireProject } from './project.js';
 import { recordedCode } from './spec.js';
 import {
   changeTier, confirmationFile, confirmationId, confirmationMatch, digestsAt, eddDirectory, entryDigests, evalSnapshot, exportScenarioDigest, fullTierByUser, kitSettings,
-  latestConfirmation, matchFiles, networkUndeclared, networkUndeclaredText, packagesBetween, proposedTier, readConfirmation, requireSpec, reviewFile, samePackage, thenKey,
-  unboundDigest, validateEval, variabilitySignals,
+  latestConfirmation, matchFiles, networkUndeclared, networkUndeclaredText, packagesBetween, proposedTier, readConfirmation, requireSpec, reviewFile, samePackage, scenariosNamed,
+  thenKey, unboundDigest, validateEval, variabilitySignals,
 } from './eval.js';
 import {
   CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, declare, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
@@ -96,10 +96,10 @@ function reviewState(repo, name) {
   const declared = Object.fromEntries(evals.cases.map((item) => {
     try { return [item.id, readJSON(path.join(root, 'evals', item.id, 'tests/checks.json'))]; } catch { return [item.id, null]; }
   }));
-  // The lines a confirmation covers: those of packages in checks.json 1.1,
-  // checked by a program or judged by the user.
+  // The lines a confirmation covers: those of packages in checks.json 1.1 or
+  // 1.2, checked by a program or judged by the user.
   const lines = evals.then_lines.filter((row) => ['gating', 'manual'].includes(row.status)
-    && evals.cases.find((item) => item.id === row.case)?.schema_version === '1.1');
+    && ['1.1', '1.2'].includes(evals.cases.find((item) => item.id === row.case)?.schema_version));
   // What proves each line a program checks can fail, with this baseline. A
   // line a judge check judges has one too, which counts once the user made
   // that check gating.
@@ -326,16 +326,17 @@ function contentKept(entry, state, id) {
   return same(was.files, now, counted) && same(entry.kit.files, state.snapshot.kit ?? {}, (file) => !file.startsWith('verifier/'));
 }
 
-// Whether the scenario a package is written for reads the same, requirement
-// text and every GIVEN, WHEN, THEN and AND line, in the export a confirmation
-// was of and in this one, both read here (scenarioDigest). The rebound
-// entries of checks.json only say that `eval rebind` found it so; a binding
-// edited by hand can record one too.
+// Whether the scenario a package is written for, or each scenario on its
+// journey, reads the same, requirement text and every GIVEN, WHEN, THEN and
+// AND line, in the export a confirmation was of and in this one, both read
+// here (scenarioDigest). The rebound entries of checks.json only say that
+// `eval rebind` found it so; a binding edited by hand can record one too.
 function scenarioKept(entry, state, id) {
-  const scenario = state.declared[id]?.scenario;
-  if (!isRecord(scenario) || !nonempty(scenario.requirement) || !nonempty(scenario.name)) return false;
-  const was = exportScenarioDigest(state.repo, state.name, entry.spec?.sha256, scenario.requirement, scenario.name);
-  return was !== null && was === exportScenarioDigest(state.repo, state.name, state.spec, scenario.requirement, scenario.name);
+  const named = scenariosNamed(state.declared[id]);
+  return named.length > 0 && named.every((scenario) => {
+    const was = exportScenarioDigest(state.repo, state.name, entry.spec?.sha256, scenario.requirement, scenario.name);
+    return was !== null && was === exportScenarioDigest(state.repo, state.name, state.spec, scenario.requirement, scenario.name);
+  });
 }
 
 // The packages this Spec export carries over from the user's confirmation of
@@ -807,16 +808,20 @@ function draftGap(state) {
 // Packages whose shared verifier code differs from the kit's. validateEval
 // reports each package's mismatched files, with their digests, itself; a
 // mismatch is added here only when it did not, so each is reported once. One
-// that names no file counts as reported once its package is.
+// that names no file counts as reported once its package is, and one of the
+// kit, which names no package, once validateEval reported its file.
 function sharedGaps(state) {
   const all = state.evals.cases.map((item) => item.id);
   const fileOf = (entry) => entry?.file ?? entry?.path ?? null;
   const reported = new Map();
+  const reportedKit = new Set();
   for (const entry of state.evals.gaps) {
-    if (entry.code !== 'shared_code_mismatch' || !nonempty(entry.case)) continue;
-    reported.set(entry.case, new Set([...(reported.get(entry.case) ?? []), ...(Array.isArray(entry.files) ? entry.files : [])]));
+    if (entry.code !== 'shared_code_mismatch') continue;
+    const files = Array.isArray(entry.files) ? entry.files : [];
+    if (!nonempty(entry.case)) files.forEach((file) => reportedKit.add(file));
+    else reported.set(entry.case, new Set([...(reported.get(entry.case) ?? []), ...files]));
   }
-  const covered = (id, entry) => reported.has(id) && (!fileOf(entry) || reported.get(id).has(fileOf(entry)));
+  const covered = (id, entry) => (!entry.case && reportedKit.has(fileOf(entry))) || (reported.has(id) && (!fileOf(entry) || reported.get(id).has(fileOf(entry))));
   const mismatches = sharedMismatches(state.repo, state.name, all);
   const ids = mismatches.some((entry) => !entry.case) ? all : [...new Set(mismatches.map((entry) => entry.case))];
   return ids.flatMap((id) => {
@@ -1096,7 +1101,7 @@ function acceptedElsewhere(state) {
 function editedSinceConfirmation(state) {
   const { match } = state;
   if (!match || match.spec_differs || match.kit.length) return true;
-  const copy = (file) => file === 'tests/genesis.sh' || file.startsWith('tests/shared/');
+  const copy = (file) => file === 'tests/genesis.sh' || file === 'tests/checks.py' || file.startsWith('tests/shared/');
   return match.packages.some((entry) => entry.change !== 'changed' || !entry.files.length
     || entry.files.some((file) => !copy(file) || existsSync(path.join(state.root, 'evals', entry.id, file))));
 }

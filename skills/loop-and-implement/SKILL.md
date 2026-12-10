@@ -29,7 +29,10 @@ before you classify a check that does not hold.
 
 When dispatched as A by `parallel start`, implement from the frozen Spec
 in your dedicated workspace while B writes the eval independently. Use the
-public launch contract and your own development tests. Keep B's evals,
+public launch contract and your own development tests. A path an EVIDENCE
+marker names after `reply` (in the handoff, a scenario's `evidence` entry
+such as `reply leads.0.author`) is part of the program's reply contract, so
+the JSON reply carries it with the meaning its THEN line states. Keep B's evals,
 fixtures, verdicts and chat outside this workspace. Return the runnable
 application, its build or launch instructions and the dispatch Spec digest
 to the host. The host places the candidate in the orchestration checkout

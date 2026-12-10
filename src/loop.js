@@ -2407,14 +2407,14 @@ function runProofs(repo, name, evals, loop, run, tier, judgeGating = []) {
   const judgeChecks = (row) => row.judges.map((entry) => entry.check);
   const rows = (evals.then_lines ?? []).filter((row) => (row.status === 'gating' || held(row)) && Object.hasOwn(run.task_digest ?? {}, row.case));
   const proofOf = (row) => proofs.get(proofKey(row.case, row.then));
-  const unproven = rows.filter((row) => (light || held(row) ? !proofOf(row)?.sources.length : !proofOf(row)?.sources.includes('counterexample')));
+  const unproven = rows.filter((row) => (light || held(row) ? !proofOf(row)?.sources.length : !['counterexample', 'near_miss'].some((source) => proofOf(row)?.sources.includes(source))));
   const missingOf = (row) => (proofOf(row)?.missing ?? ['no proof could be read']).join('; ');
   const lacking = unproven.filter((row) => !held(row));
   const judged = unproven.filter(held);
   const parts = [
     ...(!lacking.length ? [] : [light
       ? `in the light tier every line a program checks needs a proof that its checks can fail, and these lines have none now: ${lacking.map((row) => `${row.case} "${row.then}" (${missingOf(row)})`).join('; ')}. A line this change fixes is proved by its failure, with evidence, at the loop's baseline ${loop.baseline}, which ran the package of ${run.run_id}; any other line by a reviewer's counterexample that \`eval check\` proved for the package as it is.`
-      : `every line a program checks needs a reviewer's counterexample that \`eval check\` proved for the package as it is, and these lines have none now: ${lacking.map((row) => `${row.case} "${row.then}"`).join('; ')}.`]),
+      : `every line a program checks needs a reviewer's counterexample, or near misses generated from its rules, that \`eval check\` proved for the package as it is, and these lines have none now: ${lacking.map((row) => `${row.case} "${row.then}"`).join('; ')}.`]),
     ...(!judged.length ? [] : [`a line whose judge check the loop's checks confirmation made gating needs a proof that the check can fail, in either tier, and these judged lines have none now: ${judged.map((row) => `${row.case} "${row.then}" (judged by ${judgeChecks(row).join(', ')}) (${missingOf(row)})`).join('; ')}. Such a line is proved by its judge checks failing, with evidence, at the loop's baseline ${loop.baseline}, which ran the package of ${run.run_id}, or by a reviewer's counterexample that names the line in its then, expects fail for its judge checks and that \`eval check\` proved for the package as it is.`]),
   ];
   const text = parts.map((part, index) => (index ? `${part[0].toUpperCase()}${part.slice(1)}` : part)).join(' ');

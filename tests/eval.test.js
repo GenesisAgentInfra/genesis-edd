@@ -537,7 +537,7 @@ test('checks.json 1.0 carries none of the 1.1 fields, and no other version is re
     editChecks(repo, SUCCESS, () => before);
   }
   editChecks(repo, SUCCESS, (declared) => ({ ...declared, schema_version: '2.0' }));
-  assert.deepEqual(invalid(repo), [`${SUCCESS}: schema_version must be "1.0" or "1.1".`]);
+  assert.deepEqual(invalid(repo), [`${SUCCESS}: schema_version must be "1.0", "1.1" or "1.2".`]);
 });
 
 test('a fixture of checks.json 1.1 says who wrote it with origin and what its script leaves with note', (t) => {

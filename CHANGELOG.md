@@ -3,6 +3,166 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.14.0
+
+**The Spec says the path and the evidence; workers write the eval in
+parallel.** A Spec scenario may carry `- **PATH** success|branch`, and a THEN
+or AND line `- **EVIDENCE** <service>|reply|human`. agent-spec asks for both
+when the change will get an eval, and `spec export` warns where they are
+missing. From them `eval new --journey` sets the journey, the branches out of
+scope, each check's `evidence` and the lines only a person can judge.
+write-eval ships stand-in configs for common services (slack, notion, github,
+gmail, x, reddit, linkedin, web) with `operations`: a check may name one as a
+`recipe` instead of writing its rule, and the recipe's rule accepts every form
+the protocol allows. `eval plan` copies the configs a change needs into the
+kit (`kit_missing` lists those it has none for), writes `PROJECT.md` and
+`Task.md`, splits the journey into groups holding one line with checks each (a scenario stays whole), and lists
+under `agents` one worker and one reviewer per group, each with its brief and
+model. Workers write `evals/journey/parts/<n>.json`; `eval sync` merges them,
+expands recipes and generates the positive fixture from the rules. `eval
+validate` warns of a rule field the service does not know
+(`rule_field_unknown`), and `eval review <change> --combine` merges the
+reviewers' answers into `review.json`. A Spec without the markers works as
+before.
+
+Rules gain `all` (every rule passes: a line with several conditions) and
+`any` (one passes: the forms a correct program may take), a step `*` for
+every item of a list in any order, the condition `{"mentions": "text"}` (the
+text anywhere inside a value, such as Slack blocks), and a reply record
+chosen by what the program was asked, `"record": {"where": {"stdin":
+{"mentions": "..."}}}`, as a number depends on every other scenario. A
+`- **EVIDENCE** reply` path may name `*` where the line leaves the order of a
+list free. A stand-in seed time may be `{"$now": "-2d"}`, so a package stays
+valid on a later date. Worker briefs quote the kit adapter's own account of
+how it reads `instruction.md`, and both briefs say that the journey is one
+run, so a rule names its line's own items. Each reviewer starts as soon as
+its group's worker has reported and its part merged (`"start":
+"after_worker"`), and each group makes one fix pass after its reviewer's
+verdicts, apart from the others. `--repo` may also come before the command.
+A condition may compare user names as `handle` (with or without `@`, `u/`
+or `/u/`), and `mentions` may take a list of texts that must all appear.
+The shipped Slack recipes find a text in a message's text or its blocks;
+the Notion config stores a select set by id or by name as the whole option,
+and a property addressed by its id under its name, through a route's new
+`complete`. `eval sync` lists the gating checks no part gives a rule yet
+under `generated[].waiting`, apart from what is unsatisfied. The kit's
+`harness.json` may give `instruction_line`, a regular expression every line
+of `instruction.md` matches for its adapter: worker briefs show it and
+`eval sync` refuses a part whose instruction does not. A stand-in no longer
+changes the request it recorded when it stores an item. A reviewer amends
+the part of each line it judges not faithful (a rule, a recipe, the seed
+or instruction it needs, or the manual list where only the meaning of free
+text decides the line), syncs and validates it, and answers for the rules
+as it leaves them: the one review-then-improve pass, with no round through
+the worker. `eval check` runs once every review is in. A stand-in `list`
+route may apply the request's `search` and `filter` as the real service
+does, and a `create` or `update` route's `check` refuses a value the real
+service refuses (a Notion property without its type key), storing nothing;
+the Notion config uses both. A `search` with `"terms": true` reads the
+common query syntax (words, "phrases", `OR`, `( )`, `-`, `name:value`
+through `keys`); the X, GitHub and Gmail search routes use it, and the Reddit config gains
+`/search` and `/r/{sub}/search`. A `list` route's `"split": ","` takes a
+request value listing several (Reddit's `/api/info?id=t3_a,t3_b`). A search key
+may also match through a linked collection (`{"field", "via", "as"}`): X's
+`from:` takes a user id or a username. Worker and
+review briefs list the Spec's requirement statements, name what each list
+route narrows by, and name the misses audits found most often; a review
+brief carries its services' digest, a command printing only its checks'
+rules, how the program is started and how a part is written, so a reviewer
+reads neither the worker brief nor the adapter. `eval review --combine` also prints
+`must_decide` as the combined verdicts leave it, so the lead combines once
+every reviewer has reported, runs the last `eval check`, confirms and shows
+the refusal's lines with those items. The lead starts a group's reviewer on
+its worker's report (the worker ran `eval sync`) and syncs once every worker
+has reported; step 1 also prints a sibling `LOCAL.md`. `eval sync`'s `merged` gives
+`rule_problems`, what `eval validate` reports of each rule a part gives, so a
+worker or a reviewer is done after one `eval sync` that shows no problem,
+no rule problem and no unsatisfied check of its part; a worker brief names
+what not to read. `--combine`'s `must_decide` gives each item's code,
+package, line and why. The lead waits for reports as they arrive (no sleep,
+poll or scheduled wakeup), starts each worker and reviewer with the one-line
+`prompt` `eval plan` now gives in `agents`, runs nothing while reviewers work
+(they change parts), and then merges, validates, proves and confirms in one
+foreground command that prints PASSED or FAILED, CONFIRMED or REFUSED, then
+the combine result (confirm's refusal repeats the reviewers' notes combine's
+`must_decide` already holds, so it goes to a file), reading the other outputs
+only on failure; its hand-over is at most ten lines. `eval
+sync` writes each merged part and its checks into the group's review brief,
+so a reviewer reads them with the brief. A part with a problem no
+longer stops `eval sync` merging the others: it is left out (`merged`'s
+`left_out`), reported in `problems` (exit 1), and the rest merge and get
+their fixture, so one worker's mistake does not hold up the others. An
+adapter of up to 8 KB goes into the briefs whole, with the environment it
+gives the program. `eval sync --part N` prints only what it found of
+`parts/N.json` (`ok`, its problems, rule problems and unsatisfied or waiting
+checks) and exits 1 when that part is not ok; the briefs use it, so a worker
+or reviewer checks its part in one call. A reviewer's note is the counterexample the rules
+as left still judge wrongly, in at most two sentences (or, for a line amended
+to faithful, what changed), without an account of its steps. The common misses add that a reply field the Spec
+names without a shape is read whole with `mentions`, not item by item. A command that
+runs `edd` more than once defines it as a shell function first, which works
+in bash and zsh alike (a variable holding it fails in zsh). Each `agents`
+entry gives the `effort` its task needs (a worker `low`, a reviewer
+`medium`), and the lead starts every agent on its model and effort. A part's manual entry names a
+check of its group; the brief and eval sync's problem now say that a line
+the user already judges needs none. The Slack config's sample message carries
+its `blocks`, as Slack's messages do.
+
+## 0.13.0
+
+**One end-to-end package, written as configuration.** write-eval now writes
+one package per change, the journey: a happy-path test that walks each
+requirement's success scenario in the order a user goes through them and
+proves the user's final goal is reached. The other scenarios are listed in
+it as out of scope (reason `branch`) and are not tested. `eval new
+--journey` writes it, in `checks.json` 1.2 (`journey`, `out_of_scope`).
+Checks are rules (`rule`, `happened`) that the shipped `checks.py` decides
+from what the stand-in services and the recorder saw. From the one positive
+fixture it generates near misses that `eval check` requires to come out as
+expected, so a line checked by rules needs no reviewer counterexample.
+Stand-ins run the shipped `standin.py` from configs in the kit
+(`.genesis/edd/harness/standins/`) on a local image (`standin_image` in
+`harness.json`), reused by every change. The new `eval plan` writes the
+compose file, `test.sh`, and the briefs for one worker on the host's small
+model and one reviewer. SKILL.md is a short step list, and each reference is
+shorter and names the condition for reading it. Earlier packages keep
+working unchanged; to use the journey in an existing project, set
+`standin_image` in the kit's `harness.json`.
+
+## 0.12.0
+
+**Faster, sounder eval authoring.** In a new project the work is split:
+the lead reads only the references the kit needs and writes what everything
+depends on: the Dockerfile on a base image the machine already has, the
+adapter, the record format and interfaces of the stand-in services, and the
+common evidence module. Then one worker per stand-in service, one author
+worker per business area and the reviewers start together, each reading only
+what its part needs. write-eval now has the author write an
+evidence map for each gating check in `Task.md` before any verifier code:
+the object and the key that identifies it, the record that proves it, the
+structured field that decides, the forms that also pass, and when the result
+is `unknown`. Checks decide from structured fields of the scenario's own record,
+never from words in free text. A known quote or ID counts only in the field
+of its own record, whatever its line breaks or labels. What free text means
+is a judge check or manual, never a pattern. `unknown` means missing
+evidence, never another allowed form of the result. The author writes the
+near misses of each check (another action on the same object, the right
+content in the wrong record, a stale version, a negation, an empty result, a
+duplicate, an equivalent form, unrelated extra activity) as fixtures before
+the first `eval check`.
+The verifier is split into modules by business area, and each package lists
+the ones it uses in `shared`, so a fix re-proves and re-reviews only the
+packages it touches. `eval validate` warns when packages list no `shared`
+modules. In a new project, reviewers start their counterexamples as soon as
+the packages and environment exist. Reviewers give verdicts without waiting for a proof. A stand-in
+answers by the request, fails in the real service's forms and never does the
+work a line is about. `eval check` no longer drops the proof of a package
+because a verifier module it does not list changed during the check, and it
+skips the remaining calls of a package that did change. The public launch
+contract of a parallel dispatch names where each required effect is observed
+and the identifier it carries. The shipped `record.py` takes `--stdin FILE`
+and records the input.
+
 ## 0.11.0
 
 New projects on the Eval path can run implementation and eval authoring

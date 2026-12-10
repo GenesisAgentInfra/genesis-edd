@@ -42,6 +42,26 @@ const REQUIREMENT_SPLIT = /^### Requirement:\s*/m;
 // The one form of a scenario step that reaches the export.
 const STEP = /^\s*-\s*\*\*(GIVEN|WHEN|THEN|AND)\*\*\s*(.+)$/;
 const KEYWORDS = ['GIVEN', 'WHEN', 'THEN', 'AND'];
+// The eval routing markers of a scenario, written like steps and never read as
+// one: `- **PATH** success|branch` once per scenario, and `- **EVIDENCE**
+// <value>` right after the THEN or AND line of the outcome it annotates, its
+// value a service id, human, or reply with the paths of the reply's fields
+// that show the result, if any. They reach the export, not what a
+// confirmation covers.
+const MARKER = /^\s*-\s*\*\*(PATH|EVIDENCE)\*\*\s*(.*)$/;
+const MARKERS = ['PATH', 'EVIDENCE'];
+const PATHS = ['success', 'branch'];
+const SERVICE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const FIELD = /^[^\s.]+(?:\.[^\s.]+)*$/;
+const EVIDENCE_FORMS = 'a service id (lowercase letters, digits and -), human, reply, or reply followed by field paths such as leads.0.author';
+// An EVIDENCE value as the export writes it, with single spaces, or null when
+// it is none of those forms.
+function evidenceOf(value) {
+  const [head, ...fields] = String(value).trim().split(/\s+/);
+  const valid = head === 'reply' ? fields.every((field) => FIELD.test(field)) : !fields.length && SERVICE.test(head);
+  return valid ? [head, ...fields].join(' ') : null;
+}
+const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 // The source of the requirements of a spec file that has no Genesis
 // frontmatter, as in an adopted OpenSpec change: the agent's, never accepted.
 const ADOPTED = 'adopted';
@@ -254,7 +274,10 @@ function specDocument(file, content) {
 
 // The structured form of every requirement. Later stages read this from the
 // handoff, so they never depend on how the Markdown is laid out. A step that
-// is not written `- **THEN** text` is not read here; validation reports it.
+// is not written `- **THEN** text` is not read here, nor is a marker of another
+// form or place; validation reports them. A scenario gets path when its PATH
+// is given, and evidence, one entry per THEN line (null where not given), when
+// any EVIDENCE is.
 export function specRequirements(specs) {
   const requirements = [];
   for (const { path: file, content } of specs) {
@@ -266,14 +289,27 @@ export function specRequirements(specs) {
       const scenarios = [];
       for (let index = 0; index < parts.length; index += 2) {
         const scenario = { name: parts[index].trim(), given: [], when: [], then: [] };
+        const evidence = [];
+        let walk;
         let step;
+        // Whether the last list item is a THEN or AND line of the outcome
+        // that no EVIDENCE annotates yet.
+        let open = false;
         for (const line of parts[index + 1].split('\n')) {
           const clause = STEP.exec(line);
-          if (!clause) continue;
-          if (clause[1] !== 'AND') step = clause[1].toLowerCase();
-          if (step) scenario[step].push(clause[2].trim());
+          const marker = !clause && MARKER.exec(line);
+          const value = marker ? marker[2].trim() : null;
+          if (clause) {
+            if (clause[1] !== 'AND') step = clause[1].toLowerCase();
+            if (step) scenario[step].push(clause[2].trim());
+          } else if (marker?.[1] === 'PATH' && PATHS.includes(value)) walk ??= value;
+          else if (marker?.[1] === 'EVIDENCE' && open && evidenceOf(value)) evidence[scenario.then.length - 1] = evidenceOf(value);
+          if (clause || marker || ITEM.test(line)) open = Boolean(clause) && step === 'then';
         }
-        scenarios.push(scenario);
+        scenarios.push({
+          ...scenario, ...(walk ? { path: walk } : {}),
+          ...(evidence.some(Boolean) ? { evidence: scenario.then.map((_, at) => evidence[at] ?? null) } : {}),
+        });
       }
       const provenance = metadata?.requirements?.[id];
       const source = metadata?.sources?.[provenance?.source];
@@ -308,20 +344,27 @@ export const specReview = (specs, excluded = []) => reviewOf(specRequirements(sp
 // text that is not a list item, only a word set apart by emphasis, a colon or
 // capitals is.
 function stepWord(line, inScenario) {
-  const item = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+  const lead = leadWord(line);
+  return lead && KEYWORDS.includes(lead.word) && ((lead.item && inScenario) || lead.marked) ? lead.word : null;
+}
+
+// The first word of a line in capitals, whether the line is a list item, and
+// whether the word is set apart by emphasis, a colon or capitals; or null.
+function leadWord(line) {
+  const item = ITEM.exec(line);
   const text = (item ? item[1] : line).trim();
   const lead = /^[*_`~\s]*/.exec(text)[0];
   const word = /^[A-Za-z]+/.exec(text.slice(lead.length))?.[0];
-  if (!word || !KEYWORDS.includes(word.toUpperCase())) return null;
+  if (!word) return null;
   const after = text.slice(lead.length + word.length);
-  const marked = lead.length > 0 || /^[*_`~]*:/.test(after) || word === word.toUpperCase();
-  return (item && inScenario) || marked ? word.toUpperCase() : null;
+  return { word: word.toUpperCase(), item: Boolean(item), marked: lead.length > 0 || /^[*_`~]*:/.test(after) || word === word.toUpperCase() };
 }
 
 // Genesis's own reading of the scenarios of one spec file, with the same
 // boundaries specRequirements uses: every requirement has a scenario, every
-// scenario a GIVEN or WHEN step and a THEN step, and no line that reads as a
-// step is left out of the export unnoticed. Returns findings, each with the
+// scenario a GIVEN or WHEN step and a THEN step, no line that reads as a step
+// is left out of the export unnoticed, and each PATH and EVIDENCE marker has
+// its form, value and place (marker_malformed). Returns findings, each with the
 // line in the file and the requirement it belongs to (null outside one).
 function scanScenarios(content, idOf) {
   const findings = [];
@@ -357,7 +400,7 @@ function scanScenarios(content, idOf) {
     if (requirement && /^#### Scenario:/.test(line)) {
       closeScenario();
       requirement.scenarios += 1;
-      scenario = { name: line.replace(/^#### Scenario:\s*/, '').trim(), line: number, trigger: false, outcome: false, step: null };
+      scenario = { name: line.replace(/^#### Scenario:\s*/, '').trim(), line: number, trigger: false, outcome: false, step: null, path: false, open: false };
       fenced = false;
       continue;
     }
@@ -366,14 +409,39 @@ function scanScenarios(content, idOf) {
     const clause = STEP.exec(line);
     if (clause) {
       if (!scenario) { finding('step_malformed', number, `"${quoted}" is a ${clause[1]} step outside any scenario, so no scenario holds it`); continue; }
-      if (clause[1] === 'AND' && !scenario.step) { finding('step_malformed', number, `"${quoted}" is an AND step before any GIVEN, WHEN or THEN step, so it belongs to none`, { scenario: scenario.name }); continue; }
+      if (clause[1] === 'AND' && !scenario.step) { scenario.open = false; finding('step_malformed', number, `"${quoted}" is an AND step before any GIVEN, WHEN or THEN step, so it belongs to none`, { scenario: scenario.name }); continue; }
       if (clause[1] !== 'AND') scenario.step = clause[1];
+      scenario.open = scenario.step === 'THEN';
       if (!clause[2].trim()) { finding('step_malformed', number, `a ${clause[1]} step of scenario "${scenario.name}" has no text`, { scenario: scenario.name }); continue; }
       if (scenario.step === 'THEN') scenario.outcome = true;
       else scenario.trigger = true;
       continue;
     }
+    const marker = MARKER.exec(line);
+    if (marker) {
+      if (!scenario) { finding('marker_malformed', number, `"${quoted}" is outside any scenario, so it marks nothing`); continue; }
+      const value = marker[2].trim();
+      const open = scenario.open;
+      const where = { scenario: scenario.name };
+      scenario.open = false;
+      if (marker[1] === 'PATH') {
+        if (!PATHS.includes(value)) finding('marker_malformed', number, `"${quoted}" gives PATH another value than success or branch`, where);
+        else if (scenario.path) finding('marker_malformed', number, `"${quoted}" is a second PATH of scenario "${scenario.name}", which has one`, where);
+        else scenario.path = true;
+      } else if (!evidenceOf(value)) {
+        finding('marker_malformed', number, `"${quoted}" gives EVIDENCE another value than ${EVIDENCE_FORMS}`, where);
+      } else if (!open) {
+        finding('marker_malformed', number, `"${quoted}" does not directly follow a THEN or AND line of the outcome, so it annotates no line`, where);
+      }
+      continue;
+    }
+    if (scenario && ITEM.test(line)) scenario.open = false;
     if (fenced) continue;
+    const lead = scenario && leadWord(line);
+    if (lead?.marked && MARKERS.includes(lead.word)) {
+      finding('marker_malformed', number, `"${quoted}" reads as the ${lead.word} marker but is not written \`- **${lead.word}** value\`, so it marks nothing`, { scenario: scenario.name });
+      continue;
+    }
     const word = stepWord(line, Boolean(scenario));
     if (word) {
       finding('step_malformed', number, `"${quoted}" reads as a ${word} step but is not written \`- **${word}** text\`, so it is not part of ${scenario ? `scenario "${scenario.name}"` : 'any scenario'}`,
@@ -552,6 +620,21 @@ function preambleText(content, body) {
     return { line: start + index, text: line.trim() };
   }
   return null;
+}
+
+// The warning for the scenarios of exported requirements without PATH and
+// their THEN and AND lines without EVIDENCE, or null when all are marked. They
+// are not errors: write-eval decides what is not marked itself.
+function markerWarning(requirements) {
+  const scenarios = requirements.flatMap((requirement) => requirement.scenarios.map((scenario) => ({ ...scenario, of: `scenario "${scenario.name}" of ${requirement.id}` })));
+  const pathless = scenarios.filter((scenario) => !scenario.path).map((scenario) => scenario.of);
+  const lines = scenarios.flatMap((scenario) => scenario.then.filter((_, at) => !scenario.evidence?.[at]).map((text) => `"${text}" (${scenario.of})`));
+  if (!pathless.length && !lines.length) return null;
+  if (scenarios.every((scenario) => !scenario.path && !scenario.evidence)) {
+    return 'No scenario has a PATH or EVIDENCE marker, so if this change gets an eval, write-eval decides itself which scenarios walk the success path and where each THEN and AND line is observed.';
+  }
+  const missing = [pathless.length && `no PATH in ${pathless.join(', ')}`, lines.length && `no EVIDENCE after ${lines.join(', ')}`].filter(Boolean);
+  return `Eval markers are missing: ${missing.join('; ')}. If this change gets an eval, write-eval decides these itself.`;
 }
 
 export function validateSpec(repo, name) {
@@ -772,6 +855,8 @@ export function validateSpec(repo, name) {
     if ((entry.requirement && excludedIds.has(entry.requirement)) || !entry.genesis) warnings.push(message);
     else error(entry.code, message, details);
   }
+  const unmarked = markerWarning(specRequirements(specs).filter((requirement) => !excludedIds.has(requirement.id)));
+  if (unmarked) warnings.push(unmarked);
   if (!states.size && !errors.length) {
     error('requirements_missing', `The spec files of openspec/changes/${name}/ hold no requirement.`, { kind: 'artifact', path: `openspec/changes/${name}/specs/` });
   } else if (states.size && excluded.length === states.size) {
@@ -1322,8 +1407,10 @@ export function exportSpec(repo, name, options = {}) {
 // statement, a state, a source with kind, ref and quote, explicit resting on
 // the user's or an accepted spec's words, confirmed naming who confirmed it
 // and where, and at least one scenario, each with a GIVEN or WHEN step, a
-// THEN step and no empty step. One quote backs no more explicit requirements
-// than the statements it makes (a heuristic). [{ code, message, requirement }].
+// THEN step and no empty step; a scenario's path, when given, is success or
+// branch, and its evidence one entry per THEN line, each an EVIDENCE value
+// (evidenceOf) or null. One quote backs no more explicit requirements than the
+// statements it makes (a heuristic). [{ code, message, requirement }].
 function requirementProblems(requirements) {
   const problems = [];
   const add = (code, message, requirement = null) => problems.push({ code, message, requirement });
@@ -1369,6 +1456,11 @@ function requirementProblems(requirements) {
       if (steps.some((step) => scenario[step].some((text) => !nonempty(text)))) add('step_malformed', `${where} has an empty step.`, id);
       const missing = [!scenario.given.length && !scenario.when.length && 'a GIVEN or WHEN step', !scenario.then.length && 'a THEN step'].filter(Boolean);
       if (missing.length) add('scenario_incomplete', `${where} lacks ${missing.join(' and ')}.`, id);
+      if (scenario.path != null && !PATHS.includes(scenario.path)) add('marker_malformed', `${where} has path ${JSON.stringify(scenario.path)}; path is success or branch.`, id);
+      if (scenario.evidence != null && (!Array.isArray(scenario.evidence) || scenario.evidence.length !== scenario.then.length
+        || scenario.evidence.some((value) => value !== null && !(typeof value === 'string' && evidenceOf(value))))) {
+        add('marker_malformed', `${where} needs evidence as a list with one entry per THEN line, each ${EVIDENCE_FORMS}, or null.`, id);
+      }
     });
   });
   for (const [quote, cited] of byQuote) {
@@ -1392,6 +1484,8 @@ const importedRequirement = (requirement, file) => ({
   statement: requirement.statement.trim(),
   scenarios: requirement.scenarios.map((scenario) => ({
     name: scenario.name.trim(), given: scenario.given.map((text) => text.trim()), when: scenario.when.map((text) => text.trim()), then: scenario.then.map((text) => text.trim()),
+    ...(scenario.path != null ? { path: scenario.path } : {}),
+    ...(scenario.evidence?.some((value) => value !== null) ? { evidence: scenario.evidence.map((value) => (value === null ? null : evidenceOf(value))) } : {}),
   })),
 });
 
