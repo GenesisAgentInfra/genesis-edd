@@ -71,9 +71,11 @@ named as a JSON array in `GENESIS_EDD_HARBOR`, such as
 package to what the program itself takes, once its image is built, and
 packages run at the same time. The first build of an image, a slow program or
 a model call takes longer. Progress goes to stderr, and stdout holds only the
-final JSON: wait for `run start` in one go, with the longest timeout your
-shell allows, or with its stdout redirected to a file you read once it has
-exited. Do not poll it while it runs. A stopped run can leave containers behind; `edd run cleanup <change>
+final JSON. Keep the host task handle and wait for it to exit, using the
+host's wait operation across tool yields. Give progress updates while
+waiting; do not launch repeated status commands or duplicate runs. Read
+redirected output as complete only after the process exits.
+A stopped run can leave containers behind; `edd run cleanup <change>
 --run <id>` removes only that run's.
 
 ## What a loop fixes, and what ends it

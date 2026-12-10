@@ -429,6 +429,9 @@ Status
       takes it, the rules it is about, the consent it needs, whether it ends
       a running loop, and the gaps that refuse it (blocked_by). The text of
       each rule an action names in satisfies is in rules, with --full only.
+      continuation identifies work to continue, an unfinished run to inspect,
+      a decision, a block, a stopped loop or current acceptance. It is guidance,
+      not a scheduler or consent; no suggestion does not mean complete.
   workflow check [STAGE] NAME
       The same as workflow status; STAGE is ignored.
 

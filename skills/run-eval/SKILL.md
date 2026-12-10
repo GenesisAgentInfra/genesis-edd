@@ -5,11 +5,20 @@ description: Run the eval packages of a Genesis EDD change with Harbor in local 
 
 # Run Eval
 
+Preserve the user's task scope. A single requested run ends with its report;
+a run inside authorized development hands its result back to the owning
+skill and continues. Follow the shared
+[continuation contract](../loop-and-implement/references/continuation.md)
+for handoffs, background work and recovery after interruptions.
+
 ## Start a configured run
 
-When the current request or selected job already identifies the change, run
-kind and project, start it in your first shell call. Use the installed skill
-directory given at invocation. For a requested trial in the current project:
+When the current request or selected job asks for a new run and already
+identifies the change, run kind and project, start it in your first shell
+call, unless an existing host task for it is pending. After an interruption,
+inspect that task before starting another run; read a finished result instead
+of repeating it. Use the installed skill directory given at invocation.
+For a requested trial in the current project:
 
 ```sh
 node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --repo .
@@ -34,7 +43,11 @@ Consult other files only for evidence the output does not contain.
 If the caller has not selected a change or run kind, use the current context
 and the workflow status below to identify the next action. If start reports
 a gap, use its code and owner to resolve it. A recorded run can be inspected
-by ID. Start another attempt only when the user requests one.
+by ID. For a standalone one-run request, another run needs another request.
+Within an already authorized implementation loop, continue its iterations
+under the confirmed plan and remaining budget; do not ask again for each
+run. Classify the result and hand code fixes to loop-and-implement or package
+faults to write-eval, preserving the loop's rules about changes to its inputs.
 
 ## The main path
 
@@ -109,6 +122,9 @@ The kinds of run, their flags and what refuses them:
 5. Read the result's `summary`, `must_decide`, `warnings`, `baseline` and
    `new_loop_needs`. `eval confirm` refuses with `CONFIRM_INPUT_BLOCKED` and
    writes nothing while a gap holds.
+   If this confirmation records `--start-loop`, complete any remaining
+   baseline work and enter loop-and-implement immediately using that consent.
+   Do not end a development task at "checks confirmed" or ask to start again.
 
 The tiers, the full list of `must_show` and `must_decide` keys, every flag
 of `eval confirm`, what it refuses and what `confirmed.json` keeps:
@@ -178,9 +194,10 @@ is on one line unless stdout is a terminal.
 Runs need a running Docker daemon with the Compose plugin, and Harbor 0.27.0
 (`harbor_missing`, `docker_unavailable`: a machine problem, never a failing
 check). `run start` prints only its final JSON on stdout; progress goes to
-stderr. A run can take minutes, so wait for it in one go: give it the longest
-timeout your shell tool allows, or redirect its stdout to a file and read
-that file once the command has exited. Do not poll it while it runs. A
+stderr. A run can take minutes. Keep its host task handle and wait for it to
+exit, using the host's wait operation if the command yields. Give progress
+updates while waiting; do not launch repeated status commands or duplicate
+runs. Redirected output is complete only after the process exits. A
 stopped run can leave containers behind: `edd run cleanup <change> --run
 <id>` removes only that run's. [references/runs.md](references/runs.md#the-cli)
 gives the rest: `GENESIS_EDD_HARBOR`, `--jobs`, `--timeout` and which

@@ -5,6 +5,11 @@ description: Turn an exported Genesis EDD Spec or a valid draft into Harbor eval
 
 # Write Eval
 
+For a development request, package authoring hands off to proof, baseline,
+confirmation and implementation within the same task. Follow the shared
+[continuation contract](../loop-and-implement/references/continuation.md).
+Wait for started checks and verify reviewer deliverables before handing off.
+
 The Spec and the requirements it explicitly incorporates define acceptance.
 The CLI binds each scenario and its THEN/AND lines to the package. Use those
 bindings. Consult the project to find evidence, field meanings and a real
@@ -48,6 +53,13 @@ report the gap to the Spec owner and keep that expectation draft.
    check `unknown`. Preserve the original requirement text and its scope.
    Use the scenario's actual input in `instruction.md` if the generated
    text needs more detail.
+   Establish both a possible success and a contradiction, plus the missing
+   evidence case, before expanding a shared verifier across many packages.
+   A check that can only return `fail` or `unknown` cannot demonstrate success.
+   A developer-process instruction needs evidence of that process; a deployment
+   check needs deployment evidence. Neither is proved by searching the app's
+   answer for a forbidden word. If the exported Spec confuses these scopes,
+   surface it to agent-spec and the user; preserve its existing requirements.
 4. Run `edd eval sync <change> --repo <app>`, then
    `edd eval validate <change> --repo <app>`. Resolve author-owned gaps.
    Use the named gap, file or field to look up **only its relevant section**
@@ -61,6 +73,11 @@ Surface any user-owned decisions and the reviewer's `must_show` information
 before asking for confirmation. Identify manual checks, assumptions,
 dependencies that will go live and how each is reached, and self-reviews. The run-eval skill owns
 application runs.
+
+In a broader development task, perform those handoffs now. Use the run-eval
+skill for the baseline and confirmation, then loop-and-implement when the
+checks, baseline and start authorization hold. A missing command suggestion
+does not finish package authoring or the development task.
 
 Installing Genesis EDD also installs Genesis Map, a separate and optional
 tool, once. When a result's `must_show` has `map_tool`, tell the user its

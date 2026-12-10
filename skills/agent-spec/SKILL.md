@@ -5,6 +5,12 @@ description: Turn a feature request, or a change to existing requirements, into 
 
 # Agent Spec
 
+For a development request, exporting the Spec hands off to the next skill in
+the same task. Preserve the original scope when the user asks for progress.
+Follow the shared [continuation contract](../loop-and-implement/references/continuation.md)
+at handoffs or after an interruption; stop at the Spec only when that is the
+requested deliverable.
+
 This module produces one small, reviewable business Spec per change in the
 user's application repository, in the user's language, and freezes it as an
 export. The export is what every later stage evaluates against. You, the
@@ -190,6 +196,17 @@ provenance and `open_questions`, not in a separate log.
 
 **Scenarios.** Write one scenario per requirement unless the GIVEN differs:
 each scenario becomes an eval package, which is built, proved and run.
+
+**What the requirement governs.** Separate the application's runtime behavior
+from instructions to you as its developer and from deployment prerequisites.
+"Do not read another project's documents while developing" constrains your
+work; it does not require the application to reject those documents at runtime.
+Keep that instruction in the task context. A real runtime isolation rule
+needs its own stated subject, trigger and observable outcome. A deployment
+requirement needs deployment evidence, not a keyword in an application reply.
+Before exporting a scenario, identify where success and contradiction could
+be observed. If the distinction changes acceptance, clarify it; do not add an
+unobservable runtime requirement or silently remove a previously accepted one.
 
 **Existing behavior.** "Existing behavior must not change" is one `explicit`
 requirement that quotes those words. What the behavior is today is a fact you

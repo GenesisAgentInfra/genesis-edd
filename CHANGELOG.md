@@ -3,6 +3,29 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.11.0
+
+**Continue development across skills:** the four skills keep the user's
+development scope across handoffs, progress questions and interrupted host
+tasks. Run-eval distinguishes a standalone run from iterations already
+authorized in an implementation loop. Started checks and runs are awaited;
+checks confirmation with `--start-loop` proceeds without a second start
+question. Spec and eval guidance separates application behavior from
+developer instructions and deployment evidence, and checks that success is
+observable before expanding packages.
+
+`workflow status` adds read-only `continuation` guidance: `continue`,
+`inspect`, `decision`, `blocked`, `stopped` or `complete`. Missing suggestions
+are not completion. The latest unfinished run is flagged for inspection of
+its host task, without assuming it is still alive. `eval review` adds
+`delivery`, checked against the same schema, identity and coverage rules as
+confirmation; a template or a finished reviewer task is not a delivered
+review. Review delivery and favorable verdicts remain separate.
+
+Existing records, command gates, budgets and user acceptance rules stay
+valid. This adds no background scheduler; a disconnected coding agent
+continues from its recorded evidence when its host becomes available.
+
 ## 0.10.0
 
 **Outside services asked up front, and blocked checks:** version 0.10.0
