@@ -7,9 +7,9 @@ Follow the next allowed action in `edd workflow status`. The light tier normally
    `unknown`. For a package with a live dependency, the result says that
    the program did not run, so it did not call the dependency
    (`live_not_contacted`). Tell the user. It prints only its final JSON on stdout and takes a few
-   seconds per call, minutes when an image builds: wait for it in one go,
-   with the longest timeout your shell tool allows, or with its stdout
-   redirected to a file you read once it has exited. Do not poll it. In the
+   seconds per call, minutes when an image builds: keep the host task handle
+   and wait for completion, including across tool yields. Give progress
+   updates; do not end the task or start another check while it is active. In the
    light tier an author fixture is optional: write one only for a reason you
    state, such as proving that the verifier reads its evidence.
 2. **The baseline.** Write `.genesis/edd/<change>/baseline-expectations.json`,
@@ -47,3 +47,10 @@ not fail, at the verifier; a probe that judged a result, at a verifier that
 decides without evidence of the run. Read
 `checks/<case>/<fixture>/logs` and `checks/<case>/_probe/logs`, which are
 kept for a trial that did not get what it expects.
+
+Reuse valid proofs. `eval check` keeps already proved packages and runs new
+counterexamples separately. Declare the shared verifier modules each package
+uses so an unrelated edit does not invalidate every package. Finish a shared
+reader's evidence paths before expanding packages around it; do not force
+all proofs to rerun without a cause. Selective application runs are useful
+feedback, but acceptance still needs the required full run.

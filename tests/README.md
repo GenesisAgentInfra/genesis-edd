@@ -1,5 +1,10 @@
 # Tests
 
+`continuation.test.js` covers preparation and implementation handoffs,
+review artifact delivery, recorded start consent, unfinished run recovery,
+budget stops and completion only after user acceptance. It uses the same fake
+Docker and Harbor helpers as the loop tests; it makes no model calls.
+
 `npm test` (`node --test`) runs every `*.test.js` file. Node runs the files in
 parallel, one process each, and the tests of one file one after another, since
 they share `process.env` through `useFakeTools`.

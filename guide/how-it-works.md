@@ -70,7 +70,20 @@ One change to an existing project in the light tier
 row names the commands and where the detail is. The rows are in the order
 in which each step finds what it needs. The path between them is your
 coding agent's, and `workflow status` lists the actions allowed at any
-point.
+point. Its read-only `continuation` also identifies unfinished authoring,
+review delivery, a run to inspect, a pending decision, a stopped loop or a
+recorded acceptance. An empty command suggestion does not mean the work
+finished.
+
+For a development request, the coding agent carries the task between these
+modules, waits for started commands and continues the authorized iterations.
+Asking for progress does not end that task. A request for just a Spec or one
+run still ends at that deliverable. Existing consent is reused when it covers
+the current artifacts; a checks confirmation with `--start-loop` starts
+implementation after any remaining baseline work, without another start
+question. The CLI records and gates the loop; it does not run the coding
+agent in the background. If the host disconnects, the agent inspects the
+original process and records before continuing when execution returns.
 
 | Step | Commands | Detail |
 | --- | --- | --- |
