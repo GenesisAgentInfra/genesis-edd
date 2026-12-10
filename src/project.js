@@ -52,7 +52,9 @@ const RUNTIME = 'scripts/runtime.json';
 const PREVIOUS_SCHEMA_HASHES = [LEGACY_SCHEMA_HASH, 'sha256:196585c6747f342958a2ebf70b2e29b312664302c0d79e6b15f658b549a2371b',
   'sha256:2ca194edb19cc4fc87b9d6ef6c58b31f9b75ce49bdde17b970697182d70f89fc', 'sha256:49dafa3760a7df72b9ea34ae9f5eb2479b1f04d7b807146799f2cf35da07743d'];
 const PREVIOUS_SKILL_HASHES = {
+  'loop-and-implement/references/continuation.md': ['sha256:2b6d8f448c62feb8fa7c7bd198f66d6bda26565737d4d2d8b9f0cf6fcd852ac1'],
   'agent-spec/SKILL.md': [
+    'sha256:bb1ae1d3424b4b3283bde778317be2ef06da8389d51e97f0a7ddd9063b76ae75',
     'sha256:f54e5f917d112443af0a8b139f664859a03486381a83b8103c4fc80691f89b3b',
     'sha256:125c0caf12be5e2e0dac8bb9758105173260d842e9cfe144f3b4d38a1ebc7871',
     'sha256:3cf1a64417fefb329d1a099070c461172a6ae2d7d495fa1a1f1cfdb6aaad9fb5',
@@ -82,6 +84,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:548fb18088e2aaf2a93e33b1474d17a96391ebb60a730ac6c0c5aead81efd431',
   ],
   'write-eval/SKILL.md': [
+    'sha256:ad0cc4d57bea70157580b651b65754f28a947ffe23bb93f4f7de76cc8f8db766',
     'sha256:0c328742ffc21f4f9f5dca8519583a289b4dae620927477b27199b06438436e4',
     'sha256:390f4c0a47e84b7d73a6317dbf9ed054d1879944fcfa38bd94016fd171bf889d',
     'sha256:51b2afec0e56f6e2cac81c2392a56917b356e44635ff4dbda80350c0daa93e12',
@@ -112,6 +115,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:bbdeb88a8ed9b5e54fb25aaff3c8fcb6970f80625c2442e1621a3e0fb10e51ed',
   ],
   'run-eval/SKILL.md': [
+    'sha256:224b7b7ecc72123fc70b6d33aa31db7cfa0e1f5a38d561bb83c7c98f0e4ebfb7',
     'sha256:cfd89725369b48ad1b2f83c0859957357c8c9348c60e79b7f49dfadc4c2ba3c5',
     'sha256:ffb9e10f3f25bffc007ed9381df23cb3d1e31b64dc8088352302158215f75ba7',
     'sha256:0f46f119fcc49a84dff2fd55274aee5ae5c80c9b4c7c99b5d3bc4999d01bded8',
@@ -183,6 +187,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:a6c94d4caf466172ea52c3b0fbbefc0a2515f9b1abb76d3f1d88051d3a579d5e',
   ],
   'loop-and-implement/SKILL.md': [
+    'sha256:78cb4a36c233eba396b384f41c7dcbdf106feb5b266951b1a17a97663e928832',
     'sha256:02d47d51ad3bcb6f8899622e70526fbf750a5047ce98661fd4df55e034356921',
     'sha256:1a71597ec5058d525133aec2936dec054800dc665d2769c9b1736417bce7ff9d',
     'sha256:bfa2ba559def320af39c227eaa3e4356ebeba2434585906c564cabe32f977450',
