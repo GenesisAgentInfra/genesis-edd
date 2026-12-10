@@ -31,7 +31,7 @@ edd --version
 | Confirmation | `eval review`, `eval confirm` | List what you decide on, and record your confirmation of the checks and the run plan. |
 | Runs | `run start`, `run list`, `run show`, `run compare`, `run cleanup` | Record a baseline, a head run or a trial in local Docker; as a quick look that never passes, a head run or a trial can run named packages only (`--case`) or those a change can have reached (`--affected`, which never leaves out a package with a live dependency); refuse a run whose live dependency would go without its credentials unless you allow them or say to run without them (`--without-env`); read and compare runs; remove the containers of one run. |
 | Loop | `loop start`, `loop status`, `loop report`, `loop review`, `loop accept`, `loop decline`, `loop end`, `loop budget`, `loop dispute`, `loop tests`, `change abandon` | Start a loop and see where it stands; write a run's report; record the final review, your acceptance or refusal, an end, a budget, a disputed check and its ruling, and the project's own test results; abandon the change. With `loop start --direct`, a direct loop: `loop tests` runs the project's tests and records each result, `loop status` gives each line, and `loop accept --judge` records your judgments and acceptance. |
-| Status | `workflow status` | The facts of every layer of the change, every gap and every action allowed now (`workflow check` is the same). |
+| Status | `workflow status` | The facts of every layer, command gates and read-only `continuation` guidance for unfinished work, decisions, interruptions and acceptance (`workflow check` is the same). |
 
 ## What it writes in your project
 

@@ -195,9 +195,10 @@ own additions to this skill. Read it too. `init` never writes or changes it.
 Each Harbor call of `eval check` adds a few seconds to what its fixture
 takes, and calls run at the same time. An image that has to build first can
 take minutes. `eval check` prints only its final JSON on stdout, and
-progress on stderr: wait for it in one go, with the longest timeout your
-shell tool allows, or with its stdout redirected to a file you read once it
-has exited. Do not poll it while it runs. Run again after a stop: proved packages are
+progress on stderr. Keep its host task handle and wait for completion,
+including across tool yields; give progress updates without starting
+duplicate checks. Read redirected output only after the process exits.
+After an interruption, inspect the original task before retrying: proved packages are
 kept. A stopped check can leave Harbor's containers running. Their compose
 project names start with the package id, cut to 32 characters.
 `docker compose ls --all` lists them, and
