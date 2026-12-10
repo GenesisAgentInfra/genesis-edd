@@ -5,7 +5,7 @@ set -euo pipefail
 
 destination=${1:?usage: build-claude-directory.sh NEW_DIRECTORY}
 mkdir "$destination"
-git archive HEAD -- .claude-plugin assets bin examples guide schemas skills src \
+git archive HEAD -- .claude-plugin assets bin examples guide hooks schemas skills src \
   package.json package-lock.json README.md README.zh-CN.md CHANGELOG.md \
   LICENSE SECURITY.md THIRD_PARTY_NOTICES.md | tar -x -C "$destination"
 

@@ -601,8 +601,10 @@ test('in a new project the user confirms the checks before the packages are conn
   const project = readyProject(t, { mode: 'new', unconnected: [FAILURE, SUCCESS], live: [FAILURE], confirm: false, results: {} });
   const { repo } = project;
   let flow = checkWorkflow(repo, 'run-eval', CHANGE);
-  // The user's confirmation is pending: eval review gives what they decide on.
-  assert.deepEqual(flow.suggestion.command, ['eval', 'review', CHANGE, '--repo', repo]);
+  // Early confirmation remains an allowed command, but authoring unfinished
+  // packages is the current next step rather than a premature user decision.
+  assert.equal(flow.continuation.reason, 'eval_authoring');
+  assert.equal(flow.suggestion, null);
   assert.ok(allowedActions(flow).includes('eval confirm --verdicts --by --ref'), JSON.stringify(allowedActions(flow)));
   assert.ok(!allowedActions(flow).includes('loop start --by --ref'));
   // A baseline before the confirmation cannot settle the number of attempts, not even one that runs nothing.
@@ -616,7 +618,8 @@ test('in a new project the user confirms the checks before the packages are conn
   assert.deepEqual([base.is_baseline, base.run_plan.attempts, base.run_plan.source, base.loop_baseline.usable], [false, 3, 'confirmation', true]);
   flow = checkWorkflow(repo, 'run-eval', CHANGE);
   assert.ok(allowedActions(flow).includes('loop start --by --ref'), JSON.stringify(allowedActions(flow)));
-  assert.deepEqual(flow.suggestion.command.slice(0, 2), ['loop', 'start']);
+  assert.equal(flow.continuation.reason, 'eval_authoring');
+  assert.equal(flow.suggestion, null);
 });
 
 test('a baseline cannot fix its own number of attempts before the user confirms them, and a confirmed budget of one full run leaves no room for a final run', (t) => {

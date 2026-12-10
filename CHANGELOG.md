@@ -3,6 +3,28 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.12.0
+
+**Continue unfinished development before ending a turn:** workflow command
+suggestions now follow the current continuation. An unfinished eval package
+is authoring work, even if a later checks confirmation is allowed. Current
+continuation appears first in status output.
+
+The plugin adds session and Stop hooks, with `workflow follow` and
+`workflow pause` for an explicitly scoped development request. The Stop hook
+can request continuation up to three times per user prompt. New user prompts
+disarm the binding until the agent reconciles the scope; compaction preserves
+it. Decisions, stopped loops and acceptance are not overridden. Codex also
+disarms on its Interrupt event. The guard never runs a command for the agent,
+grants consent, or restarts a disconnected host. It needs enabled, trusted
+hooks; a checkout's skills alone do not provide the guard.
+
+Recovery guidance requires checking actual files and tool results, correcting
+invocation errors, and distinguishing a future approval from a current
+decision. External pauses need a concrete failure, bounded recovery and no
+independent work remaining. Such evidence remains agent-reported. Existing
+EDD records, run budgets and acceptance rules are unchanged.
+
 ## 0.11.0
 
 **Continue development across skills:** the four skills keep the user's

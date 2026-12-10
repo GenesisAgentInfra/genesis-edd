@@ -10,6 +10,7 @@ import {
   abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
 } from './loop.js';
 import { checkWorkflow, workflowStatus } from './workflow.js';
+import { followTask, pauseTask } from './continuation-session.js';
 import {
   acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
 } from './direct.js';
@@ -434,6 +435,13 @@ Status
       not a scheduler or consent; no suggestion does not mean complete.
   workflow check [STAGE] NAME
       The same as workflow status; STAGE is ignored.
+  workflow follow NAME --session ID --scope development --ref REF
+      Bind this host prompt to an authorized development task. Requires the
+      plugin's hook context; otherwise reports inactive. Does not grant consent.
+  workflow pause NAME --session ID --reason user_stop|scope_changed|awaiting_user|external_block
+                      --ref REF [--question TEXT] [--evidence FILE]
+      Release this prompt's continuation guard. External blocks need observed
+      failure, bounded recovery and no remaining independent work in FILE.
 
 Records outside Git, for this machine only: runs/, checks/, loop.json,
 loop-start.patch, decisions.jsonl and direct/ under .genesis/edd/NAME/.
@@ -647,6 +655,14 @@ function dispatch(argv) {
   const [command, action, name] = argv;
   if (command === 'map') return mapTool(action, argv.slice(2));
   if (command === 'workflow') {
+    if (['follow', 'pause'].includes(action)) {
+      const { values } = parseArgs({ args: argv.slice(3), options: {
+        repo: { type: 'string' }, session: { type: 'string' }, scope: { type: 'string' }, ref: { type: 'string' },
+        reason: { type: 'string' }, question: { type: 'string' }, evidence: { type: 'string' },
+      }, strict: true, allowPositionals: false });
+      const repo = projectOf(values.repo);
+      return action === 'follow' ? followTask(repo, name, values) : pauseTask(repo, name, values);
+    }
     // workflow status NAME, workflow check NAME, or workflow check STAGE NAME.
     if (!['status', 'check'].includes(action) || !name || name.startsWith('-')) throw new Error('workflow takes status NAME, or check [STAGE] NAME, and the name of a change.');
     const staged = action === 'check' && argv[3] && !argv[3].startsWith('-');

@@ -9,6 +9,9 @@ For a development request, package authoring hands off to proof, baseline,
 confirmation and implementation within the same task. Follow the shared
 [continuation contract](../loop-and-implement/references/continuation.md).
 Wait for started checks and verify reviewer deliverables before handing off.
+Read that contract on entry and bind the development task when host hook
+context is available. Future checks confirmation does not block writing the
+inputs, adapter, environment, verifier and evidence needed for that decision.
 
 The Spec and the requirements it explicitly incorporates define acceptance.
 The CLI binds each scenario and its THEN/AND lines to the package. Use those

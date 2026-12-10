@@ -104,3 +104,24 @@ export function workflowContinuation({ layers, gaps = [], actions = [], suggesti
   if (gaps.length) return blocked(gaps);
   return work('inspect_workflow', 'Inspect the records and remaining work in the user’s scope. No executable suggestion is not a completion record.');
 }
+
+// A runnable command is only a suggestion for the current continuation. In
+// particular, eval confirm may be allowed while the packages are still being
+// authored; that future decision must not replace the author's current work.
+export function continuationSuggestion(continuation, actions, candidate) {
+  const find = (group, verbs) => actions.find((entry) => entry.allowed && entry.needed !== false
+    && entry.command[0] === group && verbs.includes(entry.command[1]));
+  let selected;
+  switch (continuation.reason) {
+    case 'eval_authoring': selected = find('eval', ['new', 'rebind', 'sync']); break;
+    case 'baseline_expectations':
+    case 'eval_repair': return null; // File authoring has no CLI command.
+    case 'eval_review':
+    case 'checks_confirmation': selected = find('eval', ['review']); break;
+    case 'eval_proof': selected = find('eval', ['check']); break;
+    case 'unfinished_run': return null; // Inspect the original process first.
+    default: return candidate;
+  }
+  return selected ? { command: selected.command, why: continuation.message,
+    ...(selected.host_env ? { host_env: selected.host_env } : {}) } : null;
+}

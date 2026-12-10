@@ -675,7 +675,11 @@ test('a suggested run says nothing of a host variable that only a package it wou
   const quiet = (...suggestions) => { for (const entry of suggestions) assert.ok(entry && !('host_env' in entry), JSON.stringify(entry)); };
   const confirmed = confirmChecks(project, { tier: 'full' });
   let flow = workflowStatus(repo, CHANGE);
-  quiet(confirmed.suggestion, actionOf(flow, 'run', 'start', '--baseline'), flow.suggestion);
+  quiet(confirmed.suggestion, actionOf(flow, 'run', 'start', '--baseline'));
+  // The command remains allowed, but unfinished packages are the author's
+  // current work, not a reason to jump ahead to a run or confirmation.
+  assert.equal(flow.continuation.reason, 'eval_authoring');
+  assert.equal(flow.suggestion, null);
   // A trial runs every structurally valid package, that one among them, and says so.
   assert.deepEqual(actionOf(flow, 'run', 'start', '--trial').host_env, { declared: ['API_TOKEN'], without_default: ['API_TOKEN'], declared_in: inTask(['API_TOKEN']),
     message: 'The packages declare host variables in task.toml: API_TOKEN. Harbor gets only the ones the user allowed, so the command is given `--allow-env NAME[,NAME]` with the names the user allowed, or `--yes` when the user allowed all of them, and neither otherwise. API_TOKEN has no default, so a run that leaves it out is refused.' });

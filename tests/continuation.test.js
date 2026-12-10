@@ -7,7 +7,9 @@ import { workflowContinuation } from '../src/continuation.js';
 import { confirmEval, reviewEval } from '../src/confirm.js';
 import { acceptLoop } from '../src/loop.js';
 import { startRun } from '../src/run.js';
-import { AFTER, CHANGE, CONSENT, assertNoRoutes, cli, confirmChecks, git, readyProject, writeExpectations } from './helpers/edd.js';
+import { exportSpec } from '../src/spec.js';
+import { newEval } from '../src/eval.js';
+import { AFTER, CHANGE, CONSENT, SPECS, assertNoRoutes, cli, confirmChecks, git, readyProject, writeExpectations, writeSpec } from './helpers/edd.js';
 import { EXPECT, FAILURE, changeCode, fullRun, inLoop, reviewRun } from './helpers/loop.js';
 
 function status(repo, reason, state = 'continue') {
@@ -30,6 +32,7 @@ test('unfinished package authoring remains agent work even without a runnable su
   const calls = project.tools.runs().length;
   const result = status(project.repo, 'eval_authoring');
   assert.ok(result.continuation.cases.includes(FAILURE));
+  assert.equal(result.suggestion, null, 'future checks confirmation must not replace unfinished package authoring');
   assert.equal(result.layers.loop.phase, null);
   assert.equal(project.tools.runs().length, calls);
   assert.equal(git(project.repo, ['status', '--porcelain']), before);
@@ -49,6 +52,7 @@ test('preparation hands off through baseline, actual review delivery and existin
   status(repo, 'baseline');
   startRun(repo, CHANGE, { baseline: true, expect });
   const missing = status(repo, 'eval_review');
+  assert.deepEqual(missing.suggestion.command.slice(0, 2), ['eval', 'review']);
   assert.equal(missing.layers.confirmation.review.delivery.state, 'missing');
   write(reviewFile(project), answers(repo));
   status(repo, 'checks_confirmation', 'decision');
@@ -61,6 +65,22 @@ test('preparation hands off through baseline, actual review delivery and existin
   const started = cli(start.command);
   assert.equal(started.status, 0, started.stdout);
   status(repo, 'implementation');
+});
+
+test('fifteen unfinished scenarios stay author-owned even when Docker is down and a future confirmation exists', (t) => {
+  const project = readyProject(t, { spec: 'example', confirm: false, check: false, unconnected: [FAILURE] });
+  const scenarios = Array.from({ length: 14 }, (_, index) => `\n#### Scenario: Synthetic failure ${index + 2}\n\n- **WHEN** another report submission fails\n- **THEN** no success notification is sent\n`).join('');
+  writeSpec(project.repo, SPECS.example + scenarios);
+  exportSpec(project.repo, CHANGE);
+  newEval(project.repo, CHANGE);
+  project.tools.docker(false);
+  const result = status(project.repo, 'eval_authoring');
+  assert.equal(result.layers.packages.cases.length, 15);
+  assert.equal(result.continuation.cases.length, 15);
+  assert.ok(result.gaps.some((gap) => gap.code === 'checks_unconfirmed'));
+  assert.ok(result.layers.machine.gaps.length);
+  assert.ok(result.suggestion === null || ['new', 'rebind', 'sync'].includes(result.suggestion.command[1]));
+  assert.equal(project.tools.runs().length, 0);
 });
 
 test('a template, invalid verdict, missing line, duplicate or stale digest is not a delivered review', (t) => {

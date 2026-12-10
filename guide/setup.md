@@ -4,6 +4,34 @@ Options beyond the plugin install in the [README](../README.md): Docker and
 Harbor, Genesis Map and how it is installed, installing from a checkout, and
 updating.
 
+## Continuing across stages
+
+The plugin includes session hooks for supported Codex and Claude Code hosts.
+When the coding agent binds a multi-stage development request with
+`workflow follow`, the Stop hook checks the actual EDD state before the host
+ends a turn. If authoring, recovery or implementation work remains, it gives
+the agent a concrete continuation instruction, at most three times per user
+prompt. It does not launch a new chat, run evals itself, grant approvals or
+restart a disconnected client. User decisions, exhausted budgets and accepted
+work still stop normally. A new message disarms the binding until its scope
+has been reconciled; compaction preserves it. An actual unanswered question
+or external block can be recorded with `workflow pause`.
+
+Update the plugin and load it in a new session. If your host asks you to
+trust the new hooks, review them there. Do not bypass its hook trust controls.
+Hosts without enabled hooks and projects installed only from a checkout
+still use the skills and `workflow status`, but have no automatic Stop guard.
+`workflow follow` reports inactive when no current hook context exists.
+
+Session tracking is stored outside the application in
+`~/.cache/genesis-edd/sessions/`, expires after 24 hours of inactivity and is
+removed on `SessionEnd`. `GENESIS_EDD_SESSION_HOME` can redirect that local
+directory. It records scope and correction counts, not credentials or full
+transcripts. Pause evidence is agent-reported; the guard cannot independently
+prove a client outage. See the
+[continuation contract](../skills/loop-and-implement/references/continuation.md)
+for the commands, recovery rules and limits.
+
 ## Docker and Harbor
 
 You can write specs and task packages before setting up Docker. Checking the
@@ -183,6 +211,11 @@ earlier install's skill folders are in Git, `init` names them and the
   update arrives with a new plugin version.
 - **Codex:** run `codex plugin marketplace upgrade genesis-edd`, then start a
   new session.
+- **Existing project skill copies:** after updating the plugin, have the
+  coding agent run `init` again through the new plugin's absolute launcher,
+  preserving the project's mode. This refreshes `.agents/skills` and
+  `.claude/skills` copies and their runtime pointers. Untouched shipped files
+  upgrade; edited skill files are kept and listed under `conflicts`.
 - **Checkout:** run `git pull` and `npm ci --ignore-scripts`, then run `init`
   again for each project. A shipped skill file you edited is left as it is
   and listed under `conflicts`, and a `LOCAL.md` is never touched; the

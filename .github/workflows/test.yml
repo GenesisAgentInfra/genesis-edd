@@ -26,6 +26,9 @@ jobs:
           bundle="$RUNNER_TEMP/claude-bundle"
           bash .github/scripts/build-claude-directory.sh "$bundle"
           test -s "$bundle/.claude-plugin/icon.png"
+          test -s "$bundle/hooks/hooks.json"
+          test -s "$bundle/hooks/continuation.mjs"
+          printf '%s' '{}' | node "$bundle/hooks/continuation.mjs"
           (cd "$bundle" && npm ci --ignore-scripts --omit=dev)
           for launcher in "$bundle"/skills/*/scripts/run.mjs; do
             node "$launcher" --version

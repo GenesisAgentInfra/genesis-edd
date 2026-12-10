@@ -10,6 +10,8 @@ a run inside authorized development hands its result back to the owning
 skill and continues. Follow the shared
 [continuation contract](../loop-and-implement/references/continuation.md)
 for handoffs, background work and recovery after interruptions.
+On entry for development, read that contract and bind the task when host
+hook context is available. A standalone run does not need a task binding.
 
 ## Start a configured run
 

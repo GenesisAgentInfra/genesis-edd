@@ -44,7 +44,8 @@ test('workflow status gives the facts and every allowed action: loop start waits
   const waiting = actionOf(before, 'loop', 'start');
   assert.deepEqual([waiting.allowed, waiting.by, waiting.blocked_by], [false, 'user', ['baseline_missing']]);
   assert.ok(allowedActions(before).includes('run start --baseline'), JSON.stringify(allowedActions(before)));
-  assert.deepEqual(before.suggestion.command, [...runCommand(repo), '--baseline']);
+  assert.equal(before.continuation.reason, 'baseline_expectations');
+  assert.equal(before.suggestion, null, 'write expected results before suggesting the executable baseline');
 
   startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
   // The stage name of earlier releases is read as the same status.

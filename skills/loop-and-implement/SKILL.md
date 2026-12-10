@@ -10,6 +10,8 @@ review until completion or a real stopping condition. Follow the
 [continuation contract](references/continuation.md) at skill handoffs and
 after interruptions. A status question gets a progress answer, then the
 authorized task continues; it does not end the loop.
+Read that contract on entry and bind the development task when host hook
+context is available; use the actual host session ID.
 
 A loop changes the application, or judges code already changed, against a
 target that does not move: the current Spec export, the eval packages and
