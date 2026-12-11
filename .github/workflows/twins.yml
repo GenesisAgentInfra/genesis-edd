@@ -1,0 +1,33 @@
+name: Twins
+on:
+  push:
+    paths: ['services/twins/**', 'skills/write-eval/assets/standin.py', 'skills/write-eval/assets/standins/**', '.github/workflows/twins.yml']
+  pull_request:
+    paths: ['services/twins/**', 'skills/write-eval/assets/standin.py', 'skills/write-eval/assets/standins/**', '.github/workflows/twins.yml']
+permissions:
+  contents: read
+jobs:
+  http-contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 20
+    defaults:
+      run:
+        working-directory: services/twins
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --require-hashes -r requirements.lock
+      - run: python tests/run_integration.py
+        env:
+          DATABASE_URL: postgresql://postgres:local-ci-only@127.0.0.1:5432/postgres

@@ -3,13 +3,15 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertOutsideRepo, initProject, projectRoot } from './project.js';
 import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
-import { newEval, rebindEval, syncEval, validateEval } from './eval.js';
+import { lintPart, newEval, rebindEval, syncEval, syncPart, validateEval } from './eval.js';
 import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
+import { combineReview, planEval } from './plan.js';
 import { confirmEval, reviewEval } from './confirm.js';
 import {
   abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
 } from './loop.js';
 import { checkWorkflow, workflowStatus } from './workflow.js';
+import { parallelStatus, startParallel, submitParallel } from './parallel.js';
 import { followTask, pauseTask } from './continuation-session.js';
 import {
   acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
@@ -83,6 +85,10 @@ Spec
       requirement has one, with a GIVEN or WHEN step and a THEN step, each
       written "- **GIVEN|WHEN|THEN|AND** text"; a step-like line in another
       form is an error), the Map against its copy, recomputed now, and impact.md.
+      The eval markers "- **PATH** success|branch" and "- **EVIDENCE**
+      SERVICE|human|reply [FIELD.PATH ...]" (right after a THEN or AND line)
+      are checked (marker_malformed); missing ones are a warning, and export
+      carries them as each scenario's path and evidence.
       OpenSpec findings that do not affect how requirements, scenarios or
       sources are read are warnings. Exits 1 when the draft is invalid.
   spec export NAME
@@ -99,13 +105,37 @@ Spec
       export.
   Later commands read the current export by digest only.
 
+Parallel eval path for new projects
+  parallel start NAME
+      Returns two independent host dispatches against the same frozen Spec.
+      Start the implementation and eval author in separate workspaces together.
+  parallel candidate NAME --spec SHA [--replaces SHA]
+  parallel seal NAME --spec SHA [--replaces SHA]
+      Publish the candidate or reviewed native eval package from either branch.
+      The coordinator calls run start when both receipts for this Spec are current.
+  run start NAME --retry-after RUN --approved-by NAME --ref REF
+      After an interrupted or lost run, check its external effects and record
+      approval for the retry. An active run still holds the execution lock.
+  parallel status NAME
+      Read both branch revisions, readiness and the first native run result.
+  eval confirm NAME --evaluator --by NAME --ref REF [other plan options]
+      Records the independent eval author's review and run plan on the parallel path.
+
 Eval packages
-  eval new NAME [--draft] [--trace-input PATH]
+  eval new NAME [--draft] [--trace-input PATH | --journey [--case-file FILE | --case-brief]]
+      --case-file binds one shared caller instruction, initial world and expected result to a journey.
       Writes one Harbor task package per scenario that has none, under
       .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
       a sealed docker-compose.yaml. It never rewrites an existing package.
       --trace-input PATH prepares a Python verifier for a caller-supplied,
       read-only JSON file at that absolute container path. Implement tests/assess.py.
+      --journey writes instead one package for the user's whole goal,
+      evals/journey (checks.json 1.2), with every scenario on its journey and
+      one gating check per THEN or AND line; branch scenarios move to its
+      out_of_scope. With the Spec's markers, scenarios marked PATH branch
+      start in out_of_scope, a line marked EVIDENCE human starts in its
+      scenario's manual list, and each check carries its line's EVIDENCE
+      (an EVIDENCE reply's field paths as reply_fields).
       --draft writes packages against a valid Spec draft when nothing is
       exported; those can be validated and proved, not confirmed or run.
   eval validate NAME
@@ -120,12 +150,42 @@ Eval packages
       Binds packages to the current export when their requirement and
       scenario read the same, and lists the stale ones. Exits 1 when one is
       stale.
-  eval sync NAME [--case ID]...
-      Writes the shipped helper and the kit's verifier code into packages
-      where they differ. This changes the packages. A package whose
+  eval lint-part NAME --part N|world
+      Read-only validation of a shared journey author’s part before merge.
+  eval sync NAME [--case ID]... [--part N]
+      Writes the shipped helpers (genesis.sh, and checks.py for checks.json
+      1.2) and the kit's verifier code into packages where they differ, and
+      the shipped standin.py into the kit. This changes the packages. A package whose
       checks.json lists shared (files or folders of the kit's verifier/)
       gets only those, and its digests count only those of the verifier;
-      one without the field gets the whole folder.
+      one without the field gets the whole folder. In a package of
+      checks.json 1.2 it then merges the workers' parts/<n>.json in group
+      order (rules and recipes into the checks, manual lines, seed data into
+      environment/standins/<svc>.json, instructions into instruction.md),
+      expands each check's recipe into its rule from the kit's stand-in
+      operations, and writes the positive fixture generated from the rules
+      when the package has no author fixture. Running it again changes
+      nothing. Exits 1 when a part or a recipe has a problem (problems):
+      that part is left out of the merge, and the others merge, unless the
+      problem belongs to no one part. --part N prints instead what it found
+      of parts/N.json alone: ok, its problems, the rule_problems of its rules,
+      its checks under unsatisfied or waiting, package_unsatisfied and
+      other_parts_with_problems; it exits 1 when that part is not ok.
+  eval plan NAME [--group-size N]
+      Copies the shipped stand-in config of each service the Spec's EVIDENCE
+      names into the kit's standins/ when the kit has none (kit_copied; one
+      the library lacks too is kit_missing). Then, unless a service is
+      missing or two kit configs share an address variable (errors, exit 1),
+      writes each package's environment/docker-compose.yaml from the kit's
+      stand-in configs and harness.json standin_image (one it did not write
+      is kept), tests/test.sh for checks.py while it is eval new's template,
+      the kit's PROJECT.md and each package's Task.md while they are its own,
+      and, for the scenarios of each package of checks.json 1.2 in groups
+      holding up to N lines with checks (default 1; a scenario stays whole),
+      briefs/worker-<n>.md, briefs/review-<n>.md and the
+      reviewer's answer file review/<n>.json under .genesis/edd/NAME/; agents
+      lists who to start, on which model and when. Once a gating check has a
+      rule, it writes the positive fixture as eval sync does (generated).
   eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N] [--keep-logs]
                   [--yes | --allow-env NAME[,NAME]] [--full]
       Proves finished packages, each by itself: their fixtures through Harbor
@@ -169,6 +229,12 @@ Eval packages
       Exits 1 unless every checked package passed.
 
 Confirmation
+  eval review NAME --combine
+      Writes review.json from the reviewers' answer files, review/<n>.json,
+      on eval review's template: each line with the verdict and note of the
+      file that answers it. Lists the lines still unanswered, and must_decide
+      (the user's decisions) as those verdicts leave them, each with its code,
+      package, line and why (eval review gives the whole item).
   eval review NAME [--template FILE] [--full]
       Read-only, but for --template. Every THEN line with its checks, verdict, baseline result and
       the proof that its checks can fail; must_decide (the user's decisions);
@@ -212,14 +278,18 @@ Confirmation
       rest of the result; --full echoes the whole record (confirmation).
 
 Runs
-  run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+  run start NAME [--env docker|instabox|daytona] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
-                 [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
+                 [--retry-after RUN] [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
-      Runs ready packages with Harbor in local Docker and writes one record
+      Harbor uses local Docker by default. --env instabox submits a sealed task to
+      the Genesis runner with a Genesis ticket. --env daytona uploads the selected
+      task and its build inputs to a fresh Daytona sandbox and requires
+      harbor[daytona] and Daytona credentials. --affected needs local Docker.
+      Each invocation writes one record
       under runs/, listed in runs/index.jsonl before Harbor starts and after
       it ends. A run whose folder or run.json is gone counts as a failure of
       its gating checks on its code. --baseline records the code before a
@@ -233,7 +303,7 @@ Runs
       values that differ from it are refused. After a loop ended without
       acceptance, head runs and trials of the application code are refused
       until a new loop starts or the change is abandoned (change_locked). A
-      pass outside a loop is not acceptance. Before a run starts, the CLI
+      pass outside a loop is not acceptance. Before a local run, the CLI
       builds the image of every package it could run (docker build, each
       distinct build twice to see that it gives the same image) and records
       each package's build identity: those images and the host files its
@@ -422,7 +492,7 @@ Genesis Map (a separate, optional tool; these commands take no NAME)
       of each skill folder, what EDD did (edd), and the pinned commit.
 
 Status
-  workflow status NAME [--full]
+  workflow status NAME [--env docker|instabox|daytona] [--full]
       Read-only. The facts of every layer (spec, packages, confirmation,
       baseline, loop, ledger, direct, machine; machine.map says what files
       show of Genesis Map, which raises no gap), every gap, must_show for the decisions
@@ -455,6 +525,11 @@ Genesis Map is a separate tool, installed beside Genesis EDD and optional.
 
 // The options every command of a group may take, by action.
 const OPTIONS = {
+  parallel: {
+    start: {}, status: {},
+    candidate: { spec: { type: 'string' }, replaces: { type: 'string' } },
+    seal: { spec: { type: 'string' }, replaces: { type: 'string' } },
+  },
   spec: {
     new: { mode: { type: 'string' }, map: { type: 'string' }, adopt: { type: 'boolean' }, base: { type: 'string' }, 'base-by': { type: 'string' }, 'base-ref': { type: 'string' } },
     confirm: { rules: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, quote: { type: 'string' }, delegated: { type: 'boolean' } },
@@ -464,13 +539,15 @@ const OPTIONS = {
     instructions: {}, status: {}, validate: {}, export: {},
   },
   eval: {
-    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' } },
-    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' } }, rebind: {},
-    sync: { case: { type: 'string', multiple: true } },
+    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' }, 'case-file': { type: 'string' }, 'case-brief': { type: 'boolean' } },
+    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: {},
+    'lint-part': { part: { type: 'string' } },
+    sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
+    plan: { 'group-size': { type: 'string' } },
     check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
       'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
-      verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
+      evaluator: { type: 'boolean' }, verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
       attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' },
       'max-cost': { type: 'string' }, 'start-loop': { type: 'boolean' }, 'stop-on-stuck': { type: 'boolean' }, 'judge-gating': { type: 'string', multiple: true }, 'accept-verdict': { type: 'string', multiple: true }, 'accept-reason': { type: 'string', multiple: true },
       full: { type: 'boolean' },
@@ -478,9 +555,10 @@ const OPTIONS = {
   },
   run: {
     start: {
+      env: { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
-      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
+      yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'retry-after': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
       'all-packages': { type: 'boolean' }, jobs: { type: 'string' }, affected: { type: 'boolean' }, result: { type: 'boolean' },
     },
     list: { side: { type: 'string' } },
@@ -602,9 +680,9 @@ function directLoop(repo, name, action, values, tests) {
 
 // Read-only status of a change; it exits 0 whatever the change lacks.
 function status(argv, stage, name) {
-  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, env: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
-  const result = stage ? checkWorkflow(repo, stage, name) : workflowStatus(repo, name);
+  const result = stage ? checkWorkflow(repo, stage, name, values.env) : workflowStatus(repo, name, values.env);
   return values.full ? result : shortStatus(result);
 }
 
@@ -639,7 +717,10 @@ function mapAtInit(result, agent, noMap) {
 // install Genesis Map that did or could not do something, the first command
 // whose result is an object carries it, once, under must_show.map_tool. A
 // command that fails, or whose result is no object, leaves it for the next.
-export function main(argv) {
+export function main(given) {
+  // --repo may also come before the command.
+  const argv = given[0] === '--repo' && given.length > 2 ? [...given.slice(2), '--repo', given[1]]
+    : given[0]?.startsWith('--repo=') ? [...given.slice(1), given[0]] : given;
   const result = dispatch(argv);
   const [command] = argv;
   if (command === 'map' || command === 'init' || command === '--version' || process.exitCode) return result;
@@ -697,6 +778,11 @@ function dispatch(argv) {
   if (timeout !== undefined && !(timeout > 0)) throw new Error('--timeout is a number of minutes.');
   if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');
 
+  if (command === 'parallel') {
+    if (action === 'start') return startParallel(repo, name);
+    if (action === 'status') return parallelStatus(repo, name);
+    return submitParallel(repo, name, action === 'seal' ? 'eval' : 'candidate', values);
+  }
   if (command === 'spec') {
     if (action === 'new') return newSpec(repo, name, values);
     if (action === 'confirm') return confirmSpec(repo, name, { rules: values.rules, by: values.by, ref: values.ref, quote: values.quote, delegated: values.delegated === true });
@@ -716,16 +802,21 @@ function dispatch(argv) {
   }
 
   if (command === 'eval') {
-    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'] });
+    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'], journey: values.journey === true, caseFile: values['case-file'], caseBrief: values['case-brief'] });
     // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
     if (action === 'review') {
       const result = reviewEval(repo, name);
+      // The user's decisions as the combined verdicts leave them.
+      if (values.combine) {
+        return { ...combineReview(repo, name, result), must_decide: reviewEval(repo, name).must_decide
+          .map(({ code, package: item, then, reason, note, message }) => ({ code, ...(item ? { package: item } : {}), ...(then ? { then } : {}), why: reason ?? note ?? message })) };
+      }
       const template = values.template === undefined ? null : writeTemplate(repo, values.template, result);
       return values.full ? result : shortReview(result, { template });
     }
     if (action === 'confirm') {
       refuseWhileDirect(repo, name, 'eval confirm');
-      const result = confirmEval(repo, name, { verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
+      const result = confirmEval(repo, name, { evaluator: values.evaluator === true, verdicts: values.verdicts, by: values.by, ref: values.ref, reason: values.reason, tier: values.tier, agent: values.agent,
         model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
         maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
         judgeGating: values['judge-gating'] ?? [], acceptVerdict: values['accept-verdict'] ?? [], acceptReason: values['accept-reason'] ?? [] });
@@ -736,7 +827,26 @@ function dispatch(argv) {
       if (result.stale?.length) process.exitCode = 1;
       return result;
     }
-    if (action === 'sync') return syncEval(repo, name, { cases: values.case });
+    if (action === 'lint-part') {
+      const result = lintPart(repo, name, values.part);
+      if (!result.ok) process.exitCode = 1;
+      return result;
+    }
+    if (action === 'sync') {
+      const result = syncEval(repo, name, { cases: values.case });
+      if (values.part === undefined) {
+        if (result.problems.length) process.exitCode = 1;
+        return result;
+      }
+      const part = syncPart(repo, name, result, values.part);
+      if (!part.ok) process.exitCode = 1;
+      return part;
+    }
+    if (action === 'plan') {
+      const result = planEval(repo, name, { groupSize: values['group-size'] === undefined ? undefined : Number(values['group-size']) });
+      if (result.errors.length) process.exitCode = 1;
+      return result;
+    }
     if (action === 'check') {
       const result = checkEval(repo, name, { case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
         keepLogs: values['keep-logs'] === true });
@@ -757,9 +867,9 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
-    const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'all-packages': allPackages, ...rest } = values;
+    const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
     const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
-      approvedBy, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
+      approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;
   }
@@ -778,7 +888,7 @@ function dispatch(argv) {
     if (action === 'review') return reviewLoop(repo, name, { run: values.run, answers: values.answers, reviewer: values.reviewer, by: values.by });
     if (action === 'accept') {
       const result = acceptLoop(repo, name, { run: values.run, by: values.by, ref: values.ref });
-      return values.full ? result : shortAccept(result);
+      return values.full || result.accepted?.parallel ? result : shortAccept(result);
     }
     if (action === 'decline') return declineLoop(repo, name, { by: values.by, ref: values.ref, reason: values.reason });
     if (action === 'end') return endLoop(repo, name, { reason: values.reason, by: values.by, ref: values.ref });

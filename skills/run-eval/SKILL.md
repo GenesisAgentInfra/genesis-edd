@@ -1,6 +1,6 @@
 ---
 name: run-eval
-description: Run the eval packages of a Genesis EDD change with Harbor in local Docker, record a baseline of the code before the change, make trial and comparison runs, compare runs check by check, and record the user's confirmation of the checks and the run plan. Use when a change has eval packages that need to run, before or after its code changes, or when the user is to confirm the checks. It never edits a Spec, an eval package or application code.
+description: Run Genesis EDD eval packages with Harbor on managed InstaBox, local Docker or Daytona. Record baselines, run trials and comparisons, compare checks, and record the user's confirmation of the checks and run plan. Use when a change has eval packages to run before or after code changes, or when the user wants to confirm the checks.
 ---
 
 # Run Eval
@@ -26,6 +26,17 @@ For a requested trial in the current project:
 node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --repo .
 ```
 
+For a requested cloud run use `--env instabox` on both `workflow status` and
+`run start`. Keep that selection for comparisons and retries. The hosted
+runner receives the selected task, its Python adapter and portable build
+inputs. It provisions one isolated VM per attempt and collects the actual
+service records before grading. Use [hosted setup](references/runs.md#instabox)
+and report the cleanup receipt. Users need a Genesis run ticket. Keep
+InstaBox and Railway credentials on the controller. Never fall back to a
+local run when a cloud run fails. Explicit `--env daytona` still selects
+[Harbor's Daytona adapter](references/runs.md#daytona). The CLI retains
+local Docker when no cloud environment is selected.
+
 For a configured head run, omit `--trial`. For a requested baseline, use
 the baseline flags and expectations described below. Preserve the selected
 cases, attempts and any approved run plan. Apply project instructions from a
@@ -36,6 +47,9 @@ the plan and permissions itself. Leave its environment intact. Additional
 status calls, version checks and inspection of the package are unnecessary
 when the job is already identified. Wait for the single command to finish.
 
+Report the backend, elapsed time and any execution error. When a trial
+includes `desktop_recording`, link its single continuous video. Use the
+verifier's observations for browser actions and service effects.
 Report directly from its JSON in the format the caller requested. Each
 case's `business_verdict`, `checks` and `trials` give this run's actual
 observations, reward and original trial result path. The top-level `verdict`
@@ -51,7 +65,26 @@ under the confirmed plan and remaining budget; do not ask again for each
 run. Classify the result and hand code fixes to loop-and-implement or package
 faults to write-eval, preserving the loop's rules about changes to its inputs.
 
+## First candidate of a parallel workflow
+
+The same B who authored the package can run it. Wait for the candidate
+and eval receipts for the same Spec. On `ready_to_run`, run
+`edd run start <change> --repo <app> --result` in the assembled workspace.
+The CLI checks the candidate, eval and plan identities. An empty baseline
+and a repair loop are unnecessary for this first run. Use only access and
+model spending the user has authorized. B's `eval confirm --evaluator`
+records authorship and technical review of the plan.
+
+Report the first run and its evidence. A completed passing run goes to
+review, including outstanding manual judgments and the user's acceptance.
+For a business failure, give A the failed Spec clause and observed behavior.
+For blocked access or missing evidence, identify the dependency that needs
+attention. Refer an unsound check to B for a new package revision. A trial
+or partial run supplies diagnostic evidence only.
+
 ## The main path
+
+For a baseline-based workflow:
 
 `edd workflow status <change> --repo <app>` lists the actions allowed now,
 with the exact command, who takes each, and what blocks it. In the light
@@ -193,9 +226,8 @@ leaves out what they repeat or echo but nothing of `must_show`,
 `must_decide`, gaps or warnings; `--full` prints the whole result. The JSON
 is on one line unless stdout is a terminal.
 
-Runs need a running Docker daemon with the Compose plugin, and Harbor 0.27.0
-(`harbor_missing`, `docker_unavailable`: a machine problem, never a failing
-check). `run start` prints only its final JSON on stdout; progress goes to
+Runs use Harbor 0.27.0. Local Docker needs a running daemon and Compose. Hosted InstaBox runs use the Genesis runner. Daytona needs Harbor's Daytona extra and provider credentials.
+`run start` prints only its final JSON on stdout; progress goes to
 stderr. A run can take minutes. Keep its host task handle and wait for it to
 exit, using the host's wait operation if the command yields. Give progress
 updates while waiting; do not launch repeated status commands or duplicate
@@ -211,7 +243,7 @@ packages run alone.
 | --- | --- |
 | Input | The current Spec export of the change (read by digest), the eval packages under `.genesis/edd/<change>/evals/`, the project kit under `.genesis/edd/harness/`, and the application code in the working directory. A trial needs packages that are structurally valid; every other run needs packages that are ready: connected and proved by their latest `eval check`. |
 | Output | One run record per run under `.genesis/edd/<change>/runs/`, each listed in `runs/index.jsonl`; `baseline-expectations.json`; the user's confirmation in `confirmed.json`; cost approvals in `decisions.jsonl`. |
-| Alone | A before-and-after comparison of any change. A pass outside a loop is a comparison, never an acceptance. |
+| Alone | A before-and-after comparison of any change. A baseline comparison outside a loop reports the observed change. A passing first parallel candidate is eligible for human review and acceptance. |
 
 The results of `run start`, `run show` and `run compare` give what a report
 needs; read
@@ -275,7 +307,8 @@ The rest, with unstable baselines and the order of steps:
 - Never pass `--yes`, `--allow-env` or `--without-env` without the user's
   consent to the host variables they pass or go without. A model run costs money: `--approved-by` and `--ref`
   record the user's own approval, never yours.
-- Run `eval confirm` only after the user's own words, with `--by` and `--ref`
+- For a user confirmation, run `eval confirm` only after the user's own
+  words, with `--by` and `--ref`
   naming them and where they said it. Never confirm for them, and never
   confirm a check the reviewer did not judge `faithful`, unless the user
   accepted it as `weaker` or `stronger` after you showed them the

@@ -9,14 +9,14 @@ For installation and a first run, start with the [README](../README.md).
 | Skill | What it gives you |
 | --- | --- |
 | [agent-spec](../skills/agent-spec/SKILL.md) | An OpenSpec feature spec with the source of each requirement, acceptance scenarios and a validated export. |
-| [write-eval](../skills/write-eval/SKILL.md) | One Harbor task per scenario, sealed from the network unless it declares a live dependency. The tasks share a project harness. Each verifier is checked by a probe in which nothing happens; in the full tier, a check that asserts absence, or belongs to a package with a live dependency, is also checked with the scenario run and its evidence missing. A reviewer writes counterexamples the checks must reject. |
-| [run-eval](../skills/run-eval/SKILL.md) | Start a configured trial with `run start NAME --trial --result` to receive its check outcomes, evidence, Harbor rewards and result paths in one call. Your confirmation of the checks and the run plan, a baseline, trial runs, and a check-by-check comparison with the changed code. A pass outside a loop is a comparison, never an acceptance. The record distinguishes a failed expectation from an eval that could not run. A package with a live dependency, such as a model call, runs the number of attempts you confirm, and a check passes only when every attempt passes. |
+| [write-eval](../skills/write-eval/SKILL.md) | One end-to-end Harbor task that walks the user's goal through every requirement's success path, sealed from the network unless it declares a live dependency; branch scenarios are listed as out of scope. Checks are declarative rules over the stand-in services' records, judged by a shipped verifier. Each check is proved by a positive run, near misses generated from its evidence that must fail, and a probe in which nothing happens; a reviewer judges every line. |
+| [run-eval](../skills/run-eval/SKILL.md) | Start a configured trial with `run start NAME --trial --result` to receive its check outcomes, evidence, Harbor rewards and result paths in one call. Your confirmation of the checks and the run plan, a baseline, trial runs, and a check-by-check comparison with the changed code. A baseline comparison outside a loop reports the observed change. A passing first parallel candidate is eligible for human review and acceptance. The record distinguishes a failed expectation from an eval that could not run. A package with a live dependency, such as a model call, runs the number of attempts you confirm, and a check passes only when every attempt passes. |
 | [loop-and-implement](../skills/loop-and-implement/SKILL.md) | An implementation, or a verdict on code already written, with a report for each full run and a recorded final review. A failure on the same code always counts, the budget stops the loop, and with more than one attempt only a passing final run can be accepted. A stop holds, except a stop on budget, which more budget from you lifts. A new loop needs your go-ahead. On the direct path, an implementation checked by your project's own tests, which the CLI runs and records line by line. |
 
 When the caller already supplies a trusted, read-only JSON trace,
 `eval new <change> --trace-input <absolute-container-path>` creates the
 verifier entry point and result writers. Implement the Spec checks in
-`tests/assess.py`. See [Write the first package](../skills/write-eval/SKILL.md#write-the-first-package).
+`tests/assess.py`. See [commands.md](../skills/write-eval/references/commands.md#the-commands).
 
 Each skill does its own part and works on its own; your coding agent chooses
 the order. Every command reports facts: what each part of the change holds,
@@ -34,7 +34,7 @@ in its closing message and says why; you choose.
 
 | | Direct path | Eval path |
 | --- | --- | --- |
-| Steps | Spec, implementation, your project's own tests run by the CLI, your acceptance | Spec, eval packages, your confirmation of the checks, a baseline, the loop, a final review, your acceptance |
+| Steps | Spec, implementation, your project's own tests run by the CLI, your acceptance | New project: Spec, concurrent implementation and eval authoring, joined run, your review. Existing change: Spec, eval packages, confirmation, baseline, loop and review |
 | Needs | Git and a test command that writes a JUnit XML report | Docker and Harbor |
 | Each outcome line holds by | a test the CLI ran that passes on the accepted code and failed before it, or your judgment | the checks of its eval package, proved before they count |
 | Fits | Deterministic code a reviewer can read: rules, formats, error handling | Behavior that depends on an outside environment, programs that call a model, long-lived code many people change, a reviewer who does not read code |
@@ -50,6 +50,13 @@ your machine, as you, in your project, with no container or network
 isolation and only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and the
 variables you allow. A direct acceptance is not an eval run, and its record
 says so.
+
+For a new project on the eval path, use [parallel dispatch](../skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path).
+The host gives each worker the same frozen Spec and its own writable workspace.
+It stages each delivery in the orchestration checkout. Either can finish first.
+B runs the sealed checks against A's candidate after both receipts are ready.
+A first pass can go straight to review. A failed business check identifies
+what A must repair. Missing external access can be restored and retried.
 
 ### Work already in progress
 
@@ -89,7 +96,7 @@ original process and records before continuing when execution returns.
 | --- | --- | --- |
 | `.dockerignore` gets its `.genesis` line before `spec new` when the packages will build from the project root. `spec new` warns when the line is missing; added later, it shows at confirmation as a code change before the baseline | an edit to `.dockerignore` | [readiness.md](../skills/write-eval/references/readiness.md#new-project), "New project"; [harbor.md](../skills/write-eval/references/harbor.md#the-environment), "The environment" |
 | The Spec: the change is started and written. Before the export, the user confirms or changes the rules the agent inferred that would change the result, sees the planned scenarios and chooses the eval path; then the change is exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec confirm`, `spec export` | [agent-spec](../skills/agent-spec/SKILL.md); [spec-format.md](../skills/agent-spec/references/spec-format.md) |
-| The packages: one per scenario, on the project kit that holds the adapter, the environment and the shared verifier code | `eval new`, `eval sync`, `eval validate` | [write-eval](../skills/write-eval/SKILL.md); [task-package.md](../skills/write-eval/references/task-package.md), [harbor.md](../skills/write-eval/references/harbor.md), [verifier.md](../skills/write-eval/references/verifier.md) |
+| The package: one end-to-end journey over every requirement's success path, on the project kit that holds the adapter, the stand-in services and the shared verifier code | `eval new --journey`, `eval sync`, `eval plan`, `eval validate` | [write-eval](../skills/write-eval/SKILL.md); [task-package.md](../skills/write-eval/references/task-package.md), [harbor.md](../skills/write-eval/references/harbor.md), [verifier.md](../skills/write-eval/references/verifier.md) |
 | The probes: each package runs with an agent that does nothing, and every gating check other than a code test has to come out `unknown` | `eval check` | [Prove and review the package](../skills/write-eval/references/prove.md) |
 | The baseline: the expected result of each check is written to `baseline-expectations.json`, then the packages run on the code before the change. The adapter runs here for the first time | `run start --baseline --expect FILE` | [run-eval](../skills/run-eval/SKILL.md#the-baseline), "The baseline"; [runs.md](../skills/run-eval/references/runs.md#baseline-expectations), "Baseline expectations" and "Run records" |
 | Counterexamples, only for the lines the baseline does not prove: a line whose checks failed there as expected is, as a rule, proved by that failure. A reviewer in a fresh context writes them without reading the verifier, and `eval check` proves them | `eval review` (`reviewer_brief`), `eval check` | [review.md](../skills/write-eval/references/review.md#which-lines-need-a-counterexample), "Who reviews" and "Which lines need a counterexample" |

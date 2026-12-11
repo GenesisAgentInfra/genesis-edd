@@ -1,0 +1,94 @@
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import server
+from twins import Twins
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'src'))
+import hosted_client
+
+
+class RunnerTests(unittest.TestCase):
+    @patch.dict(os.environ,{'RUNNER_SIGNING_KEY':'k'*64})
+    def test_access(self):
+        for delta,ok in [(60,True),(-1,False)]:
+            stamp = str(int(time.time()+delta))+'.'+'a'*32
+            sig = hmac.new(b'k'*64,stamp.encode(),hashlib.sha256).hexdigest()
+            self.assertEqual(server.authorized(stamp+'.'+sig),ok)
+            self.assertFalse(server.authorized(stamp+'.'+'a'*64))
+        self.assertFalse(server.authorized(''))
+
+    def test_no_admin_or_cross_service(self):
+        twins = Twins()
+        twins.record = {'services':{'slack':{'base_path':'/slack'}},'agent_token':'agent'}
+        request = dict(service='slack',path='/chat.postMessage',method='POST',body='e30=',mime='application/json')
+        for bad in [dict(service='gmail'),dict(path='//host'),dict(path='/../owner'),dict(path='/%2e%2e/manage'),dict(path='/__standin/state')]:
+            with self.assertRaises(ValueError):
+                twins.call({**request,**bad})
+        with patch.object(twins,'request',return_value=(200,{})) as send:
+            twins.call(request)
+            send.assert_called_once_with('POST','/slack/chat.postMessage','agent',b'{}','application/json')
+        twins.sealed = True
+        with self.assertRaises(ValueError):
+            twins.call(request)
+
+    def test_failure_still_reaps_only_own_box(self):
+        job = server.Job('test')
+        box = dict(id='one',name='edd-'+job.id[:18],metadata={'genesis':job.id})
+        calls = []
+        def ib(*args,**kwargs):
+            calls.append(args)
+            if args[0]=='create':
+                return box
+            if args[0]=='exec':
+                raise RuntimeError('simulated timeout')
+            if args[0]=='ls':
+                return [dict(id='other',name='unrelated')] + ([] if any(c[0]=='rm' for c in calls) else [box])
+        with patch.object(server,'ib',ib), patch.object(server,'pack',return_value=b'x'), patch.object(server.time,'sleep'):
+            job.run(b'input')
+        self.assertIn(('rm','one','--yes'),calls)
+        self.assertEqual(job.stage,'failed')
+        self.assertTrue(job.audit['machine_deleted'])
+        self.assertIn('--delete-after',calls[0])
+        self.assertIsNone(job.vm)
+
+    def test_inspect_pages_and_confirm_deletion(self):
+        twins = Twins()
+        twins.root = '/v1/runs/test'
+        twins.record = dict(id='test',owner_token='owner')
+        with patch.object(twins,'request',side_effect=[(200,dict(events=[{}]*50,next_after=50)),
+              (200,dict(events=[{}])),(200,dict(services={})),(204,None),(404,{})]) as http:
+            result = twins.finish()
+            self.assertEqual(len(result['events']),51)
+            self.assertTrue(twins.sealed)
+            self.assertEqual(twins.destroy()['read_after_delete'],404)
+            self.assertTrue(all(c.args[2]=='owner' for c in http.call_args_list))
+
+    def test_rejects_forged_results(self):
+        for name in ('../foo','/tmp/evil','harbor/job/../../../x','link','instabox.json'):
+            with self.subTest(name=name),tempfile.TemporaryDirectory() as folder:
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf,mode='w:gz') as tar:
+                    for file,data in [(name,b'{"harbor_exit":0,"hosted":["gmail"]}'),('twins.json',b'{}')]:
+                        meta = tarfile.TarInfo(file)
+                        if file=='link':
+                            meta.type=tarfile.SYMTYPE
+                            meta.linkname='/tmp/evil'
+                        meta.size=len(data)
+                        tar.addfile(meta,io.BytesIO(data))
+                with self.assertRaises((ValueError,RuntimeError)):
+                    hosted_client.receive(buf.getvalue(),Path(folder),1,'abcd')
+
+
+if __name__=='__main__':
+    unittest.main()

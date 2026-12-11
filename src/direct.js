@@ -5,6 +5,7 @@ import path from 'node:path';
 import { baseLine } from './base.js';
 import { digest, localPath, readJSON, uncommittedArtifacts } from './project.js';
 import { frozenSpec } from './spec.js';
+import { parallelActive, withPathChoice } from './parallel.js';
 import { eddDirectory, scenarioDigest } from './eval.js';
 import { codeIdentity, codeSnapshot, ignoreRecords } from './run.js';
 import { loopPhase, loopStatus } from './loop.js';
@@ -512,6 +513,9 @@ export function startDirect(repo, name, options = {}) {
     gaps.push(...(frozen.gaps.length ? frozen.gaps : [gap('handoff_missing', 'agent', 'The change has no current export.', {}, 'spec')])
       .map(({ route, resume, ...rest }) => rest));
   }
+  if (frozen.handoff && parallelActive(repo, name, frozen.handoff.id)) {
+    gaps.push(gap('parallel_path_active', 'agent', 'The parallel eval path already owns this Spec. Continue with parallel status.'));
+  }
   if (evalLoopLive(repo, name)) {
     gaps.push(gap('eval_loop_live', 'user', 'An eval loop of this change is live. A direct loop starts once the user ends or declines it (`loop end`, `loop decline`).'));
   }
@@ -540,7 +544,17 @@ export function startDirect(repo, name, options = {}) {
     runners, runners_digest: digest(JSON.stringify(runners)), shown, consent: { by: options.by.trim(), ref: options.ref.trim() }, budget: { runs: budget },
   };
   const loop = { ...body, id: digest(JSON.stringify(body)), state: 'live', earlier };
-  saveDirect(repo, name, loop);
+  if (handoff.context.project_mode === 'new') {
+    withPathChoice(repo, name, () => {
+      if (parallelActive(repo, name, frozen.handoff.id)) throw refuse('The parallel eval path already owns this Spec.',
+        [gap('parallel_path_active', 'agent', 'Continue the selected eval path with parallel status.')]);
+      if (readDirect(repo, name)?.state === 'live') throw refuse('Another direct loop already started.',
+        [gap('direct_loop_live', 'user', 'Continue the active direct loop.')]);
+      saveDirect(repo, name, loop);
+    });
+  } else {
+    saveDirect(repo, name, loop);
+  }
   localRecords(repo, name);
   ignoreRecords(repo);
   appendDecision(eddDirectory(repo, name), { type: 'direct_start', loop: loop.id, export: loop.export.id, by: loop.consent.by, ref: loop.consent.ref, shown, budget: loop.budget, runners: Object.keys(runners) });

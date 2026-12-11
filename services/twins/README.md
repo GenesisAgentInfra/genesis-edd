@@ -1,0 +1,58 @@
+# Genesis Twins
+
+Start a short-lived, isolated copy of the shipped Slack, Gmail and Notion HTTP fixtures. Each run starts from its own seed. Reads and writes go through the same Genesis service definitions used in local EDD packages. These fixtures implement a subset of each provider's API. They do not send real messages or provide a browser UI.
+
+## Use the CLI
+
+Use Node 22+. Set `TWINS_URL` to the trusted origin. The provisioning process needs `TWINS_CREATE_KEY` from the service operator. An agent needs only the URL and agent credential returned for its run. No user login is required.
+
+```sh
+node cli.mjs catalog
+node cli.mjs create --service slack --service gmail --session demo.session.json --ttl 600
+node cli.mjs env --session demo.session.json
+node cli.mjs state --session demo.session.json
+node cli.mjs events --session demo.session.json --after 0
+node cli.mjs reset --session demo.session.json
+node cli.mjs destroy --session demo.session.json
+```
+
+Run these commands from `services/twins`. The session file is created with owner-only permissions. Keep it outside the agent sandbox. `env` prints JSON with provider URL/token environment variables suitable for the agent. Inject them through your launcher and avoid logging their values. SDKs must be configured to use the supplied base URLs. A Gmail base URL is followed by the provider's `/gmail/v1/...` path. A Slack base URL is followed directly by the method, such as `/chat.postMessage`. Existing EDD runs keep their local environment unless the caller configures the hosted endpoints and network access.
+
+Pass `--seed seed.json` at creation to replace selected collections. For example, `{"slack":{"messages":[]}}` starts with an empty message history and retains the default channels. Seeds accept data only. Fixture routes and rules are operator-owned.
+
+## HTTP API
+
+| Method and path | Credential | Result |
+| --- | --- | --- |
+| `GET /healthz`, `GET /v1/catalog` | None | Database readiness or available service names and environment keys |
+| `POST /v1/runs` | Provisioning | Create with `services`, optional `seed` and `ttl_seconds`. Returns the run ID, owner and agent tokens, relative service URLs and expiry |
+| `GET /v1/runs/{id}` | Owner | Generation, expiry and last event sequence |
+| `GET /v1/runs/{id}/state` | Owner | Current collections by service |
+| `GET /v1/runs/{id}/events?after=0&limit=20` | Owner | Ordered receipts and a pagination cursor |
+| `POST /v1/runs/{id}/reset` | Owner | Restores creation-time data and increments the generation. Earlier receipts stay readable |
+| `DELETE /v1/runs/{id}` | Owner | Removes data, receipts and both credentials |
+| `/v1/runs/{id}/services/{service}/{provider-path}` | Agent | The selected provider's simulated HTTP interface |
+
+Credentials use the HTTP Bearer scheme. Each run has two independently random tokens. Postgres stores their hashes. The owner and agent tokens grant different operations. Invalid or expired run credentials return 404. The service never opens outbound connections to providers. Send synthetic evaluation data only. The ledger retains request bodies, query parameters and responses until deletion or expiry. It omits request headers.
+
+Provider state and its receipt commit in the same PostgreSQL transaction. Calls within a run execute in sequence. Different runs can proceed independently. A failed provider lookup produces a receipt with HTTP 404. Export the state and evidence **before** destroying the run. The default TTL is one hour (range 60 seconds to 24 hours). Expired credentials stop working immediately. A background job deletes expired data in batches. Each run accepts up to 1,000 recorded provider calls, and each service has a 512 KiB state limit. The request body limit is 64 KiB.
+
+## Run locally
+
+Start a disposable PostgreSQL database and set `DATABASE_URL`. Use a randomly generated provisioning secret with at least 32 characters. Run these commands from this directory.
+
+```sh
+export TWINS_CREATE_KEY="$(openssl rand -hex 32)"
+uv sync --frozen --python 3.12
+uv run --frozen uvicorn twins.app:app --host 127.0.0.1 --port 8080
+```
+
+Use `TWINS_URL=http://127.0.0.1:8080` for the CLI. The service applies schema migrations on startup under a PostgreSQL advisory lock. For a complete contract test, point `DATABASE_URL` at a disposable local database and run `uv run --frozen python tests/run_integration.py`. This launches two API processes, exercises the CLI and cleans up its transient runs.
+
+## Deploy on Railway
+
+1. Create an API service and PostgreSQL in one Railway project environment. Reference the private Postgres `DATABASE_URL` on the API service. Configure the generated secret as `TWINS_CREATE_KEY`, set `PORT=8080`, and set the deployment health check path to `/healthz`.
+2. From this directory, run `python3 stage.py /path/to/new/build-context`. It selects only application code, pinned dependencies and the three provider definitions plus their shared engine. No credentials or evaluation data should be in the build context.
+3. Deploy that directory as the build root using `railway up /path/to/new/build-context --path-as-root --project PROJECT --environment ENV --service twins-api`. Railway builds the Dockerfile. Keep the database private. Same-environment clients can call `http://twins-api.railway.internal:8080`. Clients outside Railway need separately configured connectivity and TLS.
+
+The Docker build uses `requirements.lock` with hashes. After a dependency change, run `uv lock` and `uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file requirements.lock`. To extend the HTTP catalog, add and test a fixture in `skills/write-eval/assets/standins`, then register it in `twins/catalog.py`. Future adapters for other protocols can use the same run and evidence store.

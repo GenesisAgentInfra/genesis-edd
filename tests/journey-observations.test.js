@@ -1,0 +1,509 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { lintPart, mergeParts, newEval } from '../src/eval.js';
+import { generateFixture, planEval } from '../src/plan.js';
+import { CHANGE, readyProject, SPECS, writeSpec } from './helpers/edd.js';
+import { exportSpec } from '../src/spec.js';
+
+const assets = fileURLToPath(new URL('../skills/write-eval/assets/', import.meta.url));
+
+test('a reply about a catalog lookup needs the record returned by the service on the same journey', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'edd-catalog-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checker = path.join(assets, 'checks.py');
+  const rule = { type: 'all', rules: [
+    { type: 'read', service: 'catalog', collection: 'volumes', item: { id: 'B4', shelf: 'north' } },
+    { type: 'reply', where: { 'stdout.json.ref': { equals: 'https://library.example/B4', compare: 'resource_url' } } },
+  ] };
+  writeFileSync(path.join(root, 'checks.json'), JSON.stringify({ checks: [{ id: 'located', role: 'gating', rule }] }));
+  const prepare = [
+    'import json, pathlib, sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from standin import Service',
+    'p=pathlib.Path(sys.argv[2]); (p/"replies").mkdir()',
+    '(p/"replies/0001.json").write_text(json.dumps({"finished_at":"2099-01-01T00:00:00Z","stdout":json.dumps({"ref":"https://library.example/B4#page"})}))',
+    's=Service({"collections":{"volumes":[{"id":"B4","shelf":"north"},{"id":"B5","shelf":"south"}]},',
+    ' "routes":[{"method":"GET","path":"/books/{id}","action":"get","collection":"volumes"},',
+    ' {"method":"POST","path":"/find","action":"list","collection":"volumes","wrap":"results"}]},str(p/"services/catalog.jsonl"))',
+    's.handle("GET","/books/B5",{},b""); s.handle("GET","/missing",{},b""); s.handle("POST","/find",{},b"")',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', prepare, assets, root]);
+  const run = () => {
+    execFileSync('python3', [checker, '--checks', path.join(root, 'checks.json'), '--evidence', root,
+      '--out', root, '--rows', path.join(root, 'rows')]);
+    return JSON.parse(readFileSync(path.join(root, 'nearmiss.json'))).checks.located;
+  };
+  const proved = run();
+  assert.equal(proved.real, 'pass');
+  assert.ok(proved.mutations.length > 0 && proved.mutations.every((m) => m.expect === m.got));
+  const timeline = JSON.parse(readFileSync(path.join(root, 'behavior.json')));
+  assert.deepEqual(timeline.services.catalog.map((r) => r.status), [200, 404, 200]);
+  assert.equal(timeline.invocations.length, 1);
+  const ledger = path.join(root, 'services/catalog.jsonl');
+  const records = readFileSync(ledger, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const replace = (items) => writeFileSync(ledger, items.map((r) => JSON.stringify(r) + '\n').join(''));
+  for (const altered of [[], records.slice(0, 2), [{ ...records[2], time: '2100-01-01T00:00:00Z' }], [{ ...records[2], operation: 'create' }],
+    [{ ...records[2], response: [{ id: 'B4', shelf: 'south' }, { id: 'B5', shelf: 'north' }] }]]) {
+    replace(altered);
+    assert.equal(run().real, 'fail');
+  }
+  // A worker may express acceptable outputs as alternatives over the same recorded answer.
+  const expected = rule.rules[1];
+  const nested = { type: 'all', rules: [rule.rules[0], { type: 'any', rules: [expected,
+    { ...expected, where: { 'stdout.json.ref': 'alternate edition' } }] }] };
+  writeFileSync(path.join(root, 'checks.json'), JSON.stringify({ checks: [{ id: 'located', role: 'gating', rule: nested }] }));
+  replace(records);
+  assert.equal(run().real, 'pass');
+  replace([{ ...records[2], time: '2100-01-01T00:00:00Z' }]);
+  assert.equal(run().real, 'fail');
+  rmSync(ledger);
+  assert.equal(run().real, 'unknown');
+});
+
+test('absence needs evidence of the selected business step on every passing alternative', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-absence-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const journey = path.join(repo, 'journey');
+  for (const subdir of ['tests', 'parts']) mkdirSync(path.join(journey, subdir), { recursive: true });
+  const check = { id: 'reserved', role: 'gating', intent: 'reserve' };
+  const absence = { type: 'no_effect', service: 'catalog', method: 'DELETE' };
+  const reply = { type: 'reply', record: { where: { stdin: { mentions: 'reserve' } } }, where: { exit_status: 0 } };
+  const accepted = { ...reply, where: { ...reply.where, 'stdout.json.state': { equals: 'reserved' } } };
+  const merge = (observation, current = true) => {
+    writeFileSync(path.join(journey, 'tests/checks.json'), JSON.stringify({
+      schema_version: '1.2', behavior_evidence: current, checks: [check], fixtures: [],
+    }));
+    writeFileSync(path.join(journey, 'parts/1.json'), JSON.stringify({
+      rules: { reserved: { type: 'all', rules: [absence, observation] } },
+    }));
+    return mergeParts(repo, journey).problems;
+  };
+  assert.match(merge(reply)[0].text, /absence alone/);
+  assert.match(merge({ type: 'any', rules: [accepted, reply] })[0].text, /absence alone/);
+  assert.deepEqual(merge(accepted), []);
+  assert.deepEqual(merge(reply, false), []);
+});
+
+test('a fresh read belongs to the selected invocation, including its time boundaries', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'edd-invocation-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const evidence = { seq: 1, status: 200, operation: 'list', collection: 'books', response: [{ id: 'r7' }] };
+  const when = (seconds) => `2030-01-01T00:00:${seconds}.000Z`;
+  for (const sub of ['replies', 'services']) mkdirSync(path.join(root, sub));
+  for (const [i, start, end] of [[1, '01', '03'], [2, '05', '07']]) {
+    writeFileSync(path.join(root, 'replies', `000${i}.json`), JSON.stringify({ started_at: when(start), finished_at: when(end) }));
+  }
+  const rule = { type: 'read', record: 2, service: 'library', collection: 'books', item: { id: 'r7' } };
+  const file = path.join(root, 'checks.json');
+  writeFileSync(file, JSON.stringify({ checks: [{ id: 'lookup', role: 'gating', rule }] }));
+  for (const [at, expected] of [['02', 'fail'], ['05', 'pass'], ['07', 'pass'], ['08', 'fail']]) {
+    writeFileSync(path.join(root, 'services/library.jsonl'), JSON.stringify({ ...evidence, time: when(at) }) + '\n');
+    execFileSync('python3', [path.join(assets, 'checks.py'), '--checks', file, '--evidence', root, '--out', root, '--rows', path.join(root, 'rows')]);
+    assert.equal(JSON.parse(readFileSync(path.join(root, 'nearmiss.json'))).checks.lookup.real, expected);
+  }
+});
+
+test('a fixed caller case survives planning and its proof cannot invent another invocation', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  const journey = path.join(root, 'evals', 'journey');
+  const kit = path.join(repo, '.genesis', 'edd', 'harness');
+  const format = { instruction: 'lookup R7', world: 'R7 is reserved', expected: 'return its status', desktop: true };
+  const file = path.join(repo, 'case.json');
+  writeFileSync(file, JSON.stringify(format));
+  const options = { journey: true, caseFile: 'case.json' };
+  assert.ok(newEval(repo, CHANGE, { journey: true, caseBrief: true }).success_path.length);
+  newEval(repo, CHANGE, options);
+  newEval(repo, CHANGE, options);
+  assert.equal(readFileSync(path.join(journey, 'instruction.md'), 'utf8'), 'lookup R7\n');
+  writeFileSync(file, JSON.stringify({ ...format, instruction: 'lookup other' }));
+  assert.throws(() => newEval(repo, CHANGE, options), /different case/);
+  const manifest = path.join(kit, 'harness.json');
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest)), stdin_mode: 'lines' }));
+  mkdirSync(path.join(kit, 'environment'), { recursive: true });
+  writeFileSync(path.join(kit, 'environment/record.py'), readFileSync(path.join(assets, 'record.py')));
+  planEval(repo, CHANGE);
+  assert.match(readFileSync(path.join(journey, 'environment/docker-compose.yaml'), 'utf8'), /DISPLAY:/);
+  mkdirSync(path.join(journey, 'parts'), { recursive: true });
+  writeFileSync(path.join(journey, 'parts/1.json'), JSON.stringify({ instruction: 'lookup R8' }));
+  assert.ok(mergeParts(repo, journey).problems.some((issue) => issue.text.includes('complete caller input')));
+  const checksFile = path.join(journey, 'tests/checks.json');
+  const checks = JSON.parse(readFileSync(checksFile));
+  checks.checks = [{ id: 'status', role: 'gating', rule: { type: 'reply', record: { where: { stdin: { mentions: 'R8' } } }, where: { exit_status: 0 } } }];
+  writeFileSync(checksFile, JSON.stringify(checks));
+  assert.deepEqual(generateFixture(repo, CHANGE, journey).unsatisfied.map((issue) => issue.check), ['status']);
+  checks.checks[0].rule.record.where.stdin.mentions = 'R7';
+  writeFileSync(checksFile, JSON.stringify(checks));
+  assert.deepEqual(generateFixture(repo, CHANGE, journey).unsatisfied, []);
+  assert.match(readFileSync(path.join(journey, 'tests/fixtures/journey.sh'), 'utf8'), /lookup R7/);
+});
+
+test('the environment brief preserves the frozen prerequisites of every group in a shared journey', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2')
+    .replace('- **WHEN** 报告提交返回失败', '- **GIVEN** Report A has an invalid attachment\n- **WHEN** 报告提交返回失败')
+    .replace('- **WHEN** 报告提交返回成功', '- **GIVEN** Report B has a valid attachment\n- **WHEN** 报告提交返回成功'));
+  exportSpec(repo, CHANGE);
+  writeFileSync(path.join(repo, 'case.json'), JSON.stringify({
+    instruction: 'Submit the batch', world: 'Two reports', expected: 'Report submission results', services: ['web'],
+  }));
+  newEval(repo, CHANGE, { journey: true, caseFile: 'case.json' });
+  const kit = path.join(repo, '.genesis/edd/harness/harness.json');
+  const harness = JSON.parse(readFileSync(kit, 'utf8'));
+  writeFileSync(kit, JSON.stringify({ ...harness, standin_image: 'python@sha256:' + '1'.repeat(64) }));
+  planEval(repo, CHANGE, { groupSize: 1 });
+  const world = readFileSync(path.join(root, 'briefs/worker-world-journey.md'), 'utf8');
+  assert.match(world, /GIVEN Report A has an invalid attachment/);
+  assert.match(world, /GIVEN Report B has a valid attachment/);
+});
+
+test('a separately authored world cannot let another part pass discovery from an echo', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-shared-lookup-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const journey = path.join(repo, 'journey');
+  for (const folder of ['tests', 'parts']) mkdirSync(path.join(journey, folder), { recursive: true });
+  const checks = { schema_version: '1.2', behavior_evidence: true,
+    journey_case: { instruction: 'Locate volume R7', world: 'The library has R7', expected: 'Return its shelf' },
+    checks: [{ id: 'shelf', role: 'gating', evidence: 'reply' }], fixtures: [] };
+  writeFileSync(path.join(journey, 'tests/checks.json'), JSON.stringify(checks));
+  const standins = path.join(repo, '.genesis', 'edd', 'harness', 'standins');
+  mkdirSync(standins, { recursive: true });
+  writeFileSync(path.join(standins, 'library.json'), JSON.stringify({ collections: { volumes: [] }, routes: [] }));
+  writeFileSync(path.join(journey, 'parts/world.json'), JSON.stringify({ seed: { library: { volumes: [{ id: 'R7' }] } } }));
+  const file = path.join(journey, 'parts/1.json');
+  const reply = { type: 'reply', record: 1, where: { 'stdout.json.shelf': 'north' } };
+  writeFileSync(file, JSON.stringify({ rules: { shelf: reply } }));
+  assert.ok(mergeParts(repo, journey).problems.some((entry) => entry.text.includes('positive service observation')));
+  writeFileSync(path.join(repo, '.genesis/edd/harness/harness.json'), JSON.stringify({ stdin_mode: 'lines' }));
+  const bound = { ...checks, journey_case: { ...checks.journey_case, instruction: 'Locate R7\nThe shelf is north' } };
+  writeFileSync(path.join(journey, 'tests/checks.json'), JSON.stringify(bound));
+  writeFileSync(file, JSON.stringify({ rules: { shelf: reply }, reply_only: { shelf: 'The shelf is north' } }));
+  assert.ok(mergeParts(repo, journey).problems.some((entry) => entry.text.includes('positive service observation')));
+  writeFileSync(file, JSON.stringify({ rules: { shelf: { ...reply, record: 2 } }, reply_only: { shelf: 'The shelf is north' } }));
+  assert.deepEqual(mergeParts(repo, journey).problems, []);
+  writeFileSync(path.join(journey, 'tests/checks.json'), JSON.stringify(checks));
+  const preloaded = { type: 'state', service: 'library', collection: 'volumes', key: 'R7' };
+  writeFileSync(file, JSON.stringify({ rules: { shelf: { type: 'all', rules: [preloaded, reply] } } }));
+  assert.ok(mergeParts(repo, journey).problems.some((entry) => entry.text.includes('positive service observation')));
+  writeFileSync(file, JSON.stringify({ rules: { shelf: { type: 'all', rules: [
+    { type: 'read', service: 'library', collection: 'volumes', item: { id: 'R7' }, record: 1 }, reply,
+  ] } } }));
+  assert.deepEqual(mergeParts(repo, journey).problems, []);
+  writeFileSync(path.join(journey, 'parts/world.json'), JSON.stringify({ seed: {}, rules: { shelf: reply } }));
+  assert.ok(mergeParts(repo, journey).problems.some((entry) => entry.text.includes('initial service seed')));
+});
+
+test('a simulated reading list can expand the authors of its returned books', () => {
+  const program = [
+    'import sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from standin import Service',
+    'from checks import judge_read, misses_read',
+    'route = {"action":"list","method":"GET","path":"/books","collection":"books","match":{"shelf":"query.shelf"},',
+    '         "related":{"collection":"authors","from":"author_id"},"each":{"title":"{item.title}"},"body":{"books":"{items}","authors":"{related}"}}',
+    'service = Service({"routes":[route],"collections":{"books":[{"title":"A","author_id":"a","shelf":"north"},{"title":"B","author_id":"b","shelf":"south"}],',
+    '                  "authors":[{"id":"a","name":"Ali"},{"id":"b","name":"Bo"}]}}, None)',
+    'status, answer, headers = service.handle("GET","/books?shelf=north",{},b"")',
+    'assert status == 200 and answer == {"books":[{"title":"A"}],"authors":[{"id":"a","name":"Ali"}]}, answer',
+    'assert service.ledger[-1]["primary_response"] == {"books":[{"title":"A"}],"authors":[]}',
+    'evidence = {"services":{"library":{"ledger":service.ledger}}}',
+    'author = {"service":"library","collection":"authors","item":{"id":"a","name":"Ali"}}',
+    'assert judge_read(author, evidence)[0] == "pass"',
+    'assert judge_read(author, misses_read(author, evidence)[0][2])[0] == "fail"',
+    'assert judge_read({**author,"collection":"books"}, evidence)[0] == "fail"',
+    'assert judge_read({**author,"item":{"id":"b"}}, evidence)[0] == "fail"',
+    'route["body"] = {"books":"{items}"}',
+    'service.handle("GET","/books?shelf=north",{},b"")',
+    'evidence["services"]["library"]["ledger"] = service.ledger[-1:]',
+    'assert judge_read(author, evidence)[0] == "fail"',
+    'route = {"action":"get","path":"/books/{id}","collection":"books","related":route["related"],',
+    '         "body":{"book":"{item}","includes":{"writers":"{related}"}}}',
+    'service = Service({"routes":[route],"collections":{"books":[{"id":"A","author_id":"a"}],"authors":[{"id":"a","name":"Ali"}]}})',
+    'service.handle("GET","/books/A",{},b"")',
+    'evidence["services"]["library"]["ledger"] = service.ledger',
+    'assert judge_read(author, evidence)[0] == "pass"',
+    'assert judge_read({**author,"collection":"books"}, evidence)[0] == "fail"',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', program, assets]);
+});
+
+test('a later service update does not retroactively alter a recorded read', () => {
+  const program = [
+    'import sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from standin import Service',
+    'routes = [{"action":action,"method":method,"path":"/books/{id}","collection":"books"} for action,method in [("get","GET"),("update","PATCH")]]',
+    'service = Service({"routes":routes,"collections":{"books":[{"id":"B1","status":"reserved"}]}})',
+    'service.handle("GET","/books/B1",{},b"")',
+    'service.handle("PATCH","/books/B1",{"content-type":"application/json"},b\'{"status":"returned"}\')',
+    'assert service.state["books"][0]["status"] == "returned"',
+    'assert service.ledger[0]["response"]["status"] == "reserved"',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', program, assets]);
+});
+
+test('manual review sees only explicitly selected service body fields', () => {
+  const program = [
+    'import sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from checks import behavior_log',
+    'request = {"seq":4,"status":200,"headers":{"authorization":"hidden"},"body":{"message":{"text":"review item R7"},"other":"private"}}',
+    'e = {"services":{"messaging":{"ledger":[request]}},"replies":[]}',
+    'plain = behavior_log(e)["services"]["messaging"][0]',
+    'assert "observed" not in plain and "headers" not in plain and "body" not in plain',
+    'row = behavior_log(e, {"messaging":["body.message.text","headers.authorization","body"]})["services"]["messaging"][0]',
+    'assert row["observed"] == {"body.message.text":"review item R7"} and row["seq"] == 4',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', program, assets]);
+});
+
+test('partial observations retain the actual message for a human verdict and never become a business pass', () => {
+  const program = [
+    'import sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from checks import journey_behavior',
+    'rule = {"type":"effect","method":"POST","service":"desk","path":"/messages","where":{"body.to":"operator"}}',
+    'manual = {"then":"The request explains the delay","reason":"Read the operator message","observation":rule,"receipts":{"desk":["body.text"]}}',
+    'spec = {"journey":[{"manual":[manual]}]}',
+    'msg = {"seq":1,"method":"POST","path":"/messages","status":200,"body":{"to":"operator","text":"Update","private":"secret"}}',
+    'e = {"services":{"desk":{"ledger":[msg]}},"replies":[]}',
+    'result = journey_behavior(spec,e,None)',
+    'assert result["manual_observations"][0]["observation"] == "matched", result',
+    'assert result["services"]["desk"][0]["observed"] == {"body.text":"Update"}',
+    'msg["body"]["to"]="elsewhere"',
+    'assert journey_behavior(spec,e,None)["manual_observations"][0]["observation"] == "not_matched"',
+    'assert journey_behavior(spec,e,"missing")["manual_observations"][0]["observation"] == "unknown"',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', program, assets]);
+});
+
+test('authoring helpers select protocol defaults and materialize scoped observations atomically', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-author-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const kit = path.join(repo, '.genesis/edd/harness/standins');
+  mkdirSync(kit, { recursive: true });
+  writeFileSync(path.join(kit, 'library.json'), JSON.stringify({ collections: {
+    books: [{ id: 'sample', binding: 'cloth', title: 'sample title' }],
+  } }));
+  const script = [
+    'import pathlib, sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from authoring import discovered, reply, sample, save_part',
+    'row = dict(sample("library", "books", "binding"), id="B4")',
+    'rule = discovered(2, [("library", "books", row)], reply(2, {"stdout.json.id": "B4"}))',
+    'p = pathlib.Path("parts/1.json"); save_part(p, {"rules": {"c1": rule}})',
+    'try: save_part(p, {"invalid": float("nan")})',
+    'except ValueError: pass',
+    'assert list(p.parent.iterdir()) == [p]',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', script, path.resolve(assets, '../scripts')], { cwd: repo });
+  const { rules } = JSON.parse(readFileSync(path.join(repo, 'parts/1.json')));
+  assert.deepEqual(rules.c1, { type: 'all', rules: [
+    { type: 'read', service: 'library', collection: 'books', item: { id: 'B4', binding: 'cloth' }, record: 2 },
+    { type: 'reply', record: 2, where: { 'stdout.json.id': 'B4' } },
+  ] });
+});
+
+test('a fixed format named in the frozen requirement needs only its recorded output', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  const statement = 'Reports MUST use the ATLAS format.';
+  const result = 'The format is ATLAS';
+  writeSpec(repo, SPECS.example.replace('revision: 1', 'revision: 2')
+    .replace(/^.* MUST .*$/m, statement).replace(/(- \*\*THEN\*\* ).+/, '$1' + result));
+  exportSpec(repo, CHANGE);
+  writeFileSync(path.join(repo, 'case.json'), JSON.stringify({
+    instruction: 'Export a report', world: 'A catalog contains books', expected: 'Report the format',
+  }));
+  newEval(repo, CHANGE, { journey: true, caseFile: 'case.json' });
+  const journey = path.join(root, 'evals/journey');
+  const checksFile = path.join(journey, 'tests/checks.json');
+  const checks = JSON.parse(readFileSync(checksFile));
+  const check = checks.checks.find((entry) => entry.then === result);
+  Object.assign(check, { evidence: 'reply', reply_fields: ['format'] });
+  writeFileSync(checksFile, JSON.stringify(checks));
+  const kit = path.join(repo, '.genesis/edd/harness/standins');
+  mkdirSync(kit, { recursive: true });
+  writeFileSync(path.join(kit, 'catalog.json'), JSON.stringify({ collections: { books: [] }, routes: [] }));
+  mkdirSync(path.join(journey, 'parts'), { recursive: true });
+  writeFileSync(path.join(journey, 'parts/world.json'), JSON.stringify({ seed: { catalog: { books: [{ id: 'B4' }] } } }));
+  const attempt = (value) => {
+    writeFileSync(path.join(journey, 'parts/1.json'), JSON.stringify({
+      rules: { [check.id]: { type: 'reply', record: 1, where: { 'stdout.json.format': value } } },
+      reply_only: { [check.id]: { spec_literal: value } },
+    }));
+    return mergeParts(repo, journey).problems;
+  };
+  assert.deepEqual(attempt('ATLAS'), []);
+  assert.ok(attempt('B4').some((entry) => entry.text.includes('positive service observation')));
+  const observation = { type: 'reply', record: 1, where: { 'stdout.json.format': 'ATLAS' } };
+  const partial = { check: check.id, reason: 'Inspect the report presented to the reader.', observation,
+    receipts: { catalog: ['body.title'] } };
+  const part = path.join(journey, 'parts/1.json');
+  writeFileSync(part, JSON.stringify({ manual: [partial] }));
+  assert.deepEqual(mergeParts(repo, journey).problems, []);
+  const retainedRule = { ...partial, observation: 'rule' };
+  writeFileSync(part, JSON.stringify({ rules: { [check.id]: observation }, manual: [retainedRule] }));
+  assert.deepEqual(mergeParts(repo, journey).problems, []);
+  const saved = JSON.parse(readFileSync(checksFile));
+  assert.ok(!saved.checks.some((entry) => entry.id === check.id));
+  assert.deepEqual(saved.journey.flatMap((step) => step.manual ?? []).find((line) => line.check === check.id),
+    { then: result, ...partial });
+  writeFileSync(part, JSON.stringify({ manual: [{ check: check.id, reason: 'Inspect the delivered report.' }] }));
+  assert.deepEqual(mergeParts(repo, journey).problems, []);
+  const replaced = JSON.parse(readFileSync(checksFile)).journey.flatMap((step) => step.manual ?? []);
+  assert.ok(!Object.hasOwn(replaced.find((line) => line.check === check.id), 'observation'));
+  assert.deepEqual(attempt('ATLAS'), []);
+});
+
+test('review submission retains the original rule and detects a changed initial world', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-reviewed-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const script = [
+    'import pathlib, sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'from authoring import review_parts, submit_review, save_part',
+    'import json',
+    'part=pathlib.Path("change/evals/journey/parts/1.json"); world=part.with_name("world.json")',
+    'answer=pathlib.Path("change/review/1.json")',
+    'save_part(part, {"rules":{"c1":{"type":"reply","where":{"exit_status":0}}}})',
+    'save_part(world, {"seed":{}}); save_part(answer, {"spec":"unchanged","lines":[{"then":"Explain the fee","verdict":None}]})',
+    'review_parts(part,world); save_part(world, {"seed":{},"changed":True})',
+    'try: submit_review(part, answer, ["faithful"])',
+    'except ValueError: pass',
+    'else: raise AssertionError("stale materials accepted")',
+    'review_parts(part,world)',
+    'submit_review(part,answer,[("not_observable","Read the explanation")], {"c1":{"reason":"Read the explanation"}})',
+    'assert json.loads(part.read_text())["manual"][0]["observation"]=="rule"',
+    'review=json.loads(answer.read_text()); assert review["review"]["origin"]=="review" and len(review["review"]["inputs"])==2',
+    'assert review["lines"][0]["verdict"]=="not_observable"',
+  ].join('\n');
+  execFileSync('python3', ['-B', '-c', script, path.resolve(assets, '../scripts')], { cwd: repo });
+});
+
+test('relative priority and identity inspect a single returned row regardless of unrelated items', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'edd-book-order-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = [
+    'import json,sys',
+    'sys.path.insert(0,sys.argv[1])',
+    'from checks import holds, judge_reply, misses_reply',
+    'a={"id":"A","shelf":"new"}; b={"id":"B","shelf":"used"}; extra={"id":"C"}',
+    'cond={"row":a,"before":{"id":"B"}}',
+    'assert holds([extra,a,b],cond) and holds([extra,a],cond)',
+    'assert not holds([extra,b,a],cond) and not holds([{"id":"A"},{"shelf":"new"}],cond)',
+    'assert not holds(None,cond) and not holds([],cond)',
+    'rule={"type":"reply","where":{"stdout.json.books":cond}}',
+    'evidence={"replies":[{"stdout":{"json":{"books":[extra,a,b]}}}]}',
+    'assert judge_reply(rule,evidence)[0]=="pass"',
+    'for name, expected, changed in misses_reply(rule,evidence): assert judge_reply(rule,changed)[0]==expected, name',
+  ].join('\n');
+  execFileSync('python3', ['-c', script, assets], { cwd: root });
+});
+
+test('the shared journey handoff runs the pinned proof once and preserves a refused confirmation', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'edd-handoff-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const review = path.join(project, '.genesis/edd/library/review');
+  mkdirSync(review, { recursive: true });
+  writeFileSync(path.join(review, '1.json'), JSON.stringify({ review: { origin: 'review', inputs: { '1.json': 'digest' } }, lines: [{ verdict: 'faithful' }] }));
+  const source = fileURLToPath(new URL('../skills/write-eval/scripts/finish.mjs', import.meta.url));
+  const finish = path.join(root, 'finish.mjs');
+  writeFileSync(finish, readFileSync(source));
+  writeFileSync(path.join(root, 'run.mjs'), [
+    "import { appendFileSync } from 'node:fs';",
+    "const [, , , step] = process.argv; appendFileSync('commands', step + '\\n');",
+    "const replies = {sync:{problems:[]},validate:{valid:true},review:{origin:'review',lines:1,answered:1},check:{passed:true},confirm:{error:'owner decision'}};",
+    "console.log(JSON.stringify(replies[step])); if (step === 'confirm') process.exitCode = 2;",
+  ].join('\n'));
+  assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' }), /owner decision/);
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\nvalidate\ncheck\nreview\nconfirm\n');
+  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'check.out'))), { passed: true });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'confirm.out'))), { error: 'owner decision' });
+});
+
+test('the read receipt for a projected feed includes only the source fields sent in filtered results', () => {
+  execFileSync('python3', ['-c', `
+import sys
+sys.path.insert(0, sys.argv[1])
+from standin import Service
+from checks import judge_read, misses_read
+route = {"path":"/feed", "action":"list", "collection":"books", "match":{"shelf":"query.shelf"},
+         "each":{"url":"/book/{item.id}", "title":"{item.label}"}, "body":{"results":"{items}"}}
+for publish in (True, False):
+    if not publish:
+        route["body"]={"results":[]}
+    service=Service({"routes":[route],"collections":{"books":[
+        {"id":"a","label":"A","shelf":"east","unseen":1},{"id":"b","label":"B","shelf":"west"}]}})
+    service.handle("GET","/feed?shelf=east",{},b"")
+    evidence={"services":{"catalog":{"ledger":service.ledger}}}
+    rule={"type":"read","service":"catalog","collection":"books","item":{"id":"a","label":"A"}}
+    assert judge_read(rule,evidence)[0]==("pass" if publish else "fail")
+    for wrong in [{"id":"b"},{"unseen":1},{"id":"a","label":"B"}]:
+        assert judge_read({**rule,"item":wrong},evidence)[0]=="fail"
+    if publish:
+        assert judge_read(rule,misses_read(rule,evidence)[0][2])[0]=="fail"
+`, assets]);
+});
+
+test('review flags a priority selector shared by two different entities in the same reply', () => {
+  const scripts = fileURLToPath(new URL('../skills/write-eval/scripts/', import.meta.url));
+  execFileSync('python3', ['-c', `
+import sys
+sys.path.insert(0, sys.argv[1])
+from authoring import ambiguous_rows, reply_rows
+ranks=reply_rows(1,"stdout.json.books",[{"title":"Atlas"}],before={"title":"Index"})
+identities=reply_rows(1,"stdout.json.books",[{"title":"Atlas","edition":"UK"},{"title":"Atlas","edition":"US"}])
+assert [row["check"] for row in ambiguous_rows({"priority":ranks, "editions":identities})]==["priority"]
+ranks["rules"][0]["record"]=2
+assert not list(ambiguous_rows({"priority":ranks,"editions":identities}))
+`, scripts]);
+});
+
+test('authoring a set of linked resources accepts fragments and explicit aliases, without ignoring a changed query or missing source', () => {
+  const scripts = fileURLToPath(new URL('../skills/write-eval/scripts/', import.meta.url));
+  execFileSync('python3', ['-c', `
+import sys
+sys.path[:0]=sys.argv[1:]
+from authoring import reply_resources
+from checks import judge_all, misses_all
+a="https://library.example/catalog?edition=2"
+b="https://library.example/reservations"
+rule=reply_resources(1,"stdout.json.items.*.url",[a,[b,b+"/"]])
+def evidence(urls):
+    return {"replies":[{"stdout":{"json":{"items":[{"url":url} for url in urls]}}}]}
+correct=evidence([b+"/",a+"#details"])
+assert judge_all(rule,correct)[0]=="pass"
+assert judge_all(rule,evidence([b,a+"0"]))[0]=="fail"
+assert judge_all(rule,evidence([a]))[0]=="fail"
+for name,expected,changed in misses_all(rule,correct):
+    assert judge_all(rule,changed)[0]==expected, name
+`, scripts, assets]);
+});
+
+test('relative order can disambiguate a label only with identities checked on the same declared array and invocation', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'edd-ranked-identity-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const journey = path.join(root, '.genesis/edd/library/evals/journey');
+  for (const folder of ['tests', 'parts']) mkdirSync(path.join(journey, folder), { recursive: true });
+  const title = 'Atlas';
+  const row = { title, edition: 'West' };
+  const rank = { type: 'reply', record: 1, where: { 'stdout.json.books': { row, before: { title: 'Map' } } } };
+  const check = (id, fields) => ({ id, role: 'gating', evidence: 'reply', reply_fields: fields });
+  const verify = (record, identity, keys = ['books.0.title', 'books.0.edition']) => {
+    const checks = [check('rank', ['books.0.title']), check('identify', keys)];
+    writeFileSync(path.join(journey, 'tests/checks.json'), JSON.stringify({ schema_version: '1.2', checks, fixtures: [] }));
+    const identify = { type: 'reply', record, where: { 'stdout.json.books': { row: identity } } };
+    writeFileSync(path.join(journey, 'parts/1.json'), JSON.stringify({ rules: { rank, identify } }));
+    return lintPart(root, 'library', '1').problems.filter((p) => p.check === 'rank');
+  };
+  assert.deepEqual(verify(1, row), []);
+  assert.match(verify(2, row)[0].text, /rule_field_unknown/);
+  assert.match(verify(1, { title, edition: 'East' })[0].text, /rule_field_unknown/);
+  assert.match(verify(1, row, ['books.0.title'])[0].text, /rule_field_unknown/);
+});

@@ -78,15 +78,17 @@ The kinds of run, their flags and what refuses them:
    yet seen of the Spec export's `must_show` goes first). It holds each line
    with its scenario's GIVEN and WHEN, checks, verdict and proof;
    `must_decide`; the run plan with the tier and its reasons, the estimate,
-   the budget and the cost cap, and `open_network` in it; `dependencies`,
-   `adapters`, `rebound` and `carried`, `code_checks`, `judge_checks`, `then_groups`,
+   the budget and the cost cap, and `open_network` in it; `dependencies`
+   with how each live one is reached (`access`), `adapters`, `rebound` and
+   `carried`, `code_checks`, `judge_checks`, `then_groups`,
    `recorded_choices` and `ledger`. The wording and how many messages it
    takes are yours. Give your own estimate of what `run_plan.not_counted`
    names.
 3. Ask one closed question: whether the user confirms the checks and the run
    plan, and whether implementing starts right after. Ask for each decision
-   that is the user's (the number of attempts, a judge made gating, a weaker
-   or stronger check accepted) in the same question.
+   that is the user's (the number of attempts, the access to each live
+   dependency that `external_access` lists, a judge made gating, a weaker or stronger
+   check accepted) in the same question.
 4. After the user's own words, record them:
 
    ```sh
@@ -125,12 +127,18 @@ of `eval confirm`, what it refuses and what `confirmed.json` keeps:
   approval: `--approved-by NAME --ref REF`.
 - Host variables reach Harbor only with the user's consent:
   `--allow-env NAME[,NAME]` for the names they allowed, `--yes` for all. A
-  suggested command never carries either.
+  run in which a package with a live dependency would go without a
+  credential it needs is refused (`live_env_withheld`) unless the user says
+  to run without it, `--without-env NAME[,NAME]`; such a run is never a pass
+  and cannot be accepted. A suggested command never carries any of the
+  three.
   [references/runs.md](references/runs.md#runs-and-what-refuses-them) says
   what is declared, passed and refused.
 - Report every check with its before and after result, its passes out of
   its attempts, and which kind of evidence stands behind the verdict; only
-  gating checks decide it. Say what the run took from `usage`: its minutes
+  gating checks decide it. Name every check an outside service blocked,
+  with its cause (`blocked_checks`): it is unknown, never a code failure
+  or a pass. Say what the run took from `usage`: its minutes
   and, when the adapter reported them, cost and tokens; a figure it did not
   report is `null`, unknown and never 0. Say which packages ran and which
   did not (`skipped`, `not_run`). Read the case's `logs/` and
@@ -150,6 +158,11 @@ refuses a CLI inside the project it judges (`runtime_inside_project`, owner
 user, layer machine). When a `LOCAL.md` sits beside this file, read it too:
 it may add instructions; it cannot override the Rules at the end of this
 file.
+
+Installing Genesis EDD also installs Genesis Map, a separate and optional
+tool, once. When a result's `must_show` has `map_tool`, tell the user its
+`message`; no command here needs Genesis Map
+([references/runs.md](references/runs.md#the-cli)).
 
 Every command prints JSON and takes `--repo <app>`. A refusal prints
 `{ error, code, gaps[, must_show] }` and exits 1. Each gap has a `code`, an
@@ -191,7 +204,9 @@ looks wrong or a field is not clear from its name.
 - **Expectations come from the change**, not from a first run: read the code
   before the change, or ask the user.
 - **`unknown` is missing evidence**, not a failure: the adapter, the
-  environment or the machine kept the scenario from happening or being read.
+  environment or the machine kept the scenario from happening or being read,
+  or an outside service blocked it (`blocked_checks`): fix the access, not
+  the code.
 - **A check that fails in one attempt fails.** Failures of the same code,
   packages, agent and model add up across runs, and a later pass never
   cancels one.
@@ -238,8 +253,8 @@ The rest, with unstable baselines and the order of steps:
   against the application outside the CLI by hand either:
   `run start --trial` is the recorded way to look, and the user sees it at
   confirmation.
-- Never pass `--yes` or `--allow-env` without the user's consent to the host
-  variables they pass. A model run costs money: `--approved-by` and `--ref`
+- Never pass `--yes`, `--allow-env` or `--without-env` without the user's
+  consent to the host variables they pass or go without. A model run costs money: `--approved-by` and `--ref`
   record the user's own approval, never yours.
 - Run `eval confirm` only after the user's own words, with `--by` and `--ref`
   naming them and where they said it. Never confirm for them, and never
@@ -248,9 +263,9 @@ The rest, with unstable baselines and the order of steps:
   reviewer's note. Never suggest accepting a weaker check to save work.
 - When you propose a change to a package or a verifier, tell the user what is
   wrong, the evidence, and which checks failed before.
-- Never report a baseline, test, run or result that did not happen. `unknown`
-  and a blocked execution are never a business failure. Meeting a requirement
-  and showing an improvement are separate claims: "improved" needs a baseline
+- Never report a baseline, test, run or result that did not happen. `unknown`,
+  a blocked check and a blocked execution are never a business failure.
+  Meeting a requirement and showing an improvement are separate claims: "improved" needs a baseline
   in which that check failed.
 - A package that was not run has no result on this code. Never report an
   earlier run's result as this code's result unless that run ran this very
