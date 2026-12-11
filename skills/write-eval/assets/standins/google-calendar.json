@@ -5,6 +5,7 @@
   "headers": {
     "authorization": "Bearer genesis-test-google-calendar"
   },
+  "seed_protocol": "google-calendar",
   "collections": {
     "calendars": [
       {

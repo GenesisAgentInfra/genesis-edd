@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -80,6 +80,7 @@ def run():
         google_sheets(provider)
         google_slides(provider)
         google_drive(provider)
+        directory(provider)
         def drive(method, path="", data=None, status=200):
             return provider("google-drive", method, "/drive/v3/files"+path, status, data)
         listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]
@@ -98,6 +99,17 @@ def run():
             assert row.get("properties",row)["title"]=="Edited in Drive"
             drive("DELETE","/"+identity,status=204)
             provider(svc,"GET",api+identity,404,None)
+        calendar_path="/calendar/v3/calendars/primary/events"
+        meeting={"summary":"Meeting", "start":{"dateTime":"2030-01-15T17:00:00Z"},
+                 "end":{"dateTime":"2030-01-15T18:00:00Z"},
+                 "conferenceData":{"createRequest":{"requestId":"test","conferenceSolutionKey":{"type":"hangoutsMeet"}}}}
+        added=provider("google-calendar","POST",calendar_path+"?conferenceDataVersion=1",200,meeting)
+        code=added["conferenceData"]["conferenceId"]
+        room=provider("google-meet","GET","/v2/spaces/"+code,200,None)
+        assert room["meetingUri"]==added["hangoutLink"]
+        records=provider("google-meet","GET","/v2/conferenceRecords",200,None)
+        assert records["conferenceRecords"]==[]
+        provider("google-calendar","DELETE",calendar_path+"/"+added["id"],204,None)
         slack_mcp(provider)
         evidence = client.finish()
         assert len(evidence['events'])==len(client.statuses) and len(client.statuses)>45

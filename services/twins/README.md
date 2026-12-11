@@ -47,6 +47,8 @@ Provider state and its receipt commit in the same PostgreSQL transaction. Calls 
 | `notion` | `/v1` | Search, page writes and database queries against seeded schemas. |
 | `slack` | `/` | Web API calls such as `chat.postMessage` and `conversations.history`. |
 | `google-slides` | `/v1/presentations` | Create and read presentations and pages, change slide order, add shapes and edit text in atomic batches. Seed a title and an optional array of `requests`. Layout geometry and rendering are unavailable. |
+| `google-workspace` | `/admin/directory/v1` | Seed users and groups in a synthetic tenant. Inspect domains and organization units, change user metadata and manage groups, roles and nested membership. Meet resolves speaker identities at initialization. No user passwords, mail, OAuth or Apps Script. |
+| `google-meet` | `/v2` | Look up spaces, conference records, participants, transcripts, entries and recording metadata. Use `clock: [{"now": "...", "viewer": "..."}]` to check availability and expiry. Hosted fixtures may resolve `event_id` from Calendar. Live calls and video are unavailable. |
 | `google-drive` | `/drive/v3` | Seed folders and text files, search and move metadata, inspect direct permissions. Use `fields` to select data. No email, uploads, shared drives or OAuth. Hosted runs link Drive to selected Docs, Sheets and Slides by file ID. Standalone containers keep separate stores. |
 | `google-docs` | `/v1/documents` | Text documents on the first tab, UTF-16 ranges, batch edits, revisions, styles and named ranges. No tables, embedded objects or concurrent merges. |
 | `google-sheets` | `/v4/spreadsheets` | A1 ranges, tab changes, typed values, append, clear and value batches. No formula evaluation, charts or formatting. |

@@ -250,3 +250,26 @@ def google_drive(call):
     drive("DELETE","/"+folder,code=204)
     drive("GET","/"+second,code=404)
     assert drive("GET","/"+first)["name"]=="Moved"
+
+
+def directory(call):
+    def api(method,path,expected=200,body=None):
+        return call("google-workspace",method,"/admin/directory/v1/"+path,expected,body)
+    assert api("GET","customers/my_customer")["customerDomain"]=="example.test"
+    assert api("GET","customer/my_customer/domains")["domains"][0]["isPrimary"]
+    api("GET","users",400)
+    assert api("GET","users?customer=my_customer")["users"]==[]
+    one=api("POST","groups",200,{"email":"one@example.test","name":"First"})
+    two=api("POST","groups",200,{"email":"two@example.test","name":"Second"})
+    api("POST","groups",409,{"email":"ONE@example.test"})
+    first,second=["groups/"+r["id"] for r in (one,two)]
+    api("POST",first+"/members",200,{"email":"two@example.test","role":"MEMBER"})
+    api("POST",second+"/members",400,{"email":"one@example.test"})
+    assert api("GET",second)["directMembersCount"]=="0"
+    assert api("GET",first+"/hasMember/"+two["id"])["isMember"]
+    assert api("GET","groups/one%40example.test")["directMembersCount"]=="1"
+    api("PATCH",second,200,{"email":"renamed@example.test"})
+    assert api("GET",first+"/members")["members"][0]["email"]=="renamed@example.test"
+    api("DELETE",second,204)
+    assert not api("GET",first+"/members")["members"]
+    api("DELETE",first,204)

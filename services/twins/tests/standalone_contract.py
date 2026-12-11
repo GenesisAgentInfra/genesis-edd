@@ -4,14 +4,14 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive"):
+for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace"):
     config = json.loads((assets / (name+".json")).read_bytes())
     services[name] = engine.Service(config)
 
@@ -32,6 +32,7 @@ google_docs(call)
 google_sheets(call)
 google_slides(call)
 google_drive(call)
+directory(call)
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 
@@ -49,3 +50,17 @@ assert stripe.handle('POST',url,create,b'name=Initial')[1]['name']=='Initial'
 assert stripe.handle('GET',url,headers,b'')[1]['data'][0]['name']=='Updated'
 assert stripe.handle('DELETE',reference,headers,b'')[1]['deleted']
 assert not stripe.handle('GET',url,headers,b'')[1]['data']
+
+# The standalone Meet container can start from a meeting code, without a
+# connection to Calendar, Directory or any real conferencing service.
+meet_config = json.loads((assets/"google-meet.json").read_bytes())
+meet_config["collections"].update(
+    clock=[{"now":"2030-09-07T13:05:00Z"}],
+    conferences=[{"meeting_code":"abc-defg-hij","organizer_email":"owner@example.test",
+                  "start_time":"2030-09-07T12:00:00Z","end_time":"2030-09-07T13:00:00Z",
+                  "transcripts":[{"entries":[{"speaker_email":"owner@example.test","text":"Approved"}]}]}])
+services["google-meet"] = engine.Service(meet_config)
+record = call("google-meet","GET","/v2/conferenceRecords?filter=space.meeting_code%3D%22abc-defg-hij%22",200,None)
+resource = record["conferenceRecords"][0]["name"]
+transcript = call("google-meet","GET","/v2/"+resource+"/transcripts",200,None)["transcripts"][0]
+assert call("google-meet","GET","/v2/"+transcript["name"]+"/entries",200,None)["transcriptEntries"][0]["text"]=="Approved"

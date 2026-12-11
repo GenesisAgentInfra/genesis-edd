@@ -80,6 +80,70 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual((changes,event["status"],response[0]),({},409,409))
         self.assertEqual(states["google-slides"]["collections"]["presentations"],[])
 
+    def test_meet_releases_entries_only_for_attendees_until_expiry(self):
+        meet = "google-meet"
+        cal = "google-calendar"
+        event = {"id":"meet123","calendarId":"primary","summary":"Demo",
+                 "start":{"dateTime":"2030-01-01T10:00:00Z"},"end":{"dateTime":"2030-01-01T11:00:00Z"},
+                 "conferenceData":{"createRequest":{"requestId":"demo","conferenceSolutionKey":{"type":"hangoutsMeet"}}}}
+        cal_state=self.catalog.baseline(cal,{"events":[event]})
+        code=cal_state["collections"]["events"][0]["conferenceData"]["conferenceId"]
+        conf = {"event_id":"meet123","id":"demo","transcripts":[
+            {"id":"t1","available_time":"2030-01-01T11:05:00Z","entries":[
+                {"speaker_email":"alex@example.test","text":"First"},
+                {"speaker_email":"lee@example.test","text":"Second"}]}]}
+        state=self.catalog.baseline(meet,{"clock":[{"now":"2030-01-01T11:01:00Z","viewer":"alex@example.test"}],
+                                          "conferences":[conf]})
+        workspace.prepare(self.catalog,{meet:state,cal:cal_state},MAX_STATE_BYTES)
+        def get(path,status=200):
+            result,_,(code,answer,_)=self.catalog.call(meet,state,"GET","/v2/"+path,"",b"")
+            self.assertEqual(code,status,(path,answer))
+            self.assertEqual(state,result)
+            return answer
+        self.assertEqual(get("spaces/"+code)["meetingCode"],code)
+        path="conferenceRecords/demo/transcripts/t1"
+        self.assertEqual(get(path)["state"],"ENDED")
+        get(path+"/entries",412)
+        time=state["collections"]["clock"][0]
+        time["now"]="2030-01-01T11:06:00Z"
+        self.assertEqual(get(path)["state"],"FILE_GENERATED")
+        result=get(path+"/entries?pageSize=1")
+        line=result["transcriptEntries"][0]
+        self.assertEqual(line["text"],"First")
+        self.assertEqual(get(line["participant"])["signedinUser"]["displayName"],"alex")
+        token=result["nextPageToken"]
+        self.assertEqual(get(path+"/entries?pageToken="+token)["transcriptEntries"][0]["text"],"Second")
+        get("conferenceRecords/demo/participants?pageToken="+token,400)
+        get("conferenceRecords/bad/transcripts/t1/entries",404)
+        time["viewer"]="outsider@example.test"
+        self.assertEqual(get("conferenceRecords")["conferenceRecords"],[])
+        get(path+"/entries",404)
+        time.update(viewer="alex@example.test",now="2030-01-31T11:00:00Z")
+        self.assertEqual(get("conferenceRecords")["conferenceRecords"],[])
+        get(path,404)
+        with self.assertRaises(Problem):
+            workspace.prepare(self.catalog,{meet:self.catalog.baseline(meet,{"conferences":[conf]})},MAX_STATE_BYTES)
+
+    def test_directory_identities_are_tenant_scoped_and_memberships_remain_consistent(self):
+        name="google-workspace"
+        staff={"name":{"givenName":"Alex","familyName":"Wu"},"primaryEmail":"alex@example.test","aliases":["alias@example.test"]}
+        state=self.catalog.baseline(name,{"users":[staff],"groups":[{"email":"team@example.test","members":[{"email":"alex@example.test"}]}]})
+        def api(path,status=200,verb="GET",content=b""):
+            nonlocal state
+            state,event,(code,data,_)=self.catalog.call(name,state,verb,"/admin/directory/v1/"+path,"application/json",content)
+            self.assertEqual(code,status,(code,data))
+            self.assertNotIn("do-not-retain",str(event))
+            return data
+        user=api("users/alias%40example.test")
+        self.assertEqual(user["name"]["fullName"],"Alex Wu")
+        api("users/"+user["id"],400,"PATCH",b'{"password":"do-not-retain"}')
+        api("users/"+user["id"],200,"PATCH",b'{"primaryEmail":"new@example.test","suspended":true}')
+        member=api("groups/team%40example.test/members/"+user["id"])
+        self.assertEqual((member["email"],member["status"]),("new@example.test","SUSPENDED"))
+        api("users?customer=another",404)
+        api("users/"+user["id"],204,"DELETE")
+        self.assertEqual(api("groups/team%40example.test")["directMembersCount"],"0")
+
     def test_admin_routes_cannot_return_engine_evidence(self):
         with self.assertRaises(Problem):
             self.catalog.call("slack", self.catalog.baseline("slack", {}), "GET", "/__standin/ledger", "", b"")

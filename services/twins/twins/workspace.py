@@ -13,6 +13,8 @@ EDITORS = {
 
 
 def scope(name):
+    if name=="google-calendar":
+        return (name,"google-meet")
     if name == DRIVE:
         return (DRIVE, *EDITORS)
     return (name, DRIVE) if name in EDITORS else (name,)
@@ -47,6 +49,14 @@ def empty_resource(catalog, name, item):
 
 
 def prepare(catalog, states, limit):
+    if "google-meet" in states:
+        try:
+            events = states.get("google-calendar",{}).get("collections",{}).get("events",[])
+            users = states.get("google-workspace",{}).get("collections",{}).get("users",[])
+            catalog.engine.PROTOCOLS["google-meet"].link(states["google-meet"]["collections"],events,users)
+            check_size({"google-meet":states["google-meet"]},limit)
+        except (TypeError,KeyError,ValueError,AttributeError,IndexError,OverflowError) as exc:
+            raise Problem(422,"invalid Calendar or Meet linkage") from exc
     if DRIVE not in states:
         return
     files = states[DRIVE]["collections"]["files"]
@@ -82,6 +92,19 @@ def prepare(catalog, states, limit):
 def linked_call(catalog, states, name, args, limit):
     updated, event, result = catalog.call(name, states[name], *args)
     changes = {name: updated}
+    if name=="google-calendar" and "google-meet" in states and 200<=result[0]<300:
+        if updated["collections"]["events"]!=states[name]["collections"]["events"]:
+            meet=copy.deepcopy(states["google-meet"])
+            spaces=meet["collections"]["spaces"]
+            present={r["meetingCode"] for r in spaces}
+            for row in updated["collections"]["events"]:
+                code=(row.get("conferenceData") or {}).get("conferenceId")
+                if code and code not in present:
+                    spaces.append(catalog.engine.PROTOCOLS["google-meet"].space(code))
+                    present.add(code)
+            changes["google-meet"]=meet
+            check_size(changes,limit)
+        return changes,event,result
     if (DRIVE not in states or len(states) == 1 or result[0] >= 300
             or updated["collections"] == states[name]["collections"]):
         return changes, event, result

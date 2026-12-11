@@ -79,6 +79,34 @@ def free_busy(body, get_calendar, events):
     return 200, answer, {}
 
 
+def conference(item):
+    data=item.get("conferenceData")
+    if not data:
+        item.pop("hangoutLink",None)
+        return
+    if "createRequest" in data:
+        request=data["createRequest"]
+        rid=request["requestId"]
+        if not isinstance(rid,str) or not rid or request["conferenceSolutionKey"]["type"]!="hangoutsMeet":
+            raise ValueError()
+        letters="".join(chr(97+n%26) for n in hashlib.sha256(rid.encode()).digest()[:10])
+        code=letters[:3]+"-"+letters[3:7]+"-"+letters[7:]
+        data["conferenceId"]=code
+        request["status"]={"statusCode":"success"}
+    code=data["conferenceId"]
+    if not re.fullmatch(r"[a-z]+-[a-z]+-[a-z]+",code) or len(code)>128:
+        raise ValueError()
+    item["hangoutLink"]="https://meet.google.com/"+code
+    data["entryPoints"]=[{"entryPointType":"video","uri":item["hangoutLink"]}]
+    data["conferenceSolution"]={"key":{"type":"hangoutsMeet"},"name":"Google Meet"}
+
+
+def seed(state):
+    for event in state["events"]:
+        if event.get("conferenceData"):
+            conference(event)
+
+
 def respond(service, route, request):
     try:
         return operate(service, route, request)
@@ -210,6 +238,17 @@ def operate(service, route, request):
         if op == "importEvent" and not body.get("iCalUID"):
             raise ValueError()
         bounds(item, zone)
+        if "conferenceData" in body:
+            if query.get("conferenceDataVersion","0")=="1":
+                conference(item)
+            elif query.get("conferenceDataVersion","0")=="0":
+                item.pop("conferenceData",None)
+                item.pop("hangoutLink",None)
+                if current and current.get("conferenceData"):
+                    item["conferenceData"]=copy.deepcopy(current["conferenceData"])
+                    conference(item)
+            else:
+                raise ValueError()
         if item.get("status","confirmed") not in ("tentative","confirmed","cancelled") or item.get("transparency","opaque") not in ("opaque","transparent"):
             raise ValueError()
         now = stamp(datetime.now(timezone.utc))
@@ -237,3 +276,6 @@ def operate(service, route, request):
         service.counters[collection] = serial
         rows.append(item)
     return 200, item, {"etag":item["etag"]}
+
+
+respond.seed=seed
