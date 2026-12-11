@@ -536,3 +536,53 @@ def dropbox(call):
         delta=api("list_folder/continue",{"cursor":delta["cursor"]})
     assert delta["entries"][0][".tag"]=="deleted"
     assert base64.b64decode(api("download",arg={"path":"/Archive/Final.bin"})["content_base64"])==data
+
+
+def linear_seed():
+    return {"teams":[{"key":"ENG","name":"Engineering"},{"key":"OPS","name":"Operations"}],
+            "projects":[{"name":"Rollout","team_key":"ENG"}],
+            "users":[{"name":"Viewer","id":"me","email":"agent@example.test","is_me":True},
+                     {"name":"Other","id":"other","email":"other@example.test"}],
+            "issues":[{"team_key":"ENG","title":"Review","priority":2,"labels":["bug"]}],
+            "comments":[{"issue_identifier":"ENG-1","id":"root","user_id":"other","body":"Review this"}]}
+
+
+def linear(call):
+    def query(doc,variables=None,fail=False):
+        result=call("linear","POST","/graphql",200,{"query":doc,"variables":variables or {}})
+        assert bool(result.get("errors"))==fail, result
+        return result["data"]
+    def rpc(method,args,ro=False):
+        return call("linear","POST","/mcp/readonly" if ro else "/mcp",200,
+                    {"id":1,"jsonrpc":"2.0","method":method,"params":args})
+    def tool(name,ro=False,**args):
+        return rpc("tools/call",{"name":name,"arguments":args},ro)
+    fields=query('query X { viewer { name } teams { nodes { ...T } } } fragment T on Team { key id states { nodes { id name } } }')
+    eng=next(t for t in fields["teams"]["nodes"] if t["key"]=="ENG")
+    other=next(t for t in fields["teams"]["nodes"] if t["key"]=="OPS")
+    assert fields["viewer"]["name"]=="Viewer"
+    assert len(rpc("tools/list",{})["result"]["tools"])==11
+    assert len(rpc("tools/list",{},True)["result"]["tools"])==9
+    create='mutation Write($input: IssueCreateInput!) { a:issueCreate(input:$input) { success issue { id identifier team { key } } } }'
+    query(create,{"input":{"teamId":eng["id"],"stateId":other["states"]["nodes"][0]["id"],"title":"Wrong team"}},True)
+    item=query(create,{"input":{"teamId":eng["id"],"title":"Update","priority":3}})["a"]["issue"]
+    assert item["identifier"]=="ENG-2" and item["team"]["key"]=="ENG"
+    assert tool("save_issue",True,id=item["id"],priority=4)["error"]["code"]==-32602
+    assert tool("get_issue",True,id="ENG-2")["result"]["structuredContent"]["priority"]==3
+    assert not tool("save_issue",id=item["id"],state="Done",assignee="me",labels=["bug"])["result"]["isError"]
+    assert tool("save_comment",issueId=item["id"],parentId="root",body="Invalid parent")["result"]["isError"]
+    assert tool("save_comment",id="root",body="Forged")["result"]["isError"]
+    assert not tool("save_comment",issueId=item["id"],body="Reviewed")["result"]["isError"]
+    info=query('{ issue(id:"ENG-2"){state{name} assignee{name} labels{nodes{name}} comments{nodes{body}} completedAt} }')["issue"]
+    assert info["completedAt"] and info["state"]["name"]=="Done" and info["assignee"]["name"]=="Viewer"
+    assert info["labels"]["nodes"]==[{"name":"bug"}] and info["comments"]["nodes"]==[{"body":"Reviewed"}]
+    req='query Page($cursor:String) { issues(first:1,after:$cursor,filter:{team:{key:{eq:"ENG"}}}){nodes{identifier} pageInfo{hasNextPage endCursor}}}'
+    first=query(req)["issues"]
+    assert first["pageInfo"]["hasNextPage"]
+    last=query(req,{"cursor":first["pageInfo"]["endCursor"]})["issues"]
+    assert not last["pageInfo"]["hasNextPage"] and last["nodes"]!=first["nodes"]
+    query(req,{"cursor":"foreign"},True)
+    query('mutation { issueUpdate(id:"ENG-2",input:{priority:1}){issue{unsupported}} }',fail=True)
+    query('query { issueUpdate(id:"ENG-2",input:{priority:1}){success} }',fail=True)
+    query('{ issue(id:"ENG-2") { ...Loop } } fragment Loop on Issue { ...Loop }',fail=True)
+    assert query('{issue(id:"ENG-2"){priority}}')["issue"]["priority"]==3

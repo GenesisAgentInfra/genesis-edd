@@ -774,6 +774,10 @@ class Service:
                 request["path_params"] = {}
             else:
                 index, route = self.route_for(request)
+                if route and route.get("protocol"):
+                    # Dynamic operations are determined by the request body.
+                    # Keep their evidence metadata private to this call.
+                    route = dict(route)
             status, answer, extra = (404, {"error": "no stand-in route"}, {}) if route is None else self.answer(index, route, request)
             entry = {"seq": len(self.ledger) + 1, "time": now(), "method": method, "path": parts.path,
                      "query": {k: v if len(v) > 1 else v[0] for k, v in request["query"].items()}, "headers": request["headers"],

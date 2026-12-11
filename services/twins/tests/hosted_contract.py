@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox, linear, linear_seed
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -36,7 +36,7 @@ assets = root / 'skills/write-eval/assets/standins'
 
 
 def request(service, verb, path, data=None, auth=None, idem=None, workbook=None, dbx=None):
-    h = {} if auth is None else {'Authorization': auth}
+    h = {} if auth is None else {'Authorization': auth[0] if isinstance(auth,list) else auth}
     if idem is not None:
         h["Idempotency-Key"] = idem
     if dbx is not None:
@@ -60,6 +60,7 @@ def run():
         return client.call(kwargs)
     bridge.cloud = cloud
     bridge.hosted['excel'] = excel_seed()
+    bridge.hosted['linear'] = linear_seed()
     client.begin(bridge.hosted)
     try:
         issue_path = '/repos/acme/webapp/issues'
@@ -94,6 +95,7 @@ def run():
         onedrive(provider)
         excel(provider,linked=True)
         dropbox(provider)
+        linear(provider)
         def drive(method, path="", data=None, status=200):
             return provider("google-drive", method, "/drive/v3/files"+path, status, data)
         listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]
@@ -125,6 +127,10 @@ def run():
         provider("google-calendar","DELETE",calendar_path+"/"+added["id"],204,None)
         slack_mcp(provider)
         evidence = client.finish()
+        rows=[e['entry'] for e in evidence['events'] if e['service']=='linear']
+        assert len(evidence['final']['linear']['issues'])==2
+        assert [r['operation'] for r in rows if r['operation'] in ('create','update')]==['create','update','create']
+        assert all(r['operation'] is None for r in rows if r['response'].get('errors'))
         assert 'loops-retry-test-1' not in json.dumps(evidence)
         assert len(evidence['final']['loops']['events']) == 1
         assert len(evidence['events'])==len(client.statuses) and len(client.statuses)>45

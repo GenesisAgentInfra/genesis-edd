@@ -66,6 +66,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
   'write-eval/assets/protocols/onedrive.py': ['sha256:72b1c175b9f08f13add108d2c74f08451bdb54c455a6ae1839c5843fedcc093a'],
   'write-eval/assets/hosted.json': [
+    'sha256:f687c7bdcfa49ab19269e65054cc095de8fef6eb8f3f24502d60fdabd8663714',
     'sha256:47b9b076d9754d0a832fad4d7828afeb44f3cafa842b686cd00475160985d04d',
     'sha256:6cd2c2f14b8c4f7868ca7ebb4bbcf82de27e90b68f33acde2377735dd81d51db',
     'sha256:ee86ef7b0d7dfede481caf3856ace2bc958fabb54810b447c6e2ce3c831b7b6d',
@@ -77,6 +78,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:60cd08989c3ee08f9f1833c0e45911ae33dc795fb6e5d34964f7b54474ce85d8'],
   'write-eval/assets/standins/slack.json': ['sha256:d958fe7516b71e98035c8dae5f3c6b828f986e53f3eeebdc1711984a3bc23a44'],
   'write-eval/assets/standin.py': [
+    'sha256:5230ab45398fa783855ae34b9a3093fd447779dfbab025d7d6f3aa92f68070ca',
     'sha256:5ea8a0792223dcd903491b7e9702947ee298736d4ef76c526242f2b69f756472',
     'sha256:4a9b8de2426cd9c9407ab7bee4dd1c5d16f4f7e99ffee99986f3db9ee9bc3a1a',
     'sha256:b3670ef62f9efb1a623ca1a177e283e05979f902643d3c8dab7521196154f132',

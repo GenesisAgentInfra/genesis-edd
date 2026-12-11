@@ -781,6 +781,13 @@ export function sealedOf(directory) {
   for (const [id, service] of Object.entries(all)) {
     const own = record(service) ? service : {};
     if (own.network_mode !== undefined && own.network_mode !== null) {
+      // The peer is checked independently in this loop. Do not follow
+      // arbitrary container names, inherited networks or chains of peers.
+      const peer = /^service:([a-z][a-z0-9_-]*)$/.exec(own.network_mode)?.[1];
+      if (id === 'main' && peer && peer !== id && !sidecar && internal('default')
+          && Object.hasOwn(services, peer) && record(services[peer])
+          && [own, services[peer]].every((item) => item.extends === undefined && item.networks === undefined)
+          && services[peer].network_mode === undefined) continue;
       if (own.network_mode !== 'none') return open(`service ${id} has network_mode ${own.network_mode}`);
       continue;
     }
