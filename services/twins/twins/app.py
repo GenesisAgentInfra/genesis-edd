@@ -14,7 +14,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .catalog import Catalog
+from . import workspace
+from .catalog import Catalog, MAX_STATE_BYTES
 from .errors import Problem
 from .store import Store
 
@@ -66,6 +67,7 @@ async def create(req):
     if not isinstance(seed, dict) or seed.keys() - set(names) or type(ttl) is not int or not 60 <= ttl <= 86400:
         raise Problem(422, "invalid seed or TTL (60 to 86400 seconds)")
     baselines = {n: catalog.baseline(n, seed.get(n, {})) for n in names}
+    workspace.prepare(catalog, baselines, MAX_STATE_BYTES)
     run = await run_in_threadpool(req.app.state.store.create, baselines, ttl)
     metadata = catalog.describe()
     run["services"] = {n: {"base_path": f"/v1/runs/{run['id']}/services/{n}", **metadata[n]} for n in names}
@@ -124,9 +126,12 @@ async def provider(req):
                 raise ValueError()
     except (UnicodeError, ValueError) as exc:
         raise Problem(400, "invalid request encoding") from exc
-    def invoke(snapshot):
-        return req.app.state.catalog.call(params["name"], snapshot, req.method, target, mime, raw)
-    code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token, params["name"], invoke)
+    name = params["name"]
+    def invoke(states):
+        return workspace.linked_call(req.app.state.catalog, states, name,
+                                     (req.method, target, mime, raw), MAX_STATE_BYTES)
+    code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token,
+                                                 name, invoke, workspace.scope(name))
     safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link"}
             and v.isascii() and v.isprintable() and len(v) < 4096}
     if code in (204, 304) or (code == 202 and answer is None):

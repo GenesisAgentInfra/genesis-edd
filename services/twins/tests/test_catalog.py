@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from twins.catalog import Catalog
+from twins import workspace
+from twins.catalog import Catalog, MAX_STATE_BYTES
 from twins.errors import Problem
 
 
@@ -46,6 +47,38 @@ class CatalogTest(unittest.TestCase):
                 after, event, (code, _, _) = self.catalog.call(service, state, verb, path, "application/json", body)
                 self.assertEqual((code,event["status"]), (403,403))
                 self.assertEqual(after,state)
+
+    def test_drive_seed_and_documents_are_aligned_without_agent_actions(self):
+        drive = self.catalog.baseline("google-drive", {
+            "principals":[{"user_id":"owner","display_name":"Alex"}],
+            "folders":[{"name":"Team","files":[{"name":"Readme","content":"hello"}]}],
+            "files":[{"name":"A","id":"dragged","mimeType":"application/vnd.google-apps.document"}]})
+        docs = self.catalog.baseline("google-docs", {
+            "documents":[{"documentId":"draft","title":"B","text":"Draft"}]})
+        states = {"google-drive":drive,"google-docs":docs}
+        workspace.prepare(self.catalog, states, MAX_STATE_BYTES)
+        self.assertEqual([d["documentId"] for d in docs["collections"]["documents"]],["draft","dragged"])
+        self.assertEqual(drive["collections"]["files"][-1]["id"],"draft")
+        self.assertEqual(drive["collections"]["principals"][0]["displayName"],"Alex")
+        self.assertEqual(drive["counters"],{})
+        self.assertEqual(docs["counters"],{})
+        path="/drive/v3/files/"+drive["collections"]["files"][2]["id"]+"?alt=media"
+        _,_,result=self.catalog.call("google-drive",drive,"GET",path,"",b"")
+        self.assertEqual(result,(200,"hello",{"content-type":"text/plain"}))
+        docs["collections"]["documents"][0]["title"]="conflict"
+        with self.assertRaises(Problem):
+            workspace.prepare(self.catalog, states, MAX_STATE_BYTES)
+
+    def test_drive_rejects_cycles_and_rolls_back_identity_collisions(self):
+        with self.assertRaises(Problem):
+            self.catalog.baseline("google-drive", {
+                "files":[{"name":"A","id":"a","mimeType":"application/vnd.google-apps.folder","parents":["a"]}]})
+        states = {"google-drive":self.catalog.baseline("google-drive",{
+            "files":[{"name":"A","id":"collision"}]}),"google-slides":self.catalog.baseline("google-slides",{})}
+        args=("POST","/v1/presentations","application/json",b'{"presentationId":"collision"}')
+        changes,event,response=workspace.linked_call(self.catalog,states,"google-slides",args,MAX_STATE_BYTES)
+        self.assertEqual((changes,event["status"],response[0]),({},409,409))
+        self.assertEqual(states["google-slides"]["collections"]["presentations"],[])
 
     def test_admin_routes_cannot_return_engine_evidence(self):
         with self.assertRaises(Problem):

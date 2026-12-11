@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -79,6 +79,25 @@ def run():
         google_docs(provider)
         google_sheets(provider)
         google_slides(provider)
+        google_drive(provider)
+        def drive(method, path="", data=None, status=200):
+            return provider("google-drive", method, "/drive/v3/files"+path, status, data)
+        listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]
+        google_types = {row["mimeType"] for row in listed}
+        assert all("application/vnd.google-apps."+t in google_types for t in ["presentation","document","spreadsheet"])
+        for svc, api, typ, key in [
+            ("google-docs","/v1/documents/","document","documentId"),
+            ("google-sheets","/v4/spreadsheets/","spreadsheet","spreadsheetId"),
+            ("google-slides","/v1/presentations/","presentation","presentationId"),
+        ]:
+            added=drive("POST",data={"name":"From Drive","mimeType":"application/vnd.google-apps."+typ})
+            identity=added["id"]
+            assert provider(svc,"GET",api+identity,200,None)[key]==identity
+            drive("PATCH","/"+identity,{"name":"Edited in Drive"})
+            row=provider(svc,"GET",api+identity,200,None)
+            assert row.get("properties",row)["title"]=="Edited in Drive"
+            drive("DELETE","/"+identity,status=204)
+            provider(svc,"GET",api+identity,404,None)
         slack_mcp(provider)
         evidence = client.finish()
         assert len(evidence['events'])==len(client.statuses) and len(client.statuses)>45

@@ -211,3 +211,42 @@ def google_slides(call):
     assert page["pageElements"][-1]["shape"]["text"]["textElements"][-1]["textRun"]["content"]=="Text\n"
     update([{"deleteObject":{"objectId":"slide1"}}])
     api("GET",base+"/pages/slide1",404)
+
+
+def google_drive(call):
+    def drive(method, path="", data=None, code=200):
+        return call("google-drive", method, "/drive/v3/files"+path, code, data)
+    folder = drive("POST", data={"name":"Team","mimeType":"application/vnd.google-apps.folder"})["id"]
+    first, second = [
+        drive("POST",data={"name":name,"parents":[folder],"mimeType":"text/plain"})["id"]
+        for name in ("Alpha", "Beta")
+    ]
+    where = quote(f"'{folder}' in parents and trashed = false and (name contains 'Al' or name = 'Beta')")
+    q = "?q="+where+"&orderBy=name&pageSize=1&fields=nextPageToken,files(id,name)"
+    result = drive("GET", q)
+    assert result["files"] == [{"name":"Alpha","id":first}]
+    assert drive("GET",q+"&pageToken="+result["nextPageToken"]) == {"files":[{"id":second,"name":"Beta"}]}
+    drive("GET","?q=name%20matches%20%27foo%27",code=400)
+    drive("GET","?pageToken=foreign",code=400)
+    drive("PATCH","/"+folder+"?removeParents=root&addParents="+folder,{"name":"Cycle"},400)
+    assert drive("GET","/"+folder)["name"]=="Team"
+    drive("PATCH","/"+first+"?addParents=root",{"starred":True},400)
+    assert drive("GET","/"+first+"?fields=parents,starred")=={"parents":[folder],"starred":False}
+    for day, ident in enumerate([first,second],1):
+        drive("PATCH","/"+ident,{"viewedByMeTime":"2026-12-0%dT12:00:00Z"%day})
+    drive("GET","/"+first)
+    assert drive("GET","?q="+where+"&orderBy=viewedByMeTime%20desc")["files"][0]["id"]==second
+    perms="/"+first+"/permissions"
+    entry=drive("POST",perms+"?sendNotificationEmail=false",{"type":"user","role":"reader","emailAddress":"reader@example.test"})
+    pid=entry["id"]
+    drive("GET","/"+second+"/permissions/"+pid,code=404)
+    drive("PATCH",perms+"/"+pid,{"role":"owner"},400)
+    assert drive("GET",perms+"/"+pid)["role"]=="reader"
+    assert drive("PATCH",perms+"/"+pid,{"role":"writer"})["role"]=="writer"
+    assert len(drive("GET",perms)["permissions"])==2
+    drive("DELETE",perms+"/"+pid,code=204)
+    assert len(drive("GET",perms)["permissions"])==1
+    drive("PATCH","/"+first+"?removeParents="+folder+"&addParents=root",{"name":"Moved"})
+    drive("DELETE","/"+folder,code=204)
+    drive("GET","/"+second,code=404)
+    assert drive("GET","/"+first)["name"]=="Moved"
