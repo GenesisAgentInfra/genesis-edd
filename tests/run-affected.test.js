@@ -101,7 +101,7 @@ test('with no package affected, --affected runs nothing, writes no record and sp
 
   // The command exits 0, as for any result that ran nothing, and a trial
   // is judged the same way.
-  const called = cli(['run', 'start', CHANGE, '--repo', repo, '--affected']);
+  const called = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--affected']);
   assert.deepEqual([called.status, called.json.execution_status, called.json.outcome], [0, 'not_run', 'nothing_affected']);
   assert.equal(startRun(repo, CHANGE, { trial: true, affected: true }).outcome, 'nothing_affected');
   assert.deepEqual(traces(project), { folders: before.folders, index: before.index, harbor: before.harbor });
@@ -342,7 +342,7 @@ test('with every ready package affected, --affected runs nothing and points at t
   assert.equal(result.summary, `Every package that is ready is affected (${IDS.map((id) => `${id}: build_changed`).join(', ')}), so --affected would run them all and nothing was run. \`run start\` runs the same packages as a full run.`);
   assertNoRoutes(result);
   assert.deepEqual(traces(project), before);
-  const called = cli(['run', 'start', CHANGE, '--repo', repo, '--affected']);
+  const called = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--affected']);
   assert.deepEqual([called.status, called.json.outcome], [0, 'all_affected']);
   assert.deepEqual(traces(project), before);
   // The full run it points at runs them all, and can pass.
@@ -849,7 +849,7 @@ test('--affected is refused with --case, --baseline and --unavailable, and when 
     // It says what --affected picks: not only packages that changed.
     assert.match(gap.message, /those whose build identity does not decide, and those with no earlier run that holds complete results under it/);
   }
-  const called = cli(['run', 'start', CHANGE, '--repo', repo, '--affected', '--case', FAILURE]);
+  const called = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--affected', '--case', FAILURE]);
   assert.deepEqual([called.status, called.json.gaps.map((gap) => gap.code)], [1, ['affected_flag_conflict']]);
   assertNoRoutes(called.json.gaps, 'gaps');
 

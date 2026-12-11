@@ -374,7 +374,7 @@ test('--allow-env and --yes pass the host variables the user agreed to, a withhe
   assert.deepEqual(readJSON(path.join(listed.directory, 'run.json')).host_env, listed.host_env);
   assert.deepEqual(passedTo(project, listed, FAILURE), { case: FAILURE, yes: true, API_TOKEN: HOST.API_TOKEN, REGION: null });
   // --yes passes every declared one, and names them.
-  const all = cli(['run', 'start', CHANGE, '--repo', repo, '--yes']);
+  const all = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--yes']);
   assert.equal(all.status, 0, all.stderr);
   assert.deepEqual(all.json.host_env, { mode: 'all', names: DECLARED, declared: DECLARED, withheld: [], declared_in: inTask(DECLARED) });
   assert.deepEqual(passedTo(project, all.json, FAILURE), { case: FAILURE, yes: true, API_TOKEN: HOST.API_TOKEN, REGION: HOST.REGION });
@@ -425,7 +425,7 @@ test('a declared host variable without a default that the user did not allow is 
   const indexed = () => (existsSync(index) ? readFileSync(index, 'utf8') : '');
   const before = indexed();
   assert.deepEqual(refusedBeforeRun(project, { baseline: true, expect }, 'host_env_withheld').variables, unresolved);
-  const refused = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline', '--expect', expect]);
+  const refused = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline', '--expect', expect]);
   assert.equal(refused.status, 1, refused.stdout);
   assert.deepEqual([refused.json.code, codes(refused.json.gaps)], ['RUN_INPUT_BLOCKED', ['host_env_withheld']]);
   assert.equal(indexed(), before);
@@ -796,7 +796,7 @@ test('a host variable only the package\'s Compose file names stays out of Harbor
   assert.deepEqual(listed.host_env, { mode: 'listed', names: ['COMPOSE_SECRET', 'FILE_SECRET'], declared: names, withheld: names.filter((name) => !['COMPOSE_SECRET', 'FILE_SECRET'].includes(name)), declared_in: inCompose(names) });
   assert.deepEqual(since(from).map((call) => call.held), [['COMPOSE_SECRET', 'FILE_SECRET']]);
   from = calls().length;
-  const all = cli(['run', 'start', CHANGE, '--repo', repo, '--yes']);
+  const all = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--yes']);
   assert.equal(all.status, 0, all.stderr);
   assert.deepEqual(all.json.host_env, { mode: 'all', names, declared: names, withheld: [], declared_in: inCompose(names) });
   assert.deepEqual(since(from).map((call) => call.held), [names]);

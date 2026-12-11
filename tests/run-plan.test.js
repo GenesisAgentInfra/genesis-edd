@@ -44,7 +44,7 @@ test('a baseline is refused before anything runs while a package declares a live
     }, JSON.stringify(options));
   }
   for (const args of [[], ['--attempts', '3']]) {
-    const refusal = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline', ...args]);
+    const refusal = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline', ...args]);
     assert.equal(refusal.status, 1);
     assert.deepEqual(refusal.json.gaps.map((gap) => gap.code), ['attempts_undecided']);
   }
@@ -361,7 +361,7 @@ test('inside a loop --attempts, --agent and --model that differ from the plan ar
   assert.throws(() => startRun(repo, CHANGE, { baseline: true, model: 'synthetic/other' }), refused('run_plan_differs'));
   setResults(repo, AFTER);
   for (const value of ['5', '1']) {
-    const attempts = cli(['run', 'start', CHANGE, '--repo', repo, '--attempts', value]);
+    const attempts = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--attempts', value]);
     assert.equal(attempts.status, 1);
     assert.deepEqual(attempts.json.gaps.map((gap) => gap.code), ['run_plan_fixed']);
     const entry = assertGapShape(attempts.json.gaps[0], { kind: 'artifact', owner: 'agent', layer: 'loop' });

@@ -43,7 +43,7 @@ test('the main path through the CLI records each decision of the user with who a
   assert.deepEqual(decisionsOf(project, 'loop_start').map((entry) => [entry.by, entry.ref, entry.loop_started_at]), [[USER, REF, started.json.loop.started_at]]);
 
   changeCode(repo, AFTER, 'Stop the success notice when a submission fails');
-  const run = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const run = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual([run.json.verdict, run.json.in_loop, run.json.acceptable, run.json.suggestion.command.slice(0, 2)], ['pass', true, true, ['loop', 'status']]);
 

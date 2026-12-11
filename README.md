@@ -111,14 +111,14 @@ On the direct path, the agent implements the change, the CLI runs the tests
 named in the plan, and you accept or decline. The tests run on your machine
 with no container or network isolation.
 
-**Local runs are the default.** Start Docker and install Harbor with `uv tool install harbor==0.27.0`. A local run needs no Genesis ticket or cloud account.
+**After write-eval, EDD asks where to run the eval.** Choose **Run locally** or **Run in the cloud**. Nothing starts until you choose. For local runs, pass `--env docker`, start Docker and install Harbor with `uv tool install harbor==0.27.0`. A local run needs no Genesis ticket or cloud account.
 
-To run a sealed package in the cloud, add `--env instabox` to `run start`. The [hosted runner](skills/run-eval/references/runs.md#instabox) accepts a Genesis run ticket, runs the package on a disposable VM and returns the evidence. You can switch back to local Docker by omitting the flag or passing `--env docker`.
+To run a sealed package in the cloud, add `--env instabox` to `run start`. The [hosted runner](skills/run-eval/references/runs.md#instabox) accepts a Genesis run ticket, runs the package on a disposable VM and returns the evidence. Omitting the flag returns the choices without starting a run.
 
 **New project.** Once you confirm the Spec, your coding-agent host can start
 two separate sessions together. One implements the candidate. The other
 writes and proves the evals from the same Spec in an isolated workspace.
-When both are ready, the evaluator runs the sealed package. A passing first
+When both are ready, the evaluator runs the sealed package in the environment you chose. A passing first
 candidate goes to human review. An evidenced business failure goes back to
 the implementer. [Parallel workflow](skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path)
 

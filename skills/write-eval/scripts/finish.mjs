@@ -47,7 +47,7 @@ async function finish() {
   const combined = command('combine', ['review', change, '--combine'], (r) => r.origin === 'review' && r.lines > 0 && r.lines === r.answered);
   const verdicts = path.relative(repo, path.join(root, 'review.json'));
   const confirmed = command('confirm', ['confirm', change, '--evaluator', '--verdicts', verdicts, '--by', 'B', '--ref', verdicts], () => true);
-  console.log(JSON.stringify({ proved: proof.proved, reviewed: combined.answered, must_decide: combined.must_decide, confirmed }));
+  console.log(JSON.stringify({ proved: proof.proved, reviewed: combined.answered, must_decide: combined.must_decide, next_run: confirmed.next_run, confirmed }));
 }
 
 try { await finish(); } catch (error) {

@@ -74,7 +74,7 @@ test('the harness builds a ready project that a baseline and a head run compare 
   // to stderr, one line per package, and stdout stays JSON.
   setResults(repo, BEFORE);
   tools.progress(true);
-  const again = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const again = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(again.json.verdict, 'fail');
   assert.equal(again.json.compare.violated, 1);

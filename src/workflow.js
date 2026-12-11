@@ -603,7 +603,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
   // was declined. Only its acceptance settles it.
   const pathChoice = pathOpen && !status && !directDone ? {
     decision: 'path', by: 'user',
-    why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in Docker).',
+    why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in the selected environment).',
     options: [
       { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
       ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: parallelEligible ? cmd('parallel', 'start') : cmd('eval', 'new') }] : []),

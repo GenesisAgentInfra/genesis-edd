@@ -15,15 +15,15 @@ hook context is available. A standalone run does not need a task binding.
 
 ## Start a configured run
 
-When the current request or selected job asks for a new run and already
-identifies the change, run kind and project, start it in your first shell
-call, unless an existing host task for it is pending. After an interruption,
+At the handoff from write-eval, offer **Run locally (Docker)** and **Run in the cloud (InstaBox)** in the user's language. Use the host's choice control when available, or ask in chat, and wait for the answer. Reuse an explicit selection already made for this run or comparison. Credentials, a running Docker daemon, a previous unrelated run or a generic “go ahead” do not select a backend. A missing cloud ticket does not authorize a switch to local.
+
+Once the user has selected the environment and requested the run, pass `--env docker` or `--env instabox` to `run start`. Start the requested run unless an existing host task for it is pending. After an interruption,
 inspect that task before starting another run; read a finished result instead
 of repeating it. Use the installed skill directory given at invocation.
-For a requested trial in the current project:
+For a trial the user selected to run locally:
 
 ```sh
-node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --repo .
+node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --env docker --repo .
 ```
 
 For a requested cloud run use `--env instabox` on both `workflow status` and
@@ -34,8 +34,7 @@ service records before grading. Use [hosted setup](references/runs.md#instabox)
 and report the cleanup receipt. Users need a Genesis run ticket. Keep
 InstaBox and Railway credentials on the controller. Never fall back to a
 local run when a cloud run fails. Explicit `--env daytona` still selects
-[Harbor's Daytona adapter](references/runs.md#daytona). The CLI retains
-local Docker when no cloud environment is selected.
+[Harbor's Daytona adapter](references/runs.md#daytona). Without a selection, `run start` returns the two choices and starts nothing.
 
 For a configured head run, omit `--trial`. For a requested baseline, use
 the baseline flags and expectations described below. Preserve the selected
