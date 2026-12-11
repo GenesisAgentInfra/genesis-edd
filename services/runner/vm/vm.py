@@ -1,0 +1,182 @@
+"""Only runs in a disposable InstaBox VM. The user package never executes on the broker."""
+import base64
+import importlib.util
+import json
+import os
+import secrets
+import shutil
+import socketserver
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+ROOT = Path.cwd()
+TASK = ROOT/'task'
+ENV = TASK/'environment'
+BUS = ENV/'.edd-bus'
+EVIDENCE = ENV/'.edd-receipts'
+LOGS = ROOT/'logs'
+CONTROL = json.loads(Path('control.json').read_bytes())
+Path('control.json').unlink()
+
+
+def cloud(op, **data):
+    request = Request(CONTROL['url'], json.dumps(dict(op=op,**data)).encode(),
+                      {'Authorization':'Bearer '+CONTROL['token'],'Content-Type':'application/json'})
+    with urlopen(request,timeout=28) as response:
+        return json.load(response)
+
+
+def write(path, item):
+    path.write_text(json.dumps(item,ensure_ascii=False))
+
+
+def provider(name, data):
+    path = data['path']
+    if not path.startswith('/') or path.startswith(('/__standin','//')):
+        return [403,{},{}]
+    headers = {k.lower():v for k,v in data['headers'].items()}
+    if name in local:
+        return local[name].handle(data['method'],path,headers,base64.b64decode(data['body']))
+    if name not in hosted:
+        return [404,{},{}]
+    if any(headers.get(k.lower())!=v for k,v in auth[name].items()):
+        return [401,{'error':'invalid provider credential'},{}]
+    # Slack SDK base URLs can include /api. The hosted catalog is relative to that base.
+    if name=='slack' and path.startswith('/api/'):
+        path = path[4:]
+    return cloud('call',service=name,method=data['method'],path=path,body=data['body'],
+                 mime=headers.get('content-type','application/json'))
+
+
+class Bus(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            data = json.loads(self.rfile.readline(131072))
+            with lock:
+                result = [409,{},{}] if frozen.is_set() else provider(data['service'],data)
+        except Exception as exc:
+            print('Provider transport failed',type(exc).__name__,flush=True)
+            broken.set()
+            result = [502,{},{}]
+        self.wfile.write(json.dumps(result).encode()+b'\n')
+
+
+class Seal(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+
+    def do_POST(self):
+        if not secrets.compare_digest(self.headers.get('Authorization',''),seal_token):
+            self.send_error(403)
+            return
+        with lock:
+            frozen.set()
+            if broken.is_set():
+                self.send_error(502)
+                return
+            if hosted:
+                evidence = cloud('finish')
+                write(LOGS/'twins.json',evidence)
+                for name in hosted:
+                    write(EVIDENCE/(name+'.initial.json'),evidence['initial'][name])
+                    write(EVIDENCE/(name+'.state.json'),evidence['final'][name])
+                    with (EVIDENCE/(name+'.jsonl')).open('w') as f:
+                        for e in evidence['events']:
+                            if e['service']==name:
+                                f.write(json.dumps(dict(e['entry'],seq=e['seq']),ensure_ascii=False)+'\n')
+            self.send_response(204)
+            self.end_headers()
+
+
+def background(server):
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+
+
+def prepare(services):
+    BUS.mkdir()
+    EVIDENCE.mkdir()
+    shutil.copy2('transport.py',BUS/'transport.py')
+    write(BUS/'hosts.json',services)
+    spec = importlib.util.spec_from_file_location('standin',ENV/'.edd-kit/environment/standin.py')
+    engine = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(engine)
+    for name in services:
+        cfg = json.loads((ENV/'.edd-kit/standins'/(name+'.json')).read_bytes())
+        seed = json.loads((ENV/'standins'/(name+'.json')).read_bytes())
+        if name in ('slack','gmail','notion'):
+            if set(seed)-{'collections'}:
+                raise ValueError('The hosted service requires a data-only seed')
+            hosted[name] = {**cfg.get('collections',{}),**seed.get('collections',{})}
+            auth[name] = cfg.get('headers',{})
+        else:
+            local[name] = engine.Service(engine.merge([cfg,seed]),str(EVIDENCE/(name+'.jsonl')),str(EVIDENCE/(name+'.state.json')))
+    if hosted:
+        receipt['session'] = cloud('begin',seed=hosted)['id']
+    receipt.update(hosted=list(hosted), vm_services=list(local))
+    background(socketserver.UnixStreamServer(str(BUS/'socket'),Bus))
+    seal = HTTPServer(('127.0.0.1',0),Seal)
+    background(seal)
+    return 'http://127.0.0.1:'+str(seal.server_port)
+
+
+def run():
+    os.umask(0o022)
+    with tarfile.open('input.tgz','r:gz') as archive:
+        size = 0
+        for member in archive:
+            size += member.size
+            if (size>128<<20 or not member.isfile() or member.name.split('/')[0] not in ('task','kit','options.json')
+                    or '..' in Path(member.name).parts):
+                raise ValueError('Bad job archive')
+            archive.extract(member,ROOT,filter='data')
+    cfg = json.loads(Path('options.json').read_bytes())
+    LOGS.mkdir(exist_ok=True)
+    env = {**os.environ,'PYTHONPATH':str(ROOT)+':'+str(ROOT/'kit'),'GENESIS_DESKTOP_AGENT':cfg['agent'],
+           'GENESIS_DESKTOP_STEPS':str(cfg['steps']),'EDD_STEPS':str(cfg['steps'])}
+    agent = 'genesis_desktop:DesktopAgent' if cfg['desktop'] else cfg['agent']
+    tic = time.monotonic()
+    subprocess.run(['uv','venv','--python','3.12','venv'],check=True)
+    subprocess.run(['uv','pip','install','--python','venv/bin/python','--quiet','harbor==0.27.0'],check=True)
+    receipt['setup_seconds'] = round(time.monotonic()-tic,3)
+    if cfg['services']:
+        env.update(EDD_ADAPTER=agent,EDD_SEAL_URL=prepare(cfg['services']),EDD_SEAL=seal_token)
+        agent = 'edd_hosted:HostedAgent'
+    cmd = ['venv/bin/harbor','run','-p',str(TASK),'-a',agent,'-k','1','-n','1','-o',str(LOGS),'--job-name','harbor','--quiet','--yes']
+    if cfg.get('model'):
+        cmd += ['-m',cfg['model']]
+    tic = time.monotonic()
+    outcome = subprocess.run(cmd,env=env,timeout=360)
+    receipt['harbor_seconds'] = round(time.monotonic()-tic,3)
+    receipt['harbor_exit'] = outcome.returncode
+    if cfg['services'] and not frozen.is_set():
+        raise RuntimeError('Run did not reach the evidence check')
+    if broken.is_set():
+        raise RuntimeError('Simulation transport failed')
+
+
+if __name__=='__main__':
+    lock, broken, frozen = threading.Lock(),threading.Event(),threading.Event()
+    local,hosted,auth,receipt = {},{},{},{}
+    seal_token = secrets.token_hex(32)
+    LOGS.mkdir(exist_ok=True)
+    with (LOGS/'vm.log').open('w') as log:
+        os.dup2(log.fileno(),1)
+        os.dup2(log.fileno(),2)
+        try:
+            run()
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            receipt['error'] = type(exc).__name__
+    write(LOGS/'instabox.json',receipt)
+    with tarfile.open('result.tgz','w:gz') as tar:
+        for file in LOGS.rglob('*'):
+            if file.is_file() and not file.is_symlink() and file.stat().st_size < 32<<20:
+                tar.add(file,arcname=str(file.relative_to(LOGS)),recursive=False)
+

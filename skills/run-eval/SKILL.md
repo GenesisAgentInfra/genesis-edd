@@ -1,6 +1,6 @@
 ---
 name: run-eval
-description: Run the eval packages of a Genesis EDD change with Harbor in local Docker, record a baseline of the code before the change, make trial and comparison runs, compare runs check by check, and record the user's confirmation of the checks and the run plan. Use when a change has eval packages that need to run, before or after its code changes, or when the user is to confirm the checks. It never edits a Spec, an eval package or application code.
+description: Run Genesis EDD eval packages with Harbor on managed InstaBox, local Docker or Daytona. Record baselines, run trials and comparisons, compare checks, and record the user's confirmation of the checks and run plan. Use when a change has eval packages to run before or after code changes, or when the user wants to confirm the checks.
 ---
 
 # Run Eval
@@ -15,6 +15,17 @@ directory given at invocation. For a requested trial in the current project:
 node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --repo .
 ```
 
+For a requested cloud run use `--env instabox` on both `workflow status` and
+`run start`. Keep that selection for comparisons and retries. The hosted
+runner receives the selected task, its Python adapter and portable build
+inputs. It provisions one isolated VM per attempt and collects the actual
+service records before grading. Use [hosted setup](references/runs.md#instabox)
+and report the cleanup receipt. Users need a Genesis run ticket. Keep
+InstaBox and Railway credentials on the controller. Never fall back to a
+local run when a cloud run fails. Explicit `--env daytona` still selects
+[Harbor's Daytona adapter](references/runs.md#daytona). The CLI retains
+local Docker when no cloud environment is selected.
+
 For a configured head run, omit `--trial`. For a requested baseline, use
 the baseline flags and expectations described below. Preserve the selected
 cases, attempts and any approved run plan. Apply project instructions from a
@@ -25,6 +36,9 @@ the plan and permissions itself. Leave its environment intact. Additional
 status calls, version checks and inspection of the package are unnecessary
 when the job is already identified. Wait for the single command to finish.
 
+Report the backend, elapsed time and any execution error. When a trial
+includes `desktop_recording`, link its single continuous video. Use the
+verifier's observations for browser actions and service effects.
 Report directly from its JSON in the format the caller requested. Each
 case's `business_verdict`, `checks` and `trials` give this run's actual
 observations, reward and original trial result path. The top-level `verdict`
@@ -194,13 +208,13 @@ leaves out what they repeat or echo but nothing of `must_show`,
 `must_decide`, gaps or warnings; `--full` prints the whole result. The JSON
 is on one line unless stdout is a terminal.
 
-Runs need a running Docker daemon with the Compose plugin, and Harbor 0.27.0
-(`harbor_missing`, `docker_unavailable`: a machine problem, never a failing
-check). `run start` prints only its final JSON on stdout; progress goes to
+Runs use Harbor 0.27.0. Local runs need a Docker daemon with Compose.
+Daytona runs need Harbor's Daytona extra and provider credentials.
+`run start` prints only its final JSON on stdout. Progress goes to
 stderr. A run can take minutes, so wait for it in one go: give it the longest
 timeout your shell tool allows, or redirect its stdout to a file and read
 that file once the command has exited. Do not poll it while it runs. A
-stopped run can leave containers behind: `edd run cleanup <change> --run
+stopped local run can leave containers behind. `edd run cleanup <change> --run
 <id>` removes only that run's. [references/runs.md](references/runs.md#the-cli)
 gives the rest: `GENESIS_EDD_HARBOR`, `--jobs`, `--timeout` and which
 packages run alone.

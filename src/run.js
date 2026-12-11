@@ -4,6 +4,8 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSyn
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { parallelRunInputs } from './parallel.js';
+import { stageDaytonaTask } from './daytona.js';
+import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
@@ -92,7 +94,9 @@ function harborFolder(probe) {
 // Docker and Harbor as they are on this machine: Harbor's version line, whether
 // Docker runs, and the CPUs Docker reports (cpus), null when it does not say.
 // Read-only.
-export function runTools() {
+export function runTools(backend = 'docker') {
+  if (backend === 'instabox') return runnerTools();
+  if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
   const gaps = [];
   const [bin, ...rest] = harborCommand();
   const probe = harborFolder((cwd) => spawnSync(bin, [...rest, '--version'], { cwd, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...harborPath(), ...pythonPath() } }));
@@ -108,6 +112,13 @@ export function runTools() {
       : '';
     gaps.push({ code: 'harbor_missing', kind: 'technical', owner: 'agent', layer: 'machine',
       message: `Harbor could not be run as \`${[bin, ...rest].join(' ')}\`${reason ? `: ${reason}.` : '.'} genesis-edd runs Harbor 0.27.0 (\`uv tool install harbor==0.27.0\`), or the command GENESIS_EDD_HARBOR names.${elsewhere}` });
+  }
+  if (backend === 'daytona') {
+    if (!process.env.DAYTONA_API_KEY?.trim() && !(process.env.DAYTONA_JWT_TOKEN?.trim() && process.env.DAYTONA_ORGANIZATION_ID?.trim())) {
+      gaps.push({ code: 'daytona_auth_missing', kind: 'technical', owner: 'user', layer: 'machine',
+        message: 'Set DAYTONA_API_KEY or DAYTONA_JWT_TOKEN with DAYTONA_ORGANIZATION_ID for the Harbor process.' });
+    }
+    return { harbor, docker: null, cpus: null, gaps };
   }
   const info = spawnSync('docker', ['info', '--format', '{{.ServerVersion}} {{.NCPU}}'], { encoding: 'utf8', timeout: 30_000 });
   const docker = info.status === 0;
@@ -1300,7 +1311,7 @@ function indexedRun(directory, name, start, finish, state) {
     code_snapshot: start.code?.snapshot ?? null, code_identity: start.code?.identity ?? null,
     task_digest: start.task_digest ?? {}, run_digest: start.run_digest ?? {},
     ...(start.build_digest && typeof start.build_digest === 'object' ? { build_digest: start.build_digest } : {}),
-    environment_ref: { agent: start.agent ?? null, model: start.model ?? null, attempts_by_case: start.attempts ?? {}, run_plan: start.run_plan ?? null,
+    environment_ref: { ...(start.backend ? { backend: start.backend } : {}), agent: start.agent ?? null, model: start.model ?? null, attempts_by_case: start.attempts ?? {}, run_plan: start.run_plan ?? null,
       // The packages that ran with an adapter of their own, as run.json names them.
       ...(start.agents_by_case && typeof start.agents_by_case === 'object' ? { agents_by_case: start.agents_by_case } : {}) },
     cases, gating: start.gating ?? {},
@@ -1829,11 +1840,13 @@ function harborCall(harbor, item, given, options) {
   const logs = path.join(target, 'logs');
   mkdirSync(logs, { recursive: true });
   const attempts = options.attempts ?? 1;
+  if (options.backend === 'instabox') return hostedCall(item, target, logs, options, packageSteps(directory).length || 1);
   const overlay = stopOverlay(directory, target);
   const capture = options.desktop === true;
   const modules = [...(capture ? [path.join(ROOT, 'src/harbor')] : []), options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay, log: path.join(logs, 'harbor.log'),
-    command: [...harbor, 'run', '-p', directory, '-a', capture ? 'genesis_desktop:DesktopAgent' : options.agent, '-k', String(attempts), '-n', '1',
+    command: [...harbor, 'run', ...(options.backend === 'daytona' ? ['--env', 'daytona'] : []),
+      '-p', directory, '-a', capture ? 'genesis_desktop:DesktopAgent' : options.agent, '-k', String(attempts), '-n', '1',
       '-o', logs, '--job-name', 'harbor', '--quiet',
       // Harbor asks before a run whose packages declare host variables, and
       // with no terminal to answer it stops. Every variable the user did not
@@ -3074,6 +3087,10 @@ function selectionCheck(outcomes, referenceFor) {
 }
 
 function recordRun(repo, name, options, held, joined = null) {
+  const backend = options.env ?? 'docker';
+  if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
+  const cloud = backend !== 'docker';
+  if (cloud && options.affected) throw new Error('--affected requires local Docker build identities. Choose a full cloud run or use --case.');
   // --affected leaves the choice of packages to the CLI, on the code the run
   // is of: it names no package, and it is never a base record.
   if (options.affected) {
@@ -3552,7 +3569,7 @@ function recordRun(repo, name, options, held, joined = null) {
       throw blocked('No agent adapter is configured.', repo, name, [{ code: 'harness_missing', kind: 'artifact', owner: 'agent', layer: 'kit',
         message: 'No evaluated agent is named for Harbor: --agent, or .genesis/edd/harness/harness.json with {"agent": "module:Class"}, names it.' }]);
     }
-    tools = runTools();
+    tools = runTools(backend);
     if (tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
   }
   // How many packages run at the same time, and the packages that run alone
@@ -3568,6 +3585,14 @@ function recordRun(repo, name, options, held, joined = null) {
   const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item),
     needs: liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((variable) => variable.name)) })), options);
   let host = hostOf(order);
+  if (backend === 'instabox' && executes && host.declared.length) {
+    throw blocked('Hosted runs accept sealed packages only.', repo, name, [{ code: 'instabox_host_variable', kind: 'technical', owner: 'agent',
+      layer: 'package', message: 'The hosted runner cannot forward host credentials or live dependencies.' }]);
+  }
+  if (backend === 'daytona' && host.declared.some((key) => key.startsWith('DAYTONA_'))) {
+    throw blocked('Daytona configuration belongs to the runner.', repo, name, [{ code: 'daytona_host_variable', kind: 'technical', owner: 'agent', layer: 'package',
+      message: 'Remove DAYTONA_* declarations from the task. Harbor needs its provider credentials on the host only.' }]);
+  }
   // A declaration Harbor would stop for is refused before anything starts:
   // no image is built, and no run is recorded or counted. So is a run in
   // which a package with a live dependency would go without a credential it
@@ -3581,6 +3606,7 @@ function recordRun(repo, name, options, held, joined = null) {
   if (parallel && !parallel.retry_after && !inLoop && !partial) {
     const earlierRun = earlier.findLast((run) => run.parallel?.join === parallel.join && run.scope === 'full');
     if (earlierRun && ['review', 'repair'].includes(parallelDisposition(earlierRun)) && earlierRun.parallel.plan === parallel.plan
+      && (earlierRun.environment_ref?.backend ?? 'docker') === backend
       && earlierRun.environment_ref?.harbor === tools.harbor && JSON.stringify(earlierRun.host_env) === JSON.stringify(hostRecord(host))) {
       verifyCandidateRecord(repo, name, earlierRun);
       return { ...earlierRun, directory: path.join(runs, earlierRun.run_id), reused: true, disposition: parallelDisposition(earlierRun) };
@@ -3632,8 +3658,9 @@ function recordRun(repo, name, options, held, joined = null) {
   // the host files its environment mounts. A run that executes nothing
   // builds nothing. The identity is recorded beside the results and decides
   // nothing about them: the same code stays the whole repository's digest.
-  if (executes) progress(`building the images of ${runnable.length} ${runnable.length === 1 ? 'package' : 'packages'} to read ${runnable.length === 1 ? 'its' : 'their'} build identity`);
-  const identity = executes ? packageIdentities(repo, runnable, { tree: rebuilt?.tree ?? repo, timeout: options.timeout ?? 30 }) : null;
+  const localBuild = executes && !cloud;
+  if (localBuild) progress(`building the images of ${runnable.length} ${runnable.length === 1 ? 'package' : 'packages'} to read ${runnable.length === 1 ? 'its' : 'their'} build identity`);
+  const identity = localBuild ? packageIdentities(repo, runnable, { tree: rebuilt?.tree ?? repo, timeout: options.timeout ?? 30 }) : null;
   // Each build that gives an image is made twice, the second time from
   // Docker's cache, so the calls are more than the builds.
   if (identity) progress(`build identity: ${identity.builds} ${identity.builds === 1 ? 'build' : 'builds'}, ${identity.calls} ${identity.calls === 1 ? 'call' : 'calls'} of docker build, in ${identity.seconds} s`);
@@ -3804,6 +3831,20 @@ function recordRun(repo, name, options, held, joined = null) {
     progress(`affected: ${ready.length} of ${ready.length + notRun.length} packages run (${ready.map((item) => item.id).join(', ')}); ${notRun.length} not run`);
   }
   const started = new Date();
+  const remoteTasks = new Map();
+  if (cloud && executes) {
+    const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), `genesis-edd-${backend}-`)));
+    held.push(scratch);
+    for (const item of order) {
+      try {
+        const staged = stageDaytonaTask(item, { scratch, tree: rebuilt?.tree ?? repo, files: rebuilt?.files, harness: harnessDirectory });
+        remoteTasks.set(item.id, { directory: staged, ...(backend === 'instabox' ? { hosts: stageInstaBox(staged) } : {}) });
+      } catch (error) {
+        throw blocked(`Cannot prepare the ${backend} task.`, repo, name, [{ code: `${backend}_staging_failed`, kind: 'technical', owner: 'agent',
+          layer: 'package', case: item.id, message: error.message }]);
+      }
+    }
+  }
   const unfinished = unfinishedRuns(runs);
   // Each run gets a folder of its own; two runs in the same second never share one.
   mkdirSync(runs, { recursive: true });
@@ -3848,7 +3889,7 @@ function recordRun(repo, name, options, held, joined = null) {
   // The run index learns of this run before Harbor starts: if its folder or
   // run.json goes, it still counts.
   if (parallel) parallel.live_cases = order.filter(liveCase).map((item) => item.id);
-  appendRunIndex(runs, { event: 'start', ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
+  appendRunIndex(runs, { event: 'start', ...(cloud ? { backend } : {}), ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
     loop: side === 'base' ? null : loopRef, spec: spec.sha256, code: { identity: codeIdentity(snapshot, repo), snapshot },
     cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests,
     // Kept here too, so a run whose record is lost still says what it built.
@@ -3899,8 +3940,9 @@ function recordRun(repo, name, options, held, joined = null) {
     const begun = wave.map((item) => {
       progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${running.indexOf(item) + 1}/${running.length}, ${times(perCase[item.id])})`);
       // A baseline on the rebuilt start code builds every image from that folder.
-      return harborCall(harborCommand(), item, path.join(directory, item.id),
-        { agent: agentOf(item), desktop: item.journey_case?.desktop === true, model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+      const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
+      return harborCall(harborCommand(), task, path.join(directory, item.id),
+        { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');
@@ -4070,7 +4112,7 @@ function recordRun(repo, name, options, held, joined = null) {
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
-    environment_ref: { harbor: tools.harbor, agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
+    environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
       ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
       attempts_by_case: executes ? Object.fromEntries(ran.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
       dependencies: Object.fromEntries(ready.map((item) => [item.id, item.dependencies])),
@@ -4148,6 +4190,8 @@ function recordRun(repo, name, options, held, joined = null) {
     // attempt of each package unless --attempts says otherwise. Inside a loop
     // only Harbor can still differ: other settings are refused.
     if (base?.is_baseline && base.environment_ref) {
+      const previousBackend = base.environment_ref.backend ?? 'docker';
+      if (previousBackend !== backend) warnings.push(`This run used ${backend} and baseline ${base.run_id} used ${previousBackend}.`);
       const names = { agent: 'agent', model: 'model', attempts: 'attempts', harbor: 'Harbor version' };
       // A screen run makes one attempt of each package by design.
       const differ = Object.keys(names).filter((key) => key in base.environment_ref
@@ -4237,7 +4281,7 @@ function recordRun(repo, name, options, held, joined = null) {
   };
   return {
     ...(parallel ? { parallel, disposition: parallelDisposition(record) } : {}),
-    run_id: runId, directory, side, scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
+    run_id: runId, directory, side, ...(cloud ? { backend } : {}), scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
     // A run of the affected packages says in one fixed sentence how much of
     // the change it ran: of every package of the change, those it left out
     // and those that cannot run yet alike (skipped). not_run names the ones
@@ -4347,6 +4391,12 @@ export function cleanupRun(repo, name, { run } = {}) {
   if (!filled(run)) throw new Error('--run names the run whose Harbor containers to remove.');
   const runsDirectory = path.join(eddDirectory(repo, name), 'runs');
   const record = readRuns(runsDirectory).find((entry) => entry.run_id === run);
+  if ((record?.environment_ref?.backend ?? readRunIndex(runsDirectory).runs.get(run)?.start?.backend) === 'instabox') {
+    throw new Error('The Genesis runner owns InstaBox cleanup. Check the cloud receipt and its deletion deadline.');
+  }
+  if (record?.environment_ref?.backend === 'daytona' || readRunIndex(runsDirectory).runs.get(run)?.start?.backend === 'daytona') {
+    throw new Error('Harbor manages Daytona sandbox deletion. Check Daytona for an interrupted run.');
+  }
   const folder = path.join(runsDirectory, run);
   if (!record && !existsSync(folder)) throw new Error(`No run ${run} in .genesis/edd/${name}/runs/ or its run index.`);
   const trials = new Map();

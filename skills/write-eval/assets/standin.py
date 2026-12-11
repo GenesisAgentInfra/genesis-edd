@@ -583,16 +583,16 @@ class Service:
         request["path_params"] = {}
         return None, None
 
-    def response_context(self, route, request, rows):
+    def add_related(self, route, request, rows):
         # Resolve only records referenced by this particular response.
         relation = route.get("related")
         if not relation:
-            return request
+            return
         ids = [dig(row, relation["from"]) for row in rows]
         related = [row for row in self.state.get(relation["collection"], [])
                    if dig(row, relation.get("key", "id")) is not None
                    and dig(row, relation.get("key", "id")) in ids]
-        return {**request, "related": related}
+        request["related"] = related
 
     def answer(self, index, route, request):
         required = {**self.config.get("headers", {}), **route.get("headers", {})}
@@ -619,14 +619,12 @@ class Service:
                      else [same(lookup(request, ref))] for field, ref in match.items()}
             found = [item for item in items if all(same(dig(item, field)) in asked[field] for field in match)]
             found = filtered(route, request, found, self.state)
-            context = self.response_context(route, request, found)
+            self.add_related(route, request, found)
             source = found
             if "each" in route:
-                found = [fill(route["each"], context, item=item) for item in found]
+                found = [fill(route["each"], request, item=item) for item in found]
             if "body" in route:
-                body = fill(route["body"], context, items=found)
-                if "related" in route:
-                    request["primary_response"] = fill(route["body"], {**context, "related": []}, items=found)
+                body = fill(route["body"], request, items=found)
             else:
                 body = {route["wrap"]: found} if route.get("wrap") else found
             if "each" in route and includes_list(body, found):
@@ -670,10 +668,8 @@ class Service:
         if action == "get":
             found = items[position].get(route["answer_field"]) if "answer_field" in route else items[position]
             if "body" in route:
-                context = self.response_context(route, request, [items[position]])
-                if "related" in route:
-                    request["primary_response"] = fill(route["body"], {**context, "related": []}, wanted, item=found)
-                found = fill(route["body"], context, wanted, item=found)
+                self.add_related(route, request, [items[position]])
+                found = fill(route["body"], request, wanted, item=found)
             return route.get("status", 200), found, self.out(route, request, wanted)
         if action == "update":
             if isinstance(request["body"], dict):
@@ -728,9 +724,13 @@ class Service:
                      "body": body, "route": index, "status": status, "response": answer,
                      "operation": route.get("action") if route and "sequence" not in route else None,
                      "collection": (route or {}).get("collection")}
-            for field in ("primary_response", "projected_rows"):
-                if field in request:
-                    entry[field] = request[field]
+            if "projected_rows" in request:
+                entry["projected_rows"] = request["projected_rows"]
+            related = request.get("related")
+            if related and includes_list(answer, related):
+                # Keep the joined rows under their own collection, only when actually returned.
+                entry["related_rows"] = {route["related"]["collection"]: related}
+                entry["primary_response"] = copy.deepcopy(answer, {id(related): []})
             # Later writes must not change what an earlier in-process read returned.
             self.ledger.append(copy.deepcopy(entry))
             if self.ledger_path:

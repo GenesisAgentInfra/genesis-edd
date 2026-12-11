@@ -56,9 +56,10 @@ const nonEmpty = (entries) => Array.isArray(entries) ? entries.length > 0 : isRe
 // make the CLI refuse it. Read-only: nothing is written, and no stage or
 // order is assumed. Each command still checks its own gates when it runs;
 // blocked_by lists the gaps visible from here.
-export function workflowStatus(repo, name) {
+export function workflowStatus(repo, name, backend = 'docker') {
   const directory = changeDirectory(repo, name);
-  const cmd = (...words) => [...words.slice(0, 2), name, '--repo', repo, ...words.slice(2)];
+  const cmd = (...words) => [...words.slice(0, 2), name, '--repo', repo, ...words.slice(2),
+    ...(backend !== 'docker' && words[0] === 'run' && words[1] === 'start' ? ['--env', backend] : [])];
   const actions = [];
   const action = (command, { by = 'agent', satisfies = [], needs = [], effect = null, blocked_by: blockedBy = [], ...facts } = {}) => {
     actions.push({ command, by, satisfies, needs, effect, blocked_by: [...new Set(blockedBy)], allowed: blockedBy.length === 0, ...facts });
@@ -155,12 +156,13 @@ export function workflowStatus(repo, name) {
   const directDone = direct?.state === 'accepted' && direct.of_current_export;
 
   // Machine: Docker and Harbor, Git, and the project's mode.
-  const tools = runTools();
+  const tools = runTools(backend);
   if (!directRunning) machineGaps.push(...tools.gaps.map(clean));
   const code = codeSnapshot(repo).snapshot;
   if (code.changed_files === null) machineGaps.push({ code: 'git_missing', kind: 'technical', owner: 'user', layer: 'machine', message: 'This project is not a Git repository, so no run can pin its code.' });
   const machine = { project: { mode: project.mode }, harbor: tools.harbor ?? null, docker: tools.docker, git: code.changed_files !== null, map, gaps: machineGaps };
   const toolCodes = codes(tools.gaps);
+  if (backend !== 'docker') machine.backend = backend;
 
   // Loop: the latest loop of the change, whatever export it ran for.
   let status = null;
@@ -341,7 +343,8 @@ export function workflowStatus(repo, name) {
       action(cmd('eval', 'sync'), { satisfies: ['shared_code_matches_kit'], effect: editingEndsLoop ? 'ends_loop' : null, cases: packages.shared_code_mismatch });
     }
     if (checkable.length) {
-      action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...toolCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
+      const probeCodes = backend !== 'docker' ? codes(runTools().gaps) : toolCodes;
+      action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...probeCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
         ...(acceptedElsewhere ? { needed: false, note: 'the change is accepted, and its proofs were recorded where the loop ran; proving the packages here is optional' } : {}) });
     }
   }
@@ -439,7 +442,7 @@ export function workflowStatus(repo, name) {
     // says: it builds the images, and this status builds nothing.
     const ofExportRuns = runs.filter((run) => run.spec_snapshot?.sha256 === handoff.id);
     const selecting = ofExport && !status.abandoned ? status : null;
-    action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds, ...hosts,
+    if (backend === 'docker') action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds, ...hosts,
       blocked_by: [...headBlocked, ...(ofExportRuns.some(referenceCandidate) ? [] : ['no_reference']), ...(selecting?.selection?.blocked_by ?? []),
         ...(selecting?.final?.needed && selecting.final.pending ? ['affected_final_run'] : [])],
       in_loop: inLoop, needed: false, ...(inLoop ? { spends: 'loop_budget' } : { acceptance: false, ...(acceptedLoop ? { spends: 'loop_budget' } : {}) }), never: ['pass', 'accepted run', 'iteration'],
@@ -579,7 +582,10 @@ export function workflowStatus(repo, name) {
   // wanted now, the agent's before the user's. A pending checks confirmation
   // is suggested as the review the user decides on.
   const sameCommand = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((word, index) => word === b[index]);
-  const fromLoop = running && Array.isArray(status?.suggestion?.command) ? status.suggestion : null;
+  let fromLoop = running && Array.isArray(status?.suggestion?.command) ? status.suggestion : null;
+  if (backend !== 'docker' && fromLoop?.command[0] === 'run' && fromLoop.command[1] === 'start') {
+    fromLoop = { ...fromLoop, command: [...fromLoop.command, '--env', backend] };
+  }
   const loopAllowed = fromLoop ? actions.some((entry) => entry.allowed && sameCommand(entry.command, fromLoop.command)) : false;
   const loopSuggestion = loopAllowed ? fromLoop : null;
   const optional = ['review', 'import', 'remap', 'tests', 'dispute', 'end', 'report', 'adopt'];
@@ -654,6 +660,6 @@ export function workflowStatus(repo, name) {
 
 // The earlier stage-by-stage check, kept as a name for workflowStatus: the
 // stage is no longer read.
-export function checkWorkflow(repo, stage, name) {
-  return { ...workflowStatus(repo, name), ...(stage ? { stage_ignored: stage } : {}) };
+export function checkWorkflow(repo, stage, name, backend) {
+  return { ...workflowStatus(repo, name, backend), ...(stage ? { stage_ignored: stage } : {}) };
 }

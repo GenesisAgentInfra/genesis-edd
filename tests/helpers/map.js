@@ -68,7 +68,8 @@ export function fakeMapTools(t) {
       const modules = path.join(ROOT, 'node_modules');
       writeFileSync(path.join(bin, 'npm'), `#!/bin/sh
 echo "$@" >> "${path.join(directory, 'npm.log')}"
-/bin/mkdir -p node_modules/@fission-ai || exit 1
+/bin/mkdir -p node_modules/@fission-ai node_modules/@balena || exit 1
+/bin/ln -s "${path.join(modules, '@balena/dockerignore')}" node_modules/@balena/dockerignore || exit 1
 /bin/ln -s "${path.join(modules, 'yaml')}" node_modules/yaml || exit 1
 /bin/ln -s "${path.join(modules, '@fission-ai/openspec')}" node_modules/@fission-ai/openspec || exit 1
 `, { mode: 0o755 });

@@ -143,6 +143,25 @@ test('a fixed caller case survives planning and its proof cannot invent another 
   assert.match(readFileSync(path.join(journey, 'tests/fixtures/journey.sh'), 'utf8'), /lookup R7/);
 });
 
+test('the environment brief preserves the frozen prerequisites of every group in a shared journey', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2')
+    .replace('- **WHEN** 报告提交返回失败', '- **GIVEN** Report A has an invalid attachment\n- **WHEN** 报告提交返回失败')
+    .replace('- **WHEN** 报告提交返回成功', '- **GIVEN** Report B has a valid attachment\n- **WHEN** 报告提交返回成功'));
+  exportSpec(repo, CHANGE);
+  writeFileSync(path.join(repo, 'case.json'), JSON.stringify({
+    instruction: 'Submit the batch', world: 'Two reports', expected: 'Report submission results', services: ['web'],
+  }));
+  newEval(repo, CHANGE, { journey: true, caseFile: 'case.json' });
+  const kit = path.join(repo, '.genesis/edd/harness/harness.json');
+  const harness = JSON.parse(readFileSync(kit, 'utf8'));
+  writeFileSync(kit, JSON.stringify({ ...harness, standin_image: 'python@sha256:' + '1'.repeat(64) }));
+  planEval(repo, CHANGE, { groupSize: 1 });
+  const world = readFileSync(path.join(root, 'briefs/worker-world-journey.md'), 'utf8');
+  assert.match(world, /GIVEN Report A has an invalid attachment/);
+  assert.match(world, /GIVEN Report B has a valid attachment/);
+});
+
 test('a separately authored world cannot let another part pass discovery from an echo', (t) => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-shared-lookup-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -184,6 +203,7 @@ test('a simulated reading list can expand the authors of its returned books', ()
     'import sys',
     'sys.path.insert(0, sys.argv[1])',
     'from standin import Service',
+    'from checks import judge_read, misses_read',
     'route = {"action":"list","method":"GET","path":"/books","collection":"books","match":{"shelf":"query.shelf"},',
     '         "related":{"collection":"authors","from":"author_id"},"each":{"title":"{item.title}"},"body":{"books":"{items}","authors":"{related}"}}',
     'service = Service({"routes":[route],"collections":{"books":[{"title":"A","author_id":"a","shelf":"north"},{"title":"B","author_id":"b","shelf":"south"}],',
@@ -191,6 +211,23 @@ test('a simulated reading list can expand the authors of its returned books', ()
     'status, answer, headers = service.handle("GET","/books?shelf=north",{},b"")',
     'assert status == 200 and answer == {"books":[{"title":"A"}],"authors":[{"id":"a","name":"Ali"}]}, answer',
     'assert service.ledger[-1]["primary_response"] == {"books":[{"title":"A"}],"authors":[]}',
+    'evidence = {"services":{"library":{"ledger":service.ledger}}}',
+    'author = {"service":"library","collection":"authors","item":{"id":"a","name":"Ali"}}',
+    'assert judge_read(author, evidence)[0] == "pass"',
+    'assert judge_read(author, misses_read(author, evidence)[0][2])[0] == "fail"',
+    'assert judge_read({**author,"collection":"books"}, evidence)[0] == "fail"',
+    'assert judge_read({**author,"item":{"id":"b"}}, evidence)[0] == "fail"',
+    'route["body"] = {"books":"{items}"}',
+    'service.handle("GET","/books?shelf=north",{},b"")',
+    'evidence["services"]["library"]["ledger"] = service.ledger[-1:]',
+    'assert judge_read(author, evidence)[0] == "fail"',
+    'route = {"action":"get","path":"/books/{id}","collection":"books","related":route["related"],',
+    '         "body":{"book":"{item}","includes":{"writers":"{related}"}}}',
+    'service = Service({"routes":[route],"collections":{"books":[{"id":"A","author_id":"a"}],"authors":[{"id":"a","name":"Ali"}]}})',
+    'service.handle("GET","/books/A",{},b"")',
+    'evidence["services"]["library"]["ledger"] = service.ledger',
+    'assert judge_read(author, evidence)[0] == "pass"',
+    'assert judge_read({**author,"collection":"books"}, evidence)[0] == "fail"',
   ].join('\n');
   execFileSync('python3', ['-B', '-c', program, assets]);
 });

@@ -1,0 +1,47 @@
+"""In the isolated main container. Only provider operations cross the read-only socket."""
+import base64
+import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+class Proxy(BaseHTTPRequestHandler):
+    def operation(self):
+        n = int(self.headers.get('Content-Length',0))
+        if n < 0 or n > 65536:
+            self.send_error(413)
+            return
+        msg = {'service':self.server.service,'method':self.command,'path':self.path,
+               'headers':dict(self.headers),'body':base64.b64encode(self.rfile.read(n)).decode()}
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(22)
+            conn.connect('/opt/edd-bus/socket')
+            conn.sendall(json.dumps(msg).encode()+b'\n')
+            code,answer,headers = json.loads(conn.makefile('rb').readline())
+        mime = next((v for k,v in headers.items() if k.lower()=='content-type'),'application/json')
+        body = (answer if isinstance(answer,str) and 'json' not in mime else json.dumps(answer,ensure_ascii=False)).encode()
+        self.send_response(code)
+        for k,v in headers.items():
+            if k.lower() not in ('content-type','content-length','connection','transfer-encoding'):
+                self.send_header(k,str(v))
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = operation
+
+    def log_message(self,*args):
+        pass
+
+
+if __name__=='__main__':
+    for service,host in json.loads(Path('/opt/edd-bus/hosts.json').read_bytes()).items():
+        server = ThreadingHTTPServer((host,8080),Proxy)
+        server.service = service
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+    Path('/tmp/edd-proxy.ready').touch()
+    threading.Event().wait()
+

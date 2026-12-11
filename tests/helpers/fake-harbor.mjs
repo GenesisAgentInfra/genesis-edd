@@ -95,7 +95,7 @@ import path from 'node:path';
 const VERSION = 'harbor 0.0.0 (fake)';
 const FIXTURE_AGENT = 'genesis_fixture:FixtureAgent';
 const LOGGED_ENV = ['GENESIS_EDD_REPO', 'GENESIS_EDD_HARNESS', 'GENESIS_EDD_FIXTURE', 'PYTHONPATH'];
-const VALUED = new Set(['-p', '-a', '-k', '-n', '-o', '--job-name', '-m', '--extra-docker-compose']);
+const VALUED = new Set(['-p', '-a', '-k', '-n', '-o', '--job-name', '-m', '--extra-docker-compose', '--env']);
 const FLAGS = new Set(['--quiet', '--yes']);
 
 const argv = process.argv.slice(2);

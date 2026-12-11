@@ -277,14 +277,18 @@ Confirmation
       rest of the result; --full echoes the whole record (confirmation).
 
 Runs
-  run start NAME [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+  run start NAME [--env docker|instabox|daytona] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
                  [--retry-after RUN] [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
-      Runs ready packages with Harbor in local Docker and writes one record
+      Harbor uses local Docker by default. --env instabox submits a sealed task to
+      the Genesis runner with a Genesis ticket. --env daytona uploads the selected
+      task and its build inputs to a fresh Daytona sandbox and requires
+      harbor[daytona] and Daytona credentials. --affected needs local Docker.
+      Each invocation writes one record
       under runs/, listed in runs/index.jsonl before Harbor starts and after
       it ends. A run whose folder or run.json is gone counts as a failure of
       its gating checks on its code. --baseline records the code before a
@@ -298,7 +302,7 @@ Runs
       values that differ from it are refused. After a loop ended without
       acceptance, head runs and trials of the application code are refused
       until a new loop starts or the change is abandoned (change_locked). A
-      pass outside a loop is not acceptance. Before a run starts, the CLI
+      pass outside a loop is not acceptance. Before a local run, the CLI
       builds the image of every package it could run (docker build, each
       distinct build twice to see that it gives the same image) and records
       each package's build identity: those images and the host files its
@@ -487,7 +491,7 @@ Genesis Map (a separate, optional tool; these commands take no NAME)
       of each skill folder, what EDD did (edd), and the pinned commit.
 
 Status
-  workflow status NAME [--full]
+  workflow status NAME [--env docker|instabox|daytona] [--full]
       Read-only. The facts of every layer (spec, packages, confirmation,
       baseline, loop, ledger, direct, machine; machine.map says what files
       show of Genesis Map, which raises no gap), every gap, must_show for the decisions
@@ -540,6 +544,7 @@ const OPTIONS = {
   },
   run: {
     start: {
+      env: { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'retry-after': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
@@ -664,9 +669,9 @@ function directLoop(repo, name, action, values, tests) {
 
 // Read-only status of a change; it exits 0 whatever the change lacks.
 function status(argv, stage, name) {
-  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
+  const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, env: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
-  const result = stage ? checkWorkflow(repo, stage, name) : workflowStatus(repo, name);
+  const result = stage ? checkWorkflow(repo, stage, name, values.env) : workflowStatus(repo, name, values.env);
   return values.full ? result : shortStatus(result);
 }
 

@@ -1,0 +1,233 @@
+"""Single-replica private-job runner. The only public listener is this authenticated API."""
+import collections
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from twins import Twins
+
+LIMIT = 32 << 20
+JOBS = {}
+LOCK = threading.Lock()
+STARTS = collections.deque()
+HOME = Path(__file__).resolve().parent
+
+
+def authorized(token):
+    key = os.environ.get('RUNNER_SIGNING_KEY', '')
+    if len(key) < 32 or not re.fullmatch(r'[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}', token):
+        return False
+    stamp, digest = token.rsplit('.', 1)
+    expected = hmac.new(key.encode(),stamp.encode(),hashlib.sha256).hexdigest()
+    return int(stamp.split('.')[0]) > time.time() and hmac.compare_digest(expected,digest)
+
+
+def ib(*args, payload=None, timeout=90):
+    # No Railway or signing credentials in provider subprocesses.
+    env = {k:os.environ[k] for k in ('PATH','HOME','INSTABOX_API_KEY','INSTABOX_NO_TELEMETRY','INSTABOX_QUIET') if k in os.environ}
+    r = subprocess.run(['instabox',*args],input=payload,capture_output=True,env=env,timeout=timeout)
+    if r.returncode:
+        raise RuntimeError('InstaBox %s exit %d' % (args[0],r.returncode))
+    return json.loads(r.stdout) if '--json' in args else None
+
+
+def pack(data, job):
+    # Treat the entire client archive as opaque on the trusted host.
+    buf = io.BytesIO()
+    config = dict(url=os.environ['RUNNER_ORIGIN']+'/v1/jobs/'+job.id+'/twins', token=job.vm)
+    with tarfile.open(fileobj=buf,mode='w') as tar:
+        for file in sorted((HOME/'vm').glob('*.py')):
+            tar.add(file,arcname=file.name,recursive=False)
+        for name, raw in [('input.tgz',data),('control.json',json.dumps(config).encode())]:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(raw), 0o600
+            tar.addfile(info,io.BytesIO(raw))
+    return buf.getvalue()
+
+
+class Job:
+    def __init__(self, owner):
+        self.id, self.vm = secrets.token_hex(16), secrets.token_urlsafe(32)
+        self.owner = hashlib.sha256(owner.encode()).digest()
+        self.lock, self.twins = threading.Lock(), Twins()
+        self.stage, self.done, self.result, self.error = 'queued', None, None, None
+        self.audit = {'job':self.id,'provider':'instabox','template':'agent-browser','ttl_minutes':10}
+
+    def run(self, data):
+        start, machine = time.monotonic(), None
+        name = 'edd-'+self.id[:18]
+        try:
+            self.stage = 'provision'
+            box = ib('create','--json','--template','agent-browser','--name',name,'--meta','genesis='+self.id,
+                     '--secrets','none','--no-vault','--delete-after','10m','--ready-timeout','75s')
+            machine = box['id']
+            self.audit['create_seconds'] = round(time.monotonic()-start,3)
+            self.stage = 'run'
+            cmd = 'set -eu; umask 077; mkdir /tmp/edd; cd /tmp/edd; tar xf -; python3 -I -u vm.py'
+            out = ib('exec',machine,'--stdin','--timeout','435','--json','--',cmd,payload=pack(data,self),timeout=465)
+            if out.get('exitCode') or out.get('timedOut'):
+                raise RuntimeError('VM task failed')
+            self.stage = 'retrieve'
+            with tempfile.TemporaryDirectory() as folder:
+                file = Path(folder)/'result.tgz'
+                ib('pull',machine,'/tmp/edd/result.tgz',str(file),'--json')
+                if not file.is_file() or file.is_symlink() or file.stat().st_size > LIMIT:
+                    raise RuntimeError('Unexpected artifact')
+                self.result = file.read_bytes()
+        except Exception as exc:
+            self.error = self.stage+' failed: '+(str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)
+            print('job',self.id,self.error,flush=True)
+        finally:
+            self.stage = 'cleanup'
+            try:
+                with self.lock:
+                    self.vm = None
+                    self.audit['twins'] = self.twins.destroy()
+                    self.audit['sealed'] = self.twins.sealed
+                    self.audit['requests'] = self.twins.statuses
+            except Exception:
+                self.error = 'Twins cleanup unverified'
+            try:
+                for attempt in range(4):
+                    rows = ib('ls','--json',timeout=15)
+                    targets = [b for b in rows if b['name']==name and b.get('metadata',{}).get('genesis')==self.id
+                               and (not machine or b['id']==machine)]
+                    if not targets and not any(b['id']==machine for b in rows):
+                        self.audit['machine_deleted'] = True
+                        break
+                    if targets:
+                        try:
+                            ib('rm',targets[0]['id'],'--yes',timeout=55)
+                        except (RuntimeError,subprocess.TimeoutExpired):
+                            pass  # Reconcile deletions whose acknowledgements were lost.
+                    time.sleep(1)
+                if not self.audit.get('machine_deleted'):
+                    raise RuntimeError('unverified')
+            except Exception:
+                self.error = 'Machine cleanup unverified, 10-minute deletion timer set'
+            self.audit['seconds'] = round(time.monotonic()-start,3)
+            self.stage = 'failed' if self.error else 'complete'
+            self.done = time.monotonic()
+            print('job',self.id,self.stage,self.audit['seconds'],flush=True)
+
+    def dispatch(self, data):
+        op = data.get('op')
+        if op=='begin':
+            return self.twins.begin(data['seed'])
+        if op=='call':
+            return self.twins.call(data)
+        if op=='finish':
+            evidence = self.twins.finish()
+            raw = json.dumps(evidence,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
+            self.audit['evidence_sha256'] = hashlib.sha256(raw).hexdigest()
+            return evidence
+        raise ValueError('Unknown operation')
+
+
+def prune():
+    with LOCK:
+        for k,j in list(JOBS.items()):
+            if j.done and time.monotonic()-j.done > 300:
+                del JOBS[k]
+        while STARTS and time.monotonic()-STARTS[0]>3600:
+            STARTS.popleft()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(30)
+
+    def log_message(self,*args):
+        pass
+
+    def reply(self,status,body):
+        raw = isinstance(body,bytes)
+        data = body if raw else json.dumps(body,ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type','application/gzip' if raw else 'application/json')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self, maximum):
+        n = int(self.headers.get('Content-Length','0'))
+        if not 0 < n <= maximum:
+            raise ValueError()
+        data = self.rfile.read(n)
+        if len(data) != n:
+            raise ValueError()
+        return data
+
+    def route(self):
+        if self.path=='/healthz' and self.command=='GET':
+            return self.reply(200,{'status':'ok','protocol':1,'harbor':'0.27.0'})
+        value = self.headers.get('Authorization','')
+        token = value[7:] if value.startswith('Bearer ') and value.isascii() else ''
+        match = re.fullmatch(r'/v1/jobs/([0-9a-f]{32})(/twins|/result)?',self.path)
+        job = JOBS.get(match[1]) if match else None
+        if self.command=='POST' and job and match[2]=='/twins':
+            with job.lock:
+                if not job.vm or not secrets.compare_digest(token,job.vm):
+                    return self.reply(403,{})
+                return self.reply(200,job.dispatch(json.loads(self.body(128<<10))))
+        if not authorized(token):
+            return self.reply(401,{'error':'A valid Genesis run ticket is required'})
+        if self.command=='POST' and self.path=='/v1/jobs':
+            data = self.body(LIMIT)
+            if not data.startswith(b'\x1f\x8b'):
+                return self.reply(400,{'error':'Expected a compressed job'})
+            prune()
+            with LOCK:
+                if any(j.done is None for j in JOBS.values()) or len(STARTS)>=8:
+                    return self.reply(429,{'error':'Runner busy or hourly limit reached'})
+                job = Job(token)
+                JOBS[job.id] = job
+                STARTS.append(time.monotonic())
+                threading.Thread(target=job.run,args=(data,),daemon=True).start()
+            return self.reply(202,{'job':job.id})
+        if job and hmac.compare_digest(job.owner,hashlib.sha256(token.encode()).digest()):
+            if self.command=='GET' and match[2] is None:
+                return self.reply(200,dict(stage=job.stage,error=job.error,audit=job.audit if job.done else {}))
+            if job.done and self.command=='GET' and match[2]=='/result' and job.result:
+                return self.reply(200,job.result)
+            if job.done and self.command=='DELETE' and match[2] is None:
+                with LOCK:
+                    JOBS.pop(job.id,None)
+                return self.reply(200,{'removed':True})
+        self.reply(404,{})
+
+    def handle_request(self):
+        try:
+            self.route()
+        except (KeyError,ValueError,TypeError):
+            self.reply(400,{'error':'Invalid request'})
+        except (ConnectionError,TimeoutError):
+            return
+        except Exception as exc:
+            print('request failure',type(exc).__name__,flush=True)
+            self.reply(502,{'error':'Provider unavailable'})
+
+    do_GET = do_POST = do_DELETE = handle_request
+
+
+if __name__=='__main__':
+    for key in ('RUNNER_SIGNING_KEY','INSTABOX_API_KEY','TWINS_URL','TWINS_CREATE_KEY','RUNNER_ORIGIN'):
+        if not os.environ.get(key):
+            raise RuntimeError('Missing '+key)
+    class Server(ThreadingHTTPServer):
+        def service_actions(self):
+            prune()
+    Server(('0.0.0.0',int(os.getenv('PORT',8080))),Handler).serve_forever()
+

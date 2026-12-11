@@ -43,7 +43,7 @@ TABLE = r"""| Rule type | Fields | Pass when |
 | order | `"type":"order", "first":MATCHER, "then":MATCHER` | some first match comes before some then match |
 | state | `"type":"state", "service":S, "collection":C, "key":K, "key_field":"id", "where":W, "absent":false` | item K is in the final state and meets W; absent true: no such item |
 | unchanged | `"type":"unchanged", "service":S, "except":[{"collection":C, "key":K, "fields":[F]}]` | the final state equals the initial one outside the exceptions (no fields: the whole item; no key: the whole collection) |
-| reply | `"type":"reply", "record":"last" \| N \| {"where":W}, "where":W` | the record (the last, number N from 1, or the last that meets record.where, such as `{"stdin.json.action": "audience"}`) meets W |
+| reply | `"type":"reply", "record":"last" \| N \| {"where":W}, "where":W` | the record (the last, number N from 1, or the last that meets record.where, such as `{"stdin":{"mentions":"lookup"}}`) meets W |
 | all | `"type":"all", "rules":[RULE, ...]` | every rule passes: a line with several conditions (one message to A and none to B) |
 | any | `"type":"any", "rules":[RULE, ...]` | one rule passes: forms a correct program may take (a DM by user or by conversation; a select by name or by id; A then B or B then A) |
 
@@ -52,7 +52,7 @@ TABLE = r"""| Rule type | Fields | Pass when |
 - condition: a value (equal, exactly), `{"equals":v, "compare":"exact|casefold|trim|number|id|handle|resource_url"}` (id: equal without "-" and case; handle: a user name with or without @, u/ or /u/, any case), `{"in":[...], "compare":...}`, `{"not":v}`, `{"present":true|false}`, `{"contains":v}` (a list item or a substring), `{"mentions":"text", "compare":"casefold"}` (the text appears in any string inside the value, at any depth: Slack blocks, Notion rich text; a list of texts: each appears, so one message names both a channel and its recipient).
 - A reply array can be checked with {"row":{"id":"A","location":"west"}}. All literal fields must match one item anywhere. Optional "before":{"id":"B"} requires that item before the first matching B if B occurs. Add another row check if B must exist. Use fixed numeric positions only for an explicitly absolute rank.
 - resource_url compares complete HTTP(S) resource URLs ignoring only their fragments. Use it only when the requirement identifies the resource independently of its fragment.
-- `happened` (top level): `[MATCHER | {"reply":true}, ...]`, each must match. Default: any reply record or request. Not happened, or evidence missing: unknown.
+- `happened` (package level only, never inside a rule or part): `[MATCHER | {"reply":true}, ...]`, each must match. Default: any reply record or request. Not happened, or evidence missing: unknown.
 - Structured fields only: the meaning of free text is a judge line, never a rule.
 - `path.x` binds only a `{x}` segment of the matcher's path, percent-decoded. To name an item however the program addresses it (an id with or without dashes, by path or by body), match the stand-in's answer: `response.<key>`.
 - Rule on the effect the THEN line states (the write, the final state), never on how the program got there (which reads, queries or filters it used, the content type). Add an `order` rule only when the line implies a sequence ("the approved version is sent": approval before send).
@@ -1000,6 +1000,19 @@ def contains_record(value, fields):
     return False
 
 
+def returned_item(entry, collection, item):
+    response = entry.get("response")
+    if response is None:
+        return False
+    if entry.get("collection") == collection:
+        if (contains_record(entry.get("primary_response", response), item)
+                or contains_record(entry.get("projected_rows"), item)):
+            return True
+    linked = entry.get("related_rows", {})
+    return (isinstance(linked, dict) and contains_record(linked.get(collection), item)
+            and contains_record(response, item))
+
+
 def read_matches(rule, evidence):
     if not all(isinstance(rule.get(key), str) and rule[key] for key in ("service", "collection")):
         raise Unknown("read requires a service and collection")
@@ -1008,9 +1021,8 @@ def read_matches(rule, evidence):
         raise Unknown("read.item requires identifying properties of a returned record")
     ledger = part(evidence, rule["service"], "ledger")
     found = [i for i, entry in enumerate(ledger) if status_ok(entry.get("status"), "2xx")
-             and entry.get("operation") in ("get", "list") and entry.get("collection") == rule["collection"]
-             and (contains_record(entry.get("primary_response", entry.get("response")), item)
-                  or (entry.get("response") is not None and contains_record(entry.get("projected_rows"), item)))]
+             and entry.get("operation") in ("get", "list")
+             and returned_item(entry, rule["collection"], item)]
     if found and ("read_deadline" in evidence or "record" in rule):
         def instant(stamp):
             try:

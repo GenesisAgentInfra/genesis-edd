@@ -1,0 +1,87 @@
+"""Private controller. Provider credentials and owner reads stay on Railway."""
+import base64
+import http.client
+import json
+import os
+import re
+from urllib.parse import urlsplit, unquote
+
+
+class Twins:
+    def __init__(self):
+        self.record = None
+        self.initial = None
+        self.sealed = False
+        self.statuses = []
+
+    def request(self, method, path, token, raw=None, mime='application/json'):
+        url = urlsplit(os.environ['TWINS_URL'])
+        if not (url.scheme == 'http' and url.hostname.endswith('.railway.internal') and not url.path):
+            raise ValueError('A private Twins origin is required')
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=12)
+        try:
+            conn.request(method, path, raw, {'Authorization': 'Bearer '+token, 'Content-Type': mime})
+            response = conn.getresponse()
+            body = response.read()
+            return response.status, json.loads(body) if body else None
+        finally:
+            conn.close()
+
+    def inspect(self, path):
+        status, data = self.request('GET', self.root+path, self.record['owner_token'])
+        if status != 200:
+            raise RuntimeError('Twins inspection failed')
+        return data
+
+    def begin(self, seed):
+        if self.record or not isinstance(seed, dict) or not seed or not set(seed) <= {'slack','gmail','notion'}:
+            raise ValueError('Invalid service selection')
+        data = json.dumps({'services': list(seed), 'seed': seed, 'ttl_seconds': 900}).encode()
+        if len(data) > 65536:
+            raise ValueError('Twins seed exceeds 64 KiB')
+        code, record = self.request('POST', '/v1/runs', os.environ['TWINS_CREATE_KEY'].strip(), data)
+        if code != 201:
+            raise RuntimeError('Twins create failed (HTTP %d)' % code)
+        self.record = record
+        self.root = '/v1/runs/'+record['id']
+        self.initial = self.inspect('/state')['services']
+        return {'id': record['id']}
+
+    def call(self, req):
+        route = req['path']
+        if not self.record or self.sealed or req['service'] not in self.record['services']:
+            raise ValueError('No active service')
+        if (req['method'] not in ('GET','POST','PATCH','PUT','DELETE') or not re.fullmatch(r'/[^/\s#][^\s#]*|/',route)
+                or any(s in ('.','..','__standin') for s in unquote(route.split('?',1)[0]).split('/'))):
+            raise ValueError('Invalid provider request')
+        raw = base64.b64decode(req['body'], validate=True)
+        if len(raw) > 65536:
+            raise ValueError('Body exceeds 64 KiB')
+        path = self.record['services'][req['service']]['base_path']+route
+        code, data = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'])
+        self.statuses.append([req['service'],req['method'],route.split('?')[0],code])
+        return [code,data,{}]
+
+    def finish(self):
+        if not self.record or self.sealed:
+            raise ValueError('No open session')
+        self.sealed = True
+        events, after = [], 0
+        while True:
+            page = self.inspect('/events?limit=50&after='+str(after))
+            events.extend(page['events'])
+            if len(page['events']) < 50:
+                break
+            after = page['next_after']
+        return dict(initial=self.initial, final=self.inspect('/state')['services'], events=events)
+
+    def destroy(self):
+        if not self.record:
+            return None
+        owner = self.record['owner_token']
+        status,_ = self.request('DELETE',self.root,owner)
+        check,_ = self.request('GET',self.root,owner)
+        if status not in (204,404) or check != 404:
+            raise RuntimeError('Twins cleanup could not be verified')
+        return dict(id=self.record['id'], deleted=True, read_after_delete=check)
+
