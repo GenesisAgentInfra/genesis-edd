@@ -1,6 +1,7 @@
 // Host-local task tracking, never an EDD approval or application evidence.
 // An explicit development binding is scoped to a host session and prompt.
 // Every new user prompt disarms it until the agent reconciles the new scope.
+import { presentRunSuggestion } from './run-environment.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -118,7 +119,7 @@ export async function continuationHook(input, { home, now = Date.now(), status }
   }
   if (!state?.active || state.cwd !== cwd || (input.turn_id && state.prompt !== input.turn_id)) return {};
   const read = status ?? (await import('./workflow.js')).workflowStatus;
-  const workflow = await read(state.repo, state.change);
+  const workflow = presentRunSuggestion(await read(state.repo, state.change));
   // A user prompt or interrupt can arrive while workflow inspection runs.
   // Never restore the old active binding or block that newer prompt.
   if (readSession(session, { home, now })?.revision !== state.revision) return {};

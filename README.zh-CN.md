@@ -87,11 +87,11 @@ agent 会从两条路径里推荐一条，由你来选。
 
 走直接路径时，agent 实现改动，CLI 运行计划里列出的测试，然后由你接受或拒绝。测试在你的机器上运行，没有容器隔离，也没有网络隔离。
 
-**默认在本地运行。** 启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor。本地运行不需要 Genesis 凭证或云账号。
+**写好 eval 后，EDD 会问你要「本地跑」还是「云端跑」。** 选好后才会开始。选本地时传 `--env docker`，启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor。本地运行不需要 Genesis 凭证或云账号。
 
-要把封存的评测包放到云端运行，给 `run start` 加上 `--env instabox`。[云端运行服务](skills/run-eval/references/runs.md#instabox) 用 Genesis 运行凭证开一台临时 VM，返回行为证据后销毁机器。省略参数或传 `--env docker` 就会在本地运行。
+要把封存的评测包放到云端运行，给 `run start` 加上 `--env instabox`。[云端运行服务](skills/run-eval/references/runs.md#instabox) 用 Genesis 运行凭证开一台临时 VM，返回行为证据后销毁机器。省略参数时，CLI 会列出两个选项并等待选择，不会启动评测。
 
-**新项目。** Spec 确认后，宿主同时派发两个独立会话。A 实现首版代码，B 在隔离的工作区按同一份 Spec 编写并验证评测包。候选和封存的评测包都就绪后，B 直接运行。首轮通过就进入人工验收，确认的业务失败交给 A 修复。[并行工作流](skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path)
+**新项目。** Spec 确认后，宿主同时派发两个独立会话。A 实现首版代码，B 在隔离的工作区按同一份 Spec 编写并验证评测包。候选和封存的评测包都就绪后，B 按你选的环境运行。首轮通过就进入人工验收，确认的业务失败交给 A 修复。[并行工作流](skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path)
 
 **已有改动。** 需要比较基线时，在同一个会话里继续：
 

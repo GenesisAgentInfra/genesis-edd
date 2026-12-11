@@ -54,7 +54,7 @@ says so.
 For a new project on the eval path, use [parallel dispatch](../skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path).
 The host gives each worker the same frozen Spec and its own writable workspace.
 It stages each delivery in the orchestration checkout. Either can finish first.
-B runs the sealed checks against A's candidate after both receipts are ready.
+When both receipts are ready, the host asks where to run the eval. B runs the sealed checks against A's candidate in the environment the user chose.
 A first pass can go straight to review. A failed business check identifies
 what A must repair. Missing external access can be restored and retried.
 

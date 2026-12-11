@@ -1,3 +1,4 @@
+import { presentRunSuggestion, runEnvironmentChoice } from './run-environment.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -112,7 +113,7 @@ Parallel eval path for new projects
   parallel candidate NAME --spec SHA [--replaces SHA]
   parallel seal NAME --spec SHA [--replaces SHA]
       Publish the candidate or reviewed native eval package from either branch.
-      The coordinator calls run start when both receipts for this Spec are current.
+      When both receipts are current, the coordinator offers local and hosted execution and waits for the selected backend.
   run start NAME --retry-after RUN --approved-by NAME --ref REF
       After an interrupted or lost run, check its external effects and record
       approval for the retry. An active run still holds the execution lock.
@@ -285,7 +286,8 @@ Runs
                  [--retry-after RUN] [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
-      Harbor uses local Docker by default. --env instabox submits a sealed task to
+      Choose --env docker for local execution. Without --env, a real run returns
+      the two choices and exits 2 before starting. --env instabox submits a sealed task to
       the Genesis runner with a Genesis ticket. --env daytona uploads the selected
       task and its build inputs to a fresh Daytona sandbox and requires
       harbor[daytona] and Daytona credentials. --affected needs local Docker.
@@ -683,7 +685,8 @@ function status(argv, stage, name) {
   const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, env: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
   const result = stage ? checkWorkflow(repo, stage, name, values.env) : workflowStatus(repo, name, values.env);
-  return values.full ? result : shortStatus(result);
+  const shown = presentRunSuggestion(result, values.env);
+  return values.full ? shown : shortStatus(shown);
 }
 
 // map install and map status: Genesis Map on this machine, for no project.
@@ -779,9 +782,9 @@ function dispatch(argv) {
   if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');
 
   if (command === 'parallel') {
-    if (action === 'start') return startParallel(repo, name);
-    if (action === 'status') return parallelStatus(repo, name);
-    return submitParallel(repo, name, action === 'seal' ? 'eval' : 'candidate', values);
+    const status = action === 'start' ? startParallel(repo, name) : action === 'status' ? parallelStatus(repo, name)
+      : submitParallel(repo, name, action === 'seal' ? 'eval' : 'candidate', values);
+    return status.state === 'ready_to_run' ? { ...status, next_run: runEnvironmentChoice(['run', 'start', name, '--repo', repo]) } : status;
   }
   if (command === 'spec') {
     if (action === 'new') return newSpec(repo, name, values);
@@ -820,7 +823,7 @@ function dispatch(argv) {
         model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
         maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
         judgeGating: values['judge-gating'] ?? [], acceptVerdict: values['accept-verdict'] ?? [], acceptReason: values['accept-reason'] ?? [] });
-      return values.full ? result : shortConfirm(result);
+      return { ...(values.full ? result : shortConfirm(result)), next_run: runEnvironmentChoice() };
     }
     if (action === 'rebind') {
       const result = rebindEval(repo, name);
@@ -866,6 +869,10 @@ function dispatch(argv) {
       const result = cleanupRun(repo, name, { run: values.run });
       if (result.errors?.length) process.exitCode = 1;
       return result;
+    }
+    if (values.env === undefined && values.unavailable === undefined) {
+      process.exitCode = 2;
+      return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
     const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
     const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,

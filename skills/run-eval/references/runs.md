@@ -64,6 +64,8 @@ JSON array, such as
 ones are `harbor_missing` and `docker_unavailable` (owner agent, layer
 machine): a machine problem, never a failing check.
 
+Choose the execution environment after authoring. A bare `run start` returns two options and exits 2 without starting a run. Pass `--env docker` for local Docker or `--env instabox` for the hosted runner. Recording an unavailable baseline does not start a run.
+
 ### InstaBox
 
 Use `--env instabox` for hosted runs. The CLI submits one sealed package per
@@ -116,7 +118,7 @@ accessible from the sandbox. Project links and private configuration in
 the task can block staging. The CLI removes its temporary copy on exit.
 
 Daytona runs record `environment_ref.backend` and report `backend` in
-the result. Local runs and older records use Docker by default.
+the result. A local run uses Docker. Older records can omit the backend field.
 `--affected` uses local Docker build identities. On Daytona use a full run
 or select packages with `--case`. Fixture proofs through `eval check` still
 run locally. If authentication fails, report the execution error and

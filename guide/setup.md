@@ -34,7 +34,7 @@ for the commands, recovery rules and limits.
 
 ## Docker and Harbor
 
-Local Docker is the default for `run start`. To run a sealed package in the cloud, use `--env instabox` and follow the [hosted runner setup](../skills/run-eval/references/runs.md#instabox). Package proof with `eval check` still uses local Harbor and Docker.
+After write-eval, choose local Docker or hosted InstaBox. With no `--env`, `run start` returns those choices without executing. Pass `--env docker` for local runs. To run a sealed package in the cloud, use `--env instabox` and follow the [hosted runner setup](../skills/run-eval/references/runs.md#instabox). Package proof with `eval check` still uses local Harbor and Docker.
 
 You can write specs and task packages before setting up Docker. Checking the
 verifiers (`eval check`), running evals and iterating on the results require
