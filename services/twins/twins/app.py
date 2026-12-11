@@ -1,5 +1,6 @@
 """HTTP boundary. Store owns run isolation and Catalog owns provider semantics."""
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -66,8 +67,7 @@ async def create(req):
         raise Problem(422, "provide a nonempty list of unique catalog service names")
     if not isinstance(seed, dict) or seed.keys() - set(names) or type(ttl) is not int or not 60 <= ttl <= 86400:
         raise Problem(422, "invalid seed or TTL (60 to 86400 seconds)")
-    baselines = {n: catalog.baseline(n, seed.get(n, {})) for n in names}
-    workspace.prepare(catalog, baselines, MAX_STATE_BYTES)
+    baselines = workspace.baselines(catalog, names, seed, MAX_STATE_BYTES)
     run = await run_in_threadpool(req.app.state.store.create, baselines, ttl)
     metadata = catalog.describe()
     run["services"] = {n: {"base_path": f"/v1/runs/{run['id']}/services/{n}", **metadata[n]} for n in names}
@@ -116,9 +116,11 @@ async def provider(req):
             raise ValueError()
         raw = await body(req)
         mime = req.headers.get("content-type", "").split(";")[0].lower()
-        if raw and mime == "application/json":
+        binary = any(method==req.method and pattern.match(target.split("?",1)[0])
+                     for method,pattern in req.app.state.catalog.uploads.get(params["name"],()))
+        if not binary and raw and mime == "application/json":
             parse(raw)
-        else:
+        elif not binary:
             decoded = raw.decode("utf8")
             if mime == "application/x-www-form-urlencoded":
                 decoded = unquote_plus(decoded, errors="strict")
@@ -137,6 +139,10 @@ async def provider(req):
             and v.isascii() and v.isprintable() and len(v) < 4096}
     if code in (204, 304) or (code == 202 and answer is None):
         return Response(status_code=code, headers=safe)
+    if (isinstance(answer, dict) and "content_base64" in answer and
+            extra.get("content-type") == "application/octet-stream"):
+        return Response(base64.b64decode(answer["content_base64"], validate=True), status_code=code,
+                        headers=safe, media_type="application/octet-stream")
     if isinstance(answer, str) and any(k.lower() == "content-type" and v == "text/plain" for k, v in extra.items()):
         return Response(answer, status_code=code, headers=safe, media_type="text/plain")
     return JSONResponse(answer, status_code=code, headers=safe)

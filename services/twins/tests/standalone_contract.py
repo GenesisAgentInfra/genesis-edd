@@ -4,21 +4,21 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops"):
+for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive"):
     config = json.loads((assets / (name+".json")).read_bytes())
     services[name] = engine.Service(config)
 
 
 def call(name, method, path, expected, body, idem=None):
     service = services[name]
-    raw = json.dumps(body).encode() if body is not None else b""
+    raw = body if isinstance(body,bytes) else json.dumps(body).encode() if body is not None else b""
     headers = dict(service.config["headers"])
     if idem is not None:
         headers["Idempotency-Key"] = idem
@@ -38,6 +38,8 @@ google_drive(call)
 directory(call)
 attio(call)
 loops(call)
+microsoft(call)
+onedrive(call)
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 

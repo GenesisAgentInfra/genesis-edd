@@ -152,6 +152,7 @@ Only the standard library is used, so any image with python3 runs it.
 """
 
 import argparse
+import base64
 import copy
 import json
 import os
@@ -748,7 +749,11 @@ class Service:
                 if parts.path == ADMIN + "state":
                     return 200, self.state, {}
             return 404, {"error": "no such admin route"}, {}
-        text = raw.decode("utf-8", "replace")
+        # Binary routes are selected from the trusted descriptor before JSON
+        # decoding. The evidence remains JSON-safe even for non-UTF8 content.
+        binary = any(r.get("binary_in") and method == r["method"] and regex.match(parts.path)
+                     for r,regex in self.routes)
+        text = "" if binary else raw.decode("utf-8", "replace")
         form = "application/x-www-form-urlencoded" in {k.lower(): v for k, v in headers.items()}.get("content-type", "")
         try:
             body = json.loads(text) if text.strip() else None
@@ -757,6 +762,8 @@ class Service:
             if form:
                 fields = parse_qs(text, keep_blank_values=True)
                 body = {key: values[0] if len(values) == 1 else values for key, values in fields.items()}
+        if binary:
+            body = {"content_base64":base64.b64encode(raw).decode("ascii")}
         request = {"method": method, "path": parts.path, "query": parse_qs(parts.query, keep_blank_values=True),
                    "headers": {k.lower(): v for k, v in headers.items()}, "body": body}
         with self.lock:
@@ -799,6 +806,8 @@ def server(service, port):
             kind = next((value for name, value in extra.items() if name.lower() == "content-type"), "application/json")
             raw_text = isinstance(answer, str) and "json" not in kind
             data = (answer if raw_text else json.dumps(answer, ensure_ascii=False)).encode("utf-8")
+            if kind == "application/octet-stream" and isinstance(answer,dict) and "content_base64" in answer:
+                data = base64.b64decode(answer["content_base64"], validate=True)
             extra = {name: value for name, value in extra.items() if name.lower() != "content-type"}
             if status in (204, 304) or (status == 202 and answer is None):
                 data = b""

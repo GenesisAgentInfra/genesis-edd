@@ -63,6 +63,7 @@ const PREVIOUS_SKILL_HASHES = {
   'write-eval/assets/standins/google-calendar.json': ['sha256:3364e263019ad1f93ca5feac61768d7ca7f528fa745bc63c011b93b8d5bf1d4e'],
   'write-eval/assets/native.json': ['sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
   'write-eval/assets/hosted.json': [
+    'sha256:ee86ef7b0d7dfede481caf3856ace2bc958fabb54810b447c6e2ce3c831b7b6d',
     'sha256:a9d3dd3bacbcdbfc7c83def46d51452f07e520084e5a01df6dc4fc6c757a8d01',
     'sha256:b9e20ae35b04a4d5ab157819d7940b46a198cd695e08ce244c3c1c51d5c4919d',
     'sha256:6cd60d037c7f0f6585f7fe366fbf7fc4699ab4134230e7f380413f5175cca448',
@@ -71,6 +72,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:60cd08989c3ee08f9f1833c0e45911ae33dc795fb6e5d34964f7b54474ce85d8'],
   'write-eval/assets/standins/slack.json': ['sha256:d958fe7516b71e98035c8dae5f3c6b828f986e53f3eeebdc1711984a3bc23a44'],
   'write-eval/assets/standin.py': [
+    'sha256:4a9b8de2426cd9c9407ab7bee4dd1c5d16f4f7e99ffee99986f3db9ee9bc3a1a',
     'sha256:b3670ef62f9efb1a623ca1a177e283e05979f902643d3c8dab7521196154f132',
     'sha256:4e93b58dc51c6009a3645f7534005b0833f32b76ce348989726db2feae0c26a7',
     'sha256:693d599450684ef3b2d7d2eb1e7293d71deae7c1b18eda2df9a780dd702352e3',

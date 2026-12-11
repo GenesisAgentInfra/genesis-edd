@@ -353,3 +353,86 @@ def loops(call):
     assert not api("GET",target)
     assert not api("GET","transactional-emails")["data"]
     api("POST","transactional",{"email":one["email"],"transactionalId":"missing"},404)
+
+
+def microsoft(call):
+    def api(method,path,data=None,code=200):
+        return call("microsoft",method,"/v1.0/"+path,code,data)
+    actor=api("GET","me?$select=id,mail")
+    assert set(actor)=={"id","mail"}
+    assert api("GET","users/"+actor["id"]+"/mailFolders/inbox")["totalItemCount"]==0
+    folders="me/mailFolders"
+    first=api("GET",folders+"?$top=2&$count=true")
+    assert first["@odata.count"]==6 and len(first["value"])==2
+    second=call("microsoft","GET",first["@odata.nextLink"],200,None)
+    assert len({r["id"] for r in first["value"]+second["value"]})==4
+    custom=api("POST",folders,{"displayName":"Follow-up"},201)
+    api("POST",folders,{"displayName":"follow-up"},409)
+    child=api("POST",folders+"/"+custom["id"]+"/childFolders",{"displayName":"Review","isHidden":True},201)
+    base=folders+"/"+custom["id"]
+    assert api("GET",base)["childFolderCount"]==1
+    assert not api("GET",base+"/childFolders")["value"]
+    assert api("GET",base+"/childFolders?includeHiddenFolders=true")["value"]==[child]
+    messages="me/messages"
+    draft=api("POST",messages,{"subject":"Report","body":{"contentType":"text","content":"First"}},201)
+    target=messages+"/"+draft["id"]
+    api("POST",target+"/send",code=400)
+    assert api("GET",folders+"/drafts")["totalItemCount"]==1
+    to={"emailAddress":{"address":"synthetic@example.test"}}
+    api("PATCH",target,{"toRecipients":[to],"subject":"Update"})
+    api("POST",target+"/send",code=202)
+    api("GET",target,code=404)
+    sent=api("GET",folders+"/sentitems/messages?$filter=subject%20eq%20%27Update%27")["value"][0]
+    assert sent["conversationId"]==draft["conversationId"] and not sent["isDraft"]
+    sent_path=messages+"/"+sent["id"]
+    api("PATCH",sent_path,{"subject":"Cannot edit a sent message"},400)
+    api("POST",sent_path+"/move",{"destinationId":"unknown"},404)
+    assert api("GET",folders+"/sentitems")["totalItemCount"]==1
+    moved=api("POST",sent_path+"/move",{"destinationId":custom["id"]},201)
+    assert moved["id"]!=sent["id"]
+    api("GET",sent_path,code=404)
+    api("DELETE",messages+"/"+moved["id"],code=204)
+    assert api("GET",folders+"/deleteditems")["totalItemCount"]==1
+    api("POST","me/sendMail",{"message":{"subject":"No copy","toRecipients":[to]},"saveToSentItems":False},202)
+    assert not api("GET",folders+"/sentitems/messages")["value"]
+
+
+def onedrive(call):
+    import base64
+    def api(verb,path,body=None,code=200):
+        return call("onedrive",verb,"/v1.0/me/drive"+path,code,body)
+    assert api("GET","")["driveType"]=="business"
+    root="/root/children"
+    folder=api("POST",root,{"name":"Reports","folder":{}},201)
+    api("POST",root,{"name":"REPORTS","folder":{}},409)
+    moved=api("POST",root,{"name":"Reports","folder":{},"@microsoft.graph.conflictBehavior":"rename"},201)
+    assert moved["name"]!="Reports"
+    listing=api("GET",root+"?$top=1&$select=id")
+    assert listing["value"]==[{"id":folder["id"]}]
+    assert call("onedrive","GET",listing["@odata.nextLink"],200,None)["value"]==[{"id":moved["id"]}]
+    data=bytes(range(256))
+    path="/root:/Reports/test%20file.bin:/content"
+    upload=api("PUT",path,data,201)
+    assert upload["size"]==len(data)
+    target="/items/"+upload["id"]
+    assert base64.b64decode(api("GET",target+"/content")["content_base64"])==data
+    changed=api("PUT",target+"/content",b"")
+    assert changed["eTag"]!=upload["eTag"] and api("GET",path)=={"content_base64":""}
+    grant=api("POST",target+"/invite",{"roles":["read"],"recipients":[{"email":"guest@example.test"}],"sendInvitation":False})["value"][0]
+    perms=target+"/permissions"
+    assert api("GET",perms)["value"]==[grant]
+    pid=perms+"/"+grant["id"]
+    api("PATCH",pid,{"roles":["write"]})
+    assert api("GET",pid)["roles"]==["write"]
+    api("DELETE",pid,code=204)
+    assert not api("GET",perms)["value"]
+    folder_path="/items/"+folder["id"]
+    nested=api("POST",folder_path+"/children",{"name":"Inner","folder":{}},201)
+    api("PATCH",folder_path,{"parentReference":{"id":nested["id"]}},400)
+    assert api("GET",folder_path)["parentReference"]["id"]=="root"
+    api("PATCH",target,{"name":"Renamed.bin","parentReference":{"id":moved["id"]}})
+    api("DELETE",folder_path,code=204)
+    api("GET",path,code=404)
+    assert api("GET",target)["name"]=="Renamed.bin"
+    api("DELETE","/items/"+moved["id"],code=204)
+    api("GET",target,code=404)

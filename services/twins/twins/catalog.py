@@ -44,6 +44,8 @@ class Catalog:
             for route in definition["routes"]:
                 if "protocol" in route and (route["protocol"] != name or name not in self.engine.PROTOCOLS):
                     raise ValueError("Missing or mismatched service handler for " + name)
+        self.uploads = {name: [(r["method"], self.engine.pattern(r["path"])) for r in definition["routes"]
+                               if r.get("binary_in")] for name, definition in self.definitions.items()}
         self.metadata = {name: {"url_env": d["url_env"], "token_env": d.get("token_env"),
                        **({"mcp": "/mcp"} if d.get("mcp") else {}),
                        "routes_sha256": fingerprint(d.get("routes", [])),

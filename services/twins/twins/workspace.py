@@ -1,4 +1,4 @@
-"""Keep one file identity across the Google APIs selected for this run."""
+"""Resolve shared identities and files only among services selected in this run."""
 import copy
 import json
 
@@ -46,6 +46,28 @@ def empty_resource(catalog, name, item):
     row = state["collections"][collection][0]
     row[key] = item["id"]
     return row
+
+
+def baselines(catalog, names, seed, limit):
+    # Resolve the delegated principal before assigning ownership to any files.
+    identities = {}
+    states = {}
+    if "microsoft" in names:
+        graph = states["microsoft"] = catalog.baseline("microsoft", seed.get("microsoft", {}))
+        identities["onedrive"] = graph["collections"]["identity"][0]["id"]
+    for name in names:
+        if name in states:
+            continue
+        config = seed.get(name, {})
+        if name in identities and isinstance(config, dict) and not config.get("identity", []):
+            if "identity" in config and config["identity"] != []:
+                raise Problem(422, "invalid delegated identity")
+            config = {**config, "identity":[{"id":identities[name]}]}
+        states[name] = catalog.baseline(name, config)
+        if name in identities and states[name]["collections"]["identity"][0]["id"] != identities[name]:
+            raise Problem(422, "conflicting delegated identities")
+    prepare(catalog, states, limit)
+    return states
 
 
 def prepare(catalog, states, limit):

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -39,7 +39,7 @@ def request(service, verb, path, data=None, auth=None, idem=None):
     h = {} if auth is None else {'Authorization': auth}
     if idem is not None:
         h["Idempotency-Key"] = idem
-    raw = b'' if data is None else json.dumps(data).encode()
+    raw = data if isinstance(data,bytes) else b'' if data is None else json.dumps(data).encode()
     return bridge.provider(service, {'method':verb, 'path':path, 'headers':h, 'body':base64.b64encode(raw).decode()})
 
 
@@ -85,6 +85,8 @@ def run():
         directory(provider)
         attio(provider)
         loops(provider)
+        microsoft(provider)
+        onedrive(provider)
         def drive(method, path="", data=None, status=200):
             return provider("google-drive", method, "/drive/v3/files"+path, status, data)
         listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]

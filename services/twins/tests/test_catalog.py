@@ -187,6 +187,59 @@ class CatalogTest(unittest.TestCase):
         with self.assertRaises(Problem):
             self.catalog.baseline("loops",seed)
 
+    def test_microsoft_delegation_and_reply_cannot_escape_the_mailbox(self):
+        seed={"users":[{"object_id":"a","email":"a@example.test"},{"object_id":"b","email":"b@example.test"}],
+              "groups":[{"object_id":"sales","display_name":"Sales","members":["a","b"]}],
+              "mailboxes":[{"user_id":"a","email_address":"a@example.test","messages":[
+                {"alias":"m","body":"Hello","subject":"Pilot","from_address":{"address":"b@example.test"},
+                 "reply_to":[{"address":"ops@example.test"}]}]}]}
+        state=self.catalog.baseline("microsoft",seed)
+        def request(verb,path,status=200,data=None):
+            nonlocal state
+            state,_,(code,body,_)=self.catalog.call("microsoft",state,verb,"/v1.0/"+path,"application/json",
+                                                   json.dumps(data).encode())
+            self.assertEqual(code,status,body)
+            return body
+        self.assertEqual(len(request("GET","groups/sales/members")["value"]),2)
+        request("GET","users/b/messages",403)
+        request("GET","users/b%40example.test/mailFolders/inbox/messages/m",403)
+        self.assertEqual(request("GET","users/a/mailFolders/inbox")["unreadItemCount"],1)
+        source=request("PATCH","me/messages/m",200,{"isRead":True})
+        self.assertEqual(request("GET","me/mailFolders/inbox")["unreadItemCount"],0)
+        reply=request("POST","me/messages/m/createReply",201,{"comment":"Thanks"})
+        self.assertEqual(reply["toRecipients"][0]["emailAddress"]["address"],"ops@example.test")
+        self.assertEqual(source["conversationId"],reply["conversationId"])
+        request("POST","me/messages/"+reply["id"]+"/send",202)
+        self.assertEqual(len(state["collections"]["submissions"]),1)
+        seed["mailboxes"][0]["user_id"]="b"
+        with self.assertRaises(Problem):
+            self.catalog.baseline("microsoft",seed)
+
+    def test_onedrive_shared_actor_cannot_edit_a_read_grant_or_view_private_files(self):
+        names=["onedrive","microsoft"]
+        seed={"microsoft":{"users":[{"id":"sam","mail":"sam@example.test"}]},
+              "onedrive":{"files":[{"id":"mine","name":"Mine"},
+                            {"id":"secret","name":"Hidden","owner_id":"other"},
+                            {"id":"folder","name":"Shared","folder":True,"owner_id":"other",
+                             "permissions":[{"user_id":"sam","roles":["read"]}]},
+                            {"id":"shared","name":"Example.txt","parent_id":"folder","content_base64":"T0s="}]}}
+        state=workspace.baselines(self.catalog,names,seed,MAX_STATE_BYTES)["onedrive"]
+        def request(verb,path,body=b"",status=200):
+            after,_,(code,data,_)=self.catalog.call("onedrive",state,verb,"/v1.0/me/drive/"+path,
+                                                    "application/octet-stream",body)
+            self.assertEqual(code,status,data)
+            self.assertEqual(after,state)
+            return data
+        self.assertEqual({r["id"] for r in request("GET","root/children")["value"]},{"mine","folder"})
+        self.assertEqual(request("GET","items/shared/content")["content_base64"],"T0s=")
+        request("PUT","items/shared/content",b"changed",403)
+        request("GET","items/secret/content",status=403)
+        request("DELETE","items/folder",status=403)
+        request("PUT","root:/Shared/test.txt:/content",b"added",403)
+        seed["onedrive"]["identity"]=[{"id":"other"}]
+        with self.assertRaises(Problem):
+            workspace.baselines(self.catalog,names,seed,MAX_STATE_BYTES)
+
     def test_admin_routes_cannot_return_engine_evidence(self):
         with self.assertRaises(Problem):
             self.catalog.call("slack", self.catalog.baseline("slack", {}), "GET", "/__standin/ledger", "", b"")

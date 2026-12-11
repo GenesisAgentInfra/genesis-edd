@@ -32,8 +32,11 @@ class Twins:
                 headers = {k.lower(): v for k, v in response.getheaders()
                            if k.lower() in ('content-type', 'retry-after', 'x-restli-id', 'etag', 'link')
                            and v.isascii() and v.isprintable() and len(v) < 4096}
-                text = headers.get('content-type', '').split(';')[0] == 'text/plain'
-                answer = body.decode('utf-8') if text else json.loads(body) if body else None
+                kind = headers.get('content-type', '').split(';')[0]
+                if kind == 'application/octet-stream':
+                    answer = {'content_base64':base64.b64encode(body).decode('ascii')}
+                else:
+                    answer = body.decode('utf-8') if kind == 'text/plain' else json.loads(body) if body else None
                 return response.status, answer, headers
             return response.status, json.loads(body) if body else None
         finally:
