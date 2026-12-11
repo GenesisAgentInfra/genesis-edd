@@ -4,14 +4,14 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets"):
+for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides"):
     config = json.loads((assets / (name+".json")).read_bytes())
     services[name] = engine.Service(config)
 
@@ -30,6 +30,7 @@ for service in (services["google-calendar"], services["discord"]):
 
 google_docs(call)
 google_sheets(call)
+google_slides(call)
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 

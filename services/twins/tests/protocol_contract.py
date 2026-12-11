@@ -183,3 +183,31 @@ def google_sheets(call):
     assert new["index"]==1
     api("POST",key+":batchUpdate",200,{"requests":[{"deleteSheet":{"sheetId":new["sheetId"]}}]})
     assert api("GET",key+"?includeGridData=true")["sheets"][0]["data"][0]["rowData"][0]["values"][0]["effectiveValue"]=={"stringValue":"Updated"}
+
+
+def google_slides(call):
+    def api(method,path,status=200,body=None):
+        return call("google-slides",method,"/v1/presentations"+path,status,body)
+    deck=api("POST","",200,{"title":"Updates"})
+    base="/"+deck["presentationId"]
+    def update(items,status=200):
+        return api("POST",base+":batchUpdate",status,{"requests":items})
+    slide={"createSlide":{"objectId":"slide1","slideLayoutReference":{"predefinedLayout":"TITLE_AND_BODY"},
+            "placeholderIdMappings":[{"layoutPlaceholder":{"type":"TITLE","index":0},"objectId":"heading"}]}}
+    shape={"createShape":{"objectId":"box_123","shapeType":"TEXT_BOX","elementProperties":{"pageObjectId":"slide1"}}}
+    insert={"insertText":{"objectId":"box_123","text":"文😀字"}}
+    result=update([slide,shape,insert,{"createSlide":{"objectId":"slide2"}}])
+    assert result["replies"]==[{"createSlide":{"objectId":"slide1"}},{"createShape":{"objectId":"box_123"}},{},{"createSlide":{"objectId":"slide2"}}]
+    before=api("GET",base)
+    update([{"deleteObject":{"objectId":"box_123"}},slide],400)
+    update([{"insertText":{"objectId":"box_123","text":"invalid","insertionIndex":2}}],400)
+    assert api("GET",base)==before
+    changed=update([{"deleteText":{"objectId":"box_123","textRange":{"type":"FIXED_RANGE","startIndex":1,"endIndex":3}}},
+                    {"replaceAllText":{"containsText":{"text":"文字","matchCase":True},"replaceText":"Text"}},
+                    {"updateSlidesPosition":{"slideObjectIds":["slide2"],"insertionIndex":0}}])
+    assert changed["replies"][1]["replaceAllText"]["occurrencesChanged"]==1
+    assert [x["objectId"] for x in api("GET",base)["slides"]]==["slide2","slide1"]
+    page=api("GET",base+"/pages/slide1")
+    assert page["pageElements"][-1]["shape"]["text"]["textElements"][-1]["textRun"]["content"]=="Text\n"
+    update([{"deleteObject":{"objectId":"slide1"}}])
+    api("GET",base+"/pages/slide1",404)

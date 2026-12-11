@@ -46,6 +46,7 @@ Provider state and its receipt commit in the same PostgreSQL transaction. Calls 
 | `gmail` | `/gmail/v1` | Messages, threads and drafts. Mail stays in the session. |
 | `notion` | `/v1` | Search, page writes and database queries against seeded schemas. |
 | `slack` | `/` | Web API calls such as `chat.postMessage` and `conversations.history`. |
+| `google-slides` | `/v1/presentations` | Create and read presentations and pages, change slide order, add shapes and edit text in atomic batches. Seed a title and an optional array of `requests`. Layout geometry and rendering are unavailable. |
 | `google-docs` | `/v1/documents` | Text documents on the first tab, UTF-16 ranges, batch edits, revisions, styles and named ranges. No tables, embedded objects or concurrent merges. |
 | `google-sheets` | `/v4/spreadsheets` | A1 ranges, tab changes, typed values, append, clear and value batches. No formula evaluation, charts or formatting. |
 | `google-calendar` | `/calendar/v3` | Seed `calendars` and `events` with a `calendarId` on each event. Supports time windows, pagination, event moves, ACL records and free/busy. Recurrence, push delivery and incremental sync are unavailable. |

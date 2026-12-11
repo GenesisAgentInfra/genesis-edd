@@ -21,6 +21,18 @@ class CatalogTest(unittest.TestCase):
         self.assertNotIn("headers", event)
         self.assertEqual(new["collections"]["messages"][0]["text"], "first")
 
+    def test_prepared_presentation_is_initial_state_and_not_an_agent_write(self):
+        request = {"createSlide":{"objectId":"start","slideLayoutReference":{"predefinedLayout":"TITLE_AND_BODY"}}}
+        seed = {"presentations":[{"title":"Example","requests":[request]}]}
+        state = self.catalog.baseline("google-slides",seed)
+        deck = state["collections"]["presentations"][0]
+        self.assertEqual(len(deck["slides"][0]["pageElements"]),2)
+        self.assertNotIn("requests",deck)
+        self.assertNotIn("slides",seed["presentations"][0])
+        seed["presentations"][0]["requests"].append(request)
+        with self.assertRaises(Problem):
+            self.catalog.baseline("google-slides",seed)
+
     def test_permissions_are_checked_before_mutation(self):
         cases = [
             ("google-calendar", {"calendars":[{"id":"shared","accessRole":"reader"}]},

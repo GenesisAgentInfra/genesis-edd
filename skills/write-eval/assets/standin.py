@@ -529,6 +529,8 @@ def merge(configs):
     """Configs in order: later collections replace by name, later routes are tried first, headers merge."""
     merged = {"collections": {}, "headers": {}, "routes": []}
     for config in configs:
+        if "seed_protocol" in config:
+            merged["seed_protocol"] = config["seed_protocol"]
         if "mcp" in config:
             merged["mcp"] = config["mcp"]
         merged["collections"].update(config.get("collections", {}))
@@ -571,11 +573,23 @@ PROTOCOLS = _protocols()
 # END protocol loader
 
 
+def initial_state(config, start):
+    # Normalize a data-only seed before capturing the initial snapshot. A
+    # protocol's initialization requests never count as agent behavior.
+    state = timed(copy.deepcopy(config.get("collections", {})), start)
+    if config.get("seed_protocol"):
+        try:
+            PROTOCOLS[config["seed_protocol"]].seed(state)
+        except (KeyError, TypeError, AttributeError, IndexError, OverflowError) as exc:
+            raise ValueError("Invalid protocol seed") from exc
+    return state
+
+
 class Service:
     def __init__(self, config, ledger_path=None, state_path=None):
         self.config = config
         self.routes = [(route, pattern(route["path"])) for route in config.get("routes", [])]
-        self.state = timed(copy.deepcopy(config.get("collections", {})), int(datetime.now(timezone.utc).timestamp()))
+        self.state = initial_state(config, int(datetime.now(timezone.utc).timestamp()))
         self.ledger = []
         self.ledger_path = ledger_path
         self.state_path = state_path

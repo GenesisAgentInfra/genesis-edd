@@ -36,6 +36,9 @@ class Catalog:
         self.definitions = {n: json.loads((root / "standins" / (n + ".json")).read_text()) for n in provider_names(root)}
 
         for name, definition in self.definitions.items():
+            if "seed_protocol" in definition and (definition["seed_protocol"] != name
+                    or not hasattr(self.engine.PROTOCOLS.get(name), "seed")):
+                raise ValueError("Missing or mismatched seed handler for " + name)
             if "mcp" in definition and (definition["mcp"] != name or name not in self.engine.PROTOCOLS):
                 raise ValueError("Missing or mismatched MCP handler for " + name)
             for route in definition["routes"]:
@@ -58,7 +61,10 @@ class Catalog:
         if not all(isinstance(rows, list) and all(isinstance(r, dict) for r in rows) for rows in seed.values()):
             raise Problem(422, "seed collections must be arrays of JSON objects")
         try:
-            state = self.engine.timed({**definition["collections"], **seed}, int(time.time()))
+            cfg = {**definition, "collections": {**definition["collections"], **seed}}
+            state = self.engine.initial_state(cfg, int(time.time()))
+            if len(json.dumps(state).encode()) > MAX_STATE_BYTES:
+                raise Problem(413, "initial service state limit reached")
         except (ArithmeticError, OSError, ValueError, TypeError) as exc:
             raise Problem(422, "invalid seed value") from exc
         return {"collections": state, "counters": {}, "served": {}}
