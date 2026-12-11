@@ -64,6 +64,19 @@ class Job:
         self.stage, self.done, self.result, self.error = 'queued', None, None, None
         self.audit = {'job':self.id,'provider':'instabox','template':'agent-browser','ttl_minutes':10}
 
+    def database(self, operation):
+        # Opaque stdin goes only to this job’s sandbox. No input-controlled
+        # command, target, connection string or environment is used.
+        command = 'cd /tmp/edd && venv/bin/python -I native_db.py'
+        out = ib('exec', self.machine, '--stdin', '--timeout', '15', '--json', '--', command,
+                 payload=json.dumps(operation).encode(), timeout=20)
+        if out.get('exitCode') or out.get('timedOut'):
+            raise RuntimeError('Isolated database worker failed')
+        result = json.loads(out['stdout'])
+        if not isinstance(result,dict) or 'failure' in result:
+            raise RuntimeError('Isolated database operation failed')
+        return result
+
     def run(self, data):
         start, machine = time.monotonic(), None
         name = 'edd-'+self.id[:18]
@@ -71,7 +84,8 @@ class Job:
             self.stage = 'provision'
             box = ib('create','--json','--template','agent-browser','--name',name,'--meta','genesis='+self.id,
                      '--secrets','none','--no-vault','--delete-after','10m','--ready-timeout','75s')
-            machine = box['id']
+            machine = self.machine = box['id']
+            self.twins.database = self.database
             self.audit['create_seconds'] = round(time.monotonic()-start,3)
             self.stage = 'run'
             cmd = 'set -eu; umask 077; mkdir /tmp/edd; cd /tmp/edd; tar xf -; python3 -I -u vm.py'

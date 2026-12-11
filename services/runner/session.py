@@ -2,9 +2,11 @@
 import secrets
 
 import native_stripe
+import native_supabase
 from twins import Twins
 
-NATIVE = {'stripe': (native_stripe.metadata, native_stripe.Stripe)}
+NATIVE = {'stripe': (native_stripe.metadata, native_stripe.Stripe),
+          'supabase': (native_supabase.metadata, native_supabase.Supabase)}
 
 
 class Session:
@@ -14,6 +16,7 @@ class Session:
         self.adapters = {}
         self.sealed = self.started = False
         self.statuses = []
+        self.database = None
 
     def catalog(self):
         return {**self.twins.catalog(), **{name:describe() for name,(describe, _) in NATIVE.items()}}
@@ -26,6 +29,8 @@ class Session:
         session = self.twins.begin(regular) if regular else {'id':secrets.token_hex(16)}
         for name in seed.keys() & NATIVE.keys():
             instance = NATIVE[name][1](self.owner)
+            if name=='supabase':
+                instance.rpc = self.database
             self.adapters[name] = instance
             instance.begin(seed[name])
         return session
@@ -68,10 +73,15 @@ class Session:
         return evidence
 
     def destroy(self):
-        try:
-            external = {name:instance.destroy() for name,instance in self.adapters.items()}
-        finally:
-            result = self.twins.destroy()
+        error, external = None, {}
+        for name, instance in self.adapters.items():
+            try:
+                external[name] = instance.destroy()
+            except Exception as exc:
+                error = error or exc
+        result = self.twins.destroy()
+        if error is not None:
+            raise error
         if external:
             return {**(result or {}),'native':external}
         return result

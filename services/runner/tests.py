@@ -117,6 +117,78 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(describe()['routes'],len(spec['routes']))
             self.assertNotIn(key,json.loads((base/'hosted.json').read_bytes()))
 
+    def test_supabase_http_and_mcp_share_one_scoped_worker(self):
+        from native_supabase import Supabase
+        data = Supabase()
+        calls = []
+        def worker(request):
+            calls.append(request)
+            if request['op'] in ('begin','snapshot'):
+                return {'tables':[]}
+            if request['op']=='query':
+                return {'rows':[{'checked':True}]}
+            return {'removed':True}
+        data.rpc=worker
+        data.begin({'projects':[{'id':'isolated','sql':['select 1']}]})
+        self.assertEqual(calls,[dict(op='begin',statements=['select 1'])])
+        def post(path, message):
+            raw=base64.b64encode(json.dumps(message).encode()).decode()
+            return data.call(dict(method='POST',path=path,mime='application/json',body=raw))
+        body={'query':'select 1','read_only':True}
+        self.assertEqual(post('/v1/projects/wrong/database/query',body)[0],404)
+        self.assertEqual(post('/v1/projects/isolated/database/query',dict(body,connection='production'))[0],400)
+        msg=dict(id=1,jsonrpc='2.0',method='tools/call',
+                 params=dict(name='execute_sql',arguments={'query':'select 1','project_id':'other'}))
+        self.assertIn('error',post('/mcp',msg)[1])
+        self.assertEqual(len(calls),1)
+        self.assertEqual(post('/v1/projects/isolated/database/query',body)[1],[{'checked':True}])
+        msg['params']['arguments']['project_id']='isolated'
+        self.assertFalse(post('/mcp?read_only=true',msg)[1]['result']['isError'])
+        self.assertEqual(calls[-1],calls[-2])
+        self.assertEqual(data.snapshot(),data.initial)
+        self.assertTrue(data.destroy()['removed'])
+        with self.assertRaises(RuntimeError):
+            post('/mcp',msg)
+        with self.assertRaises(ValueError):
+            data.begin({'projects':[{'connectionString':'forbidden'}]})
+
+    def test_supabase_download_retry_never_changes_image_digest(self):
+        from vm import native_db
+        import subprocess
+        from unittest.mock import Mock
+        with patch.object(native_db,'docker',return_value=Mock(returncode=1)), \
+                patch.object(native_db.subprocess,'run',side_effect=[subprocess.TimeoutExpired('pull',45),None]) as pull:
+            source=native_db.pull()
+        self.assertEqual(source,native_db.SOURCES[1])
+        self.assertEqual([c.args[0][2] for c in pull.call_args_list],list(native_db.SOURCES[:2]))
+        self.assertEqual(len({s.split('@')[1] for s in native_db.SOURCES}),1)
+        with patch.object(native_db,'docker',return_value=Mock(returncode=0)), \
+                patch.object(native_db.subprocess,'run') as network:
+            self.assertEqual(native_db.pull(),native_db.SOURCES[0])
+            network.assert_not_called()
+
+    def test_worker_input_is_never_part_of_a_shell_command(self):
+        job=server.Job('test')
+        job.machine='this-job'
+        payload={'op':'query','sql':"select 'a quoted string'"}
+        with patch.object(server,'ib',return_value={'exitCode':0,'stdout':'{"rows":[]}'} ) as command:
+            self.assertEqual(job.database(payload),{'rows':[]})
+            self.assertEqual(command.call_args.args[1],job.machine)
+            self.assertNotIn('quoted',command.call_args.args[-1])
+            self.assertEqual(json.loads(command.call_args.kwargs['payload']),payload)
+
+    def test_all_native_resources_are_reaped_after_one_cleanup_error(self):
+        import session
+        from unittest.mock import Mock
+        job=session.Session()
+        first,second=Mock(),Mock()
+        first.destroy.side_effect=RuntimeError('already failed')
+        job.adapters={'stripe':first,'supabase':second}
+        with patch.object(job.twins,'destroy') as cleanup, self.assertRaises(RuntimeError):
+            job.destroy()
+        second.destroy.assert_called_once()
+        cleanup.assert_called_once()
+
     def test_no_admin_or_cross_service(self):
         twins = Twins()
         twins.record = {'services':{'slack':{'base_path':'/slack'}},'agent_token':'agent'}

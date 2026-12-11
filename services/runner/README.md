@@ -57,3 +57,21 @@ Use only synthetic data. The hosted runner sends customer parameters to Stripe. 
 For a starting state, supply at most five customer rows without IDs. Stripe assigns the IDs. Read them with the list API. The budget is 32 agent calls per session. The runner reads the actual final state before deleting customers and checking the empty list. The receipt reports the provider's expiry separately. Stripe retains its temporary environment for up to seven days. It may retain test events and deleted-object records.
 
 If the provider limits automatic sandbox creation, an operator may reserve an **empty, dedicated, unclaimed** test sandbox for one runner ticket. Pipe a JSON object to `python reserve.py` inside the runner over a protected administrative channel. Provide `owner` (the lowercase SHA-256 hex digest of the ticket), `key` (a temporary claimable key only) and `expires` (the sandbox expiry date in UTC, YYYY-MM-DD). Keep this input out of shell arguments, logs, the EDD project and job archives. The next Stripe run for that ticket consumes the reservation once. It rejects stale reservations after ten minutes. Never reuse a sandbox across jobs.
+
+## Supabase database sandbox
+
+Select `supabase` on the hosted runner to start the [Supabase Postgres image](https://github.com/supabase/postgres) in the disposable VM. The database container uses an in-memory data directory and has no network interfaces other than loopback. Each job uses fresh credentials. No Supabase account or hosted database URL is required. Allow extra time for the first image pull. This integration requires a VM with Docker and does not run SQL in standalone HTTP fixtures.
+
+Supply at most one synthetic project. Each migration query and seed SQL entry is a single PostgreSQL statement. Use only test data. The initial and final receipts include the contents of the public base tables, including rows hidden from the agent by RLS. Keep the captured data below 48 KiB across at most 32 tables with up to 500 rows each.
+
+```json
+{"collections":{"projects":[{"id":"exampleproject000001","name":"Demo","migrations":[
+  {"name":"notes","query":"CREATE TABLE public.notes (id integer PRIMARY KEY, body text NOT NULL)"},
+  {"name":"protect","query":"ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY"},
+  {"name":"read_notes","query":"CREATE POLICY visible_notes ON public.notes FOR SELECT TO edd_agent USING (id = 1)"}
+],"sql":["INSERT INTO public.notes VALUES (1, 'Visible'), (2, 'Private')"]}]}}
+```
+
+Use the synthetic bearer from `SUPABASE_ACCESS_TOKEN` with `SUPABASE_API_URL`. Supported routes include project discovery and `POST /v1/projects/{ref}/database/query` with `query` and optional `read_only`. Each request runs one statement as `edd_agent`, a non-owner role with table DML subject to RLS. The provisioning role and the separate migration role are unavailable to the agent. The `/mcp` endpoint exposes `list_projects`, `get_project`, `list_migrations`, `list_tables` and `execute_sql`. The HTTP and MCP adapters serve the same database. Auth sign-in, Storage, Realtime, PostgREST and hosted project administration are unavailable.
+
+To test the database sandbox separately, run `python3 services/runner/test_native_database.py` with Python 3.12, Docker and uv. It downloads the pinned database image and Python dependencies, starts one isolated test container and removes it after the checks.

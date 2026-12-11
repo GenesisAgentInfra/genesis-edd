@@ -7,7 +7,7 @@ COPY --from=tools /usr/local/lib/node_modules/instabox/cli/instabox-linux-amd64 
 COPY --from=tools /tools/node_modules/@stripe/cli-linux-x64/bin/stripe /usr/local/bin/stripe
 RUN stripe version && instabox version && useradd -m runner
 WORKDIR /srv
-COPY server.py twins.py issue.py native_stripe.py session.py reserve.py ./
+COPY server.py twins.py issue.py native_stripe.py native_supabase.py session.py reserve.py ./
 COPY native/ native/
 COPY vm/ vm/
 ENV INSTABOX_NO_TELEMETRY=1 INSTABOX_QUIET=1 PYTHONDONTWRITEBYTECODE=1

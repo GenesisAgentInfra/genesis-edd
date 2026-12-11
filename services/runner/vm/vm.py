@@ -140,6 +140,10 @@ def prepare(services, required):
             auth[name] = cfg.get('headers',{})
         else:
             local[name] = engine.Service(engine.merge([cfg,seed]),str(EVIDENCE/(name+'.jsonl')),str(EVIDENCE/(name+'.state.json')))
+    if 'supabase' in hosted:
+        started=time.monotonic()
+        subprocess.run(['venv/bin/python','-I','native_db.py','prepare'],check=True,timeout=155)
+        receipt['supabase_prepare_seconds']=round(time.monotonic()-started,3)
     if hosted:
         receipt['session'] = cloud('begin',seed=hosted)['id']
     receipt.update(hosted=list(hosted), vm_services=list(local))
