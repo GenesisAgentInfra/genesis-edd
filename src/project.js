@@ -61,7 +61,9 @@ const PREVIOUS_SKILL_HASHES = {
   'loop-and-implement/references/continuation.md': ['sha256:2b6d8f448c62feb8fa7c7bd198f66d6bda26565737d4d2d8b9f0cf6fcd852ac1'],
   'write-eval/assets/protocols/google_calendar.py': ['sha256:c32fe77fa5829b2b6463510b1e2123c2c21b1cc39597426b440b91fdd08c0087'],
   'write-eval/assets/standins/google-calendar.json': ['sha256:3364e263019ad1f93ca5feac61768d7ca7f528fa745bc63c011b93b8d5bf1d4e'],
-  'write-eval/assets/native.json': ['sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
+  'write-eval/assets/native.json': [
+    'sha256:9b418e7266d823d980cace72baffc739cc33a7539f35b6d8d14e758f2773a702',
+    'sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
   'write-eval/assets/protocols/onedrive.py': ['sha256:72b1c175b9f08f13add108d2c74f08451bdb54c455a6ae1839c5843fedcc093a'],
   'write-eval/assets/hosted.json': [
     'sha256:6cd2c2f14b8c4f7868ca7ebb4bbcf82de27e90b68f33acde2377735dd81d51db',

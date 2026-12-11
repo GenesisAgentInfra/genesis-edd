@@ -49,6 +49,8 @@ def pack(data, job):
     with tarfile.open(fileobj=buf,mode='w') as tar:
         for file in sorted((HOME/'vm').glob('*.py')):
             tar.add(file,arcname=file.name,recursive=False)
+        for name in ('worker.py','requirements.lock','Dockerfile'):
+            tar.add(HOME/'vm/parser'/name,arcname='parser/'+name,recursive=False)
         for name, raw in [('input.tgz',data),('control.json',json.dumps(config).encode())]:
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(raw), 0o600
@@ -77,6 +79,23 @@ class Job:
             raise RuntimeError('Isolated database operation failed')
         return result
 
+    def document(self, operation):
+        command = 'cd /tmp/edd && venv/bin/python -I native_document.py'
+        out = ib('exec', self.machine, '--stdin', '--timeout', '18', '--json', '--', command,
+                 payload=json.dumps(operation).encode(), timeout=20)
+        if out.get('exitCode') or out.get('timedOut'):
+            raise RuntimeError('Isolated document worker failed')
+        result = json.loads(out['stdout'])
+        if not isinstance(result,dict) or result.get('removed') is not True:
+            raise RuntimeError('Document worker cleanup unverified')
+        if 'failure' in result:
+            reason = result['failure']
+            if reason not in ('worker_exit','worker_timeout','worker_output'):
+                reason = 'worker_error'
+            self.audit['document_failure'] = reason
+            self.error = 'Isolated parser failed'
+        return result
+
     def run(self, data):
         start, machine = time.monotonic(), None
         name = 'edd-'+self.id[:18]
@@ -86,6 +105,7 @@ class Job:
                      '--secrets','none','--no-vault','--delete-after','10m','--ready-timeout','75s')
             machine = self.machine = box['id']
             self.twins.database = self.database
+            self.twins.document = self.document
             self.audit['create_seconds'] = round(time.monotonic()-start,3)
             self.stage = 'run'
             cmd = 'set -eu; umask 077; mkdir /tmp/edd; cd /tmp/edd; tar xf -; python3 -I -u vm.py'
@@ -107,11 +127,12 @@ class Job:
             try:
                 with self.lock:
                     self.vm = None
-                    self.audit['twins'] = self.twins.destroy()
                     self.audit['sealed'] = self.twins.sealed
                     self.audit['requests'] = self.twins.statuses
+                    self.audit['twins'] = self.twins.destroy()
             except Exception:
-                self.error = 'Twins cleanup unverified'
+                self.audit['twins'] = self.twins.cleanup
+                self.error = ((self.error + '. ') if self.error else '') + 'Twins cleanup unverified'
             try:
                 for attempt in range(4):
                     rows = ib('ls','--json',timeout=15)

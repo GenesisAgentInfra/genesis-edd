@@ -12,6 +12,7 @@ import sys
 import tarfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -142,10 +143,15 @@ def prepare(services, required):
             auth[name] = cfg.get('headers',{})
         else:
             local[name] = engine.Service(engine.merge([cfg,seed]),str(EVIDENCE/(name+'.jsonl')),str(EVIDENCE/(name+'.state.json')))
-    if 'supabase' in hosted:
+    def initialize(worker, timeout):
         started=time.monotonic()
-        subprocess.run(['venv/bin/python','-I','native_db.py','prepare'],check=True,timeout=155)
-        receipt['supabase_prepare_seconds']=round(time.monotonic()-started,3)
+        subprocess.run(['venv/bin/python','-I',worker,'prepare'],check=True,timeout=timeout)
+        return round(time.monotonic()-started,3)
+    workers={'supabase':('native_db.py',155),'unstructured':('native_document.py',185)}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs={n:pool.submit(initialize,*spec) for n,spec in workers.items() if n in hosted}
+        for name,job in jobs.items():
+            receipt[name+'_prepare_seconds']=job.result()
     if hosted:
         receipt['session'] = cloud('begin',seed=hosted)['id']
     receipt.update(hosted=list(hosted), vm_services=list(local))

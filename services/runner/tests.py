@@ -3,7 +3,6 @@ import hashlib
 import hmac
 import io
 import json
-import json
 import os
 import sys
 import tarfile
@@ -117,6 +116,94 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(describe()['routes'],len(spec['routes']))
             self.assertNotIn(key,json.loads((base/'hosted.json').read_bytes()))
 
+    def test_native_document_lifecycle_and_default_sdk_fields(self):
+        from native_unstructured import Unstructured, VERSION
+        from unittest.mock import Mock
+        adapter=Unstructured()
+        adapter.rpc=Mock(return_value={'removed':True,'version':VERSION,'elements':[{'type':'Table','text':'Example'}]})
+        adapter.begin({'sources':[{'name':'Demo','type':'s3','config':{'bucket':'synthetic'}}],
+                       'workflows':[{'name':'Process','id':'w','source_name':'Demo'}]})
+        def form(name,filename='test.csv'):
+            fields=(b'--x\r\nContent-Disposition: form-data; name="split_pdf_page"\r\n\r\ntrue\r\n'
+                    b'--x\r\nContent-Disposition: form-data; name="strategy"\r\n\r\nhi_res\r\n') if name=='files' else b''
+            return fields+('--x\r\nContent-Disposition: form-data; name="'+name+'"; filename="'+filename+
+                           '"\r\nContent-Type: text/csv\r\n\r\nName,Qty\nExample,1\r\n--x--\r\n').encode()
+        def request(verb,path,body=b'',code=200):
+            status,data,_=adapter.call(dict(method=verb,path=path,mime='multipart/form-data; boundary=x',
+                                            body=base64.b64encode(body).decode()))
+            self.assertEqual(status,code,data)
+            return data
+        partition='/general/v0/general'
+        for name in ('../test.txt','secret.pdf','data.exe'):
+            request('POST',partition,form('files',name),422)
+        adapter.rpc.assert_not_called()
+        self.assertEqual(request('POST',partition,form('files'))[0]['type'],'Table')
+        run='/api/v1/workflows/w/run'
+        first=request('POST',run,form('input_files[]'),202)
+        request('POST',run,form('input_files[]'),409)
+        job='/api/v1/jobs/'+first['id']
+        self.assertEqual(request('POST',job+'/cancel')['status'],'STOPPED')
+        request('GET',job+'/download?file_id=bad',code=404)
+        scheduled=request('POST',run,form('input_files'),202)
+        job='/api/v1/jobs/'+scheduled['id']
+        self.assertEqual(request('GET',job)['status'],'IN_PROGRESS')
+        ready=request('GET',job)
+        self.assertEqual(ready['status'],'COMPLETED')
+        request('GET',job+'/download?file_id=bad',code=404)
+        output=ready['output_node_files'][0]
+        path=job+'/download?file_id='+output['file_id']
+        request('GET',path+'&node_id=wrong',code=404)
+        self.assertEqual(request('GET',path)[0]['text'],'Example')
+        self.assertEqual(adapter.events[-6]['entry']['response']['status'],'SCHEDULED')
+        self.assertEqual(adapter.rpc.call_count,2)
+        self.assertNotIn('content_base64',json.dumps(adapter.events))
+        self.assertEqual(adapter.destroy()['removed'],2)
+
+    def test_document_worker_rejects_cross_run_input_and_unverified_cleanup(self):
+        from native_unstructured import Unstructured
+        from unittest.mock import Mock
+        job=server.Job('test')
+        job.machine='this-job'
+        with patch.object(server,'ib',return_value={'exitCode':0,'stdout':'{"removed":false}'}) as command:
+            with self.assertRaises(RuntimeError):
+                job.document({'name':'untrusted.txt'})
+            self.assertEqual(command.call_args.args[1],job.machine)
+            self.assertNotIn('untrusted',command.call_args.args[-1])
+        adapter=Unstructured()
+        adapter.rpc=Mock()
+        with self.assertRaises(ValueError):
+            adapter.begin({'sources':[{'name':'Docs','type':'s3','config':{'access_key':'not-a-key'}}]})
+        adapter.rpc.assert_not_called()
+
+    def test_parser_is_readable_as_unprivileged_user_after_private_extraction(self):
+        dockerfile=(Path(__file__).parent/'vm/parser/Dockerfile').read_text()
+        self.assertIn('COPY --chmod=0444 worker.py /worker.py',dockerfile)
+        self.assertIn('USER 65534:65534',dockerfile)
+
+    def test_failed_parser_still_verifies_cleanup_and_keeps_logs_private(self):
+        from vm import native_document
+        from native_unstructured import Unstructured
+        import subprocess
+        from unittest.mock import Mock
+        for error,reason in [(subprocess.CalledProcessError(2,'docker',stderr=b'private'),'worker_exit'),
+                             (subprocess.TimeoutExpired('docker',13),'worker_timeout'),
+                             (Mock(stdout=b'private malformed'),'worker_output')]:
+            with patch.object(native_document.subprocess,'run',side_effect=[error,Mock(),Mock(stdout=b'')]) as cmd:
+                result=native_document.partition({'name':'demo.csv'})
+                self.assertEqual(result,{'removed':True,'failure':reason})
+                self.assertEqual(cmd.call_args_list[1].args[0][1:3],['rm','-f'])
+                self.assertEqual(cmd.call_args_list[2].args[0][1],'ps')
+            job=server.Job('test')
+            job.machine='only-this-machine'
+            adapter=Unstructured()
+            adapter.rpc=job.document
+            with patch.object(server,'ib',return_value={'exitCode':0,'stdout':json.dumps(result)}):
+                with self.assertRaises(RuntimeError):
+                    adapter.parse({})
+            self.assertEqual(adapter.destroy()['removed'],1)
+            self.assertEqual(job.audit['document_failure'],reason)
+            self.assertTrue(job.error)
+
     def test_supabase_http_and_mcp_share_one_scoped_worker(self):
         from native_supabase import Supabase
         data = Supabase()
@@ -182,10 +269,12 @@ class RunnerTests(unittest.TestCase):
         from unittest.mock import Mock
         job=session.Session()
         first,second=Mock(),Mock()
+        second.destroy.return_value={'removed':True}
         first.destroy.side_effect=RuntimeError('already failed')
         job.adapters={'stripe':first,'supabase':second}
-        with patch.object(job.twins,'destroy') as cleanup, self.assertRaises(RuntimeError):
+        with patch.object(job.twins,'destroy',return_value={'deleted':True}) as cleanup, self.assertRaises(RuntimeError):
             job.destroy()
+        self.assertEqual(job.cleanup,{'native':{'stripe':{'verified':False},'supabase':{'removed':True}},'deleted':True})
         second.destroy.assert_called_once()
         cleanup.assert_called_once()
 

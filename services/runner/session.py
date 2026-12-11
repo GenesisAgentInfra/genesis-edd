@@ -3,10 +3,12 @@ import secrets
 
 import native_stripe
 import native_supabase
+import native_unstructured
 from twins import Twins
 
 NATIVE = {'stripe': (native_stripe.metadata, native_stripe.Stripe),
-          'supabase': (native_supabase.metadata, native_supabase.Supabase)}
+          'supabase': (native_supabase.metadata, native_supabase.Supabase),
+          'unstructured': (native_unstructured.metadata, native_unstructured.Unstructured)}
 
 
 class Session:
@@ -16,7 +18,9 @@ class Session:
         self.adapters = {}
         self.sealed = self.started = False
         self.statuses = []
+        self.cleanup = {}
         self.database = None
+        self.document = None
 
     def catalog(self):
         return {**self.twins.catalog(), **{name:describe() for name,(describe, _) in NATIVE.items()}}
@@ -31,6 +35,8 @@ class Session:
             instance = NATIVE[name][1](self.owner)
             if name=='supabase':
                 instance.rpc = self.database
+            if name=='unstructured':
+                instance.rpc = self.document
             self.adapters[name] = instance
             instance.begin(seed[name])
         return session
@@ -78,10 +84,14 @@ class Session:
             try:
                 external[name] = instance.destroy()
             except Exception as exc:
+                external[name] = {'verified':False}
                 error = error or exc
-        result = self.twins.destroy()
+        try:
+            result = self.twins.destroy()
+        except Exception as exc:
+            result = {'deleted':False}
+            error = error or exc
+        self.cleanup = {**(result or {}),'native':external} if external else result
         if error is not None:
             raise error
-        if external:
-            return {**(result or {}),'native':external}
-        return result
+        return self.cleanup

@@ -75,3 +75,14 @@ Supply at most one synthetic project. Each migration query and seed SQL entry is
 Use the synthetic bearer from `SUPABASE_ACCESS_TOKEN` with `SUPABASE_API_URL`. Supported routes include project discovery and `POST /v1/projects/{ref}/database/query` with `query` and optional `read_only`. Each request runs one statement as `edd_agent`, a non-owner role with table DML subject to RLS. The provisioning role and the separate migration role are unavailable to the agent. The `/mcp` endpoint exposes `list_projects`, `get_project`, `list_migrations`, `list_tables` and `execute_sql`. The HTTP and MCP adapters serve the same database. Auth sign-in, Storage, Realtime, PostgREST and hosted project administration are unavailable.
 
 To test the database sandbox separately, run `python3 services/runner/test_native_database.py` with Python 3.12, Docker and uv. It downloads the pinned database image and Python dependencies, starts one isolated test container and removes it after the checks.
+
+## Unstructured document processing
+
+Select `unstructured` to run the [official open-source partitioners](https://docs.unstructured.io/open-source/core-functionality/partitioning) inside the disposable VM. A build step fetches pinned dependencies and a SHA-256 verified language model before processing any input. Each partition call starts a fresh, read-only container with no network, drops capabilities and verifies deletion. Only in-memory UTF-8 text, HTML, TSV and CSV files up to 32 KiB are accepted. The local HTTP fixture returns 501 for this provider.
+
+Set the SDK's server URL to `UNSTRUCTURED_API_URL` and pass `UNSTRUCTURED_API_KEY` from the test environment. Upload one file to `/general/v0/general` or seed a workflow and POST its `input_files` multipart field to `/api/v1/workflows/{id}/run`. Poll the job until completion. The first poll transitions from scheduled to in progress and the second processes the file. Download by job ID and output file ID. API orchestration, connector metadata and the queue are simulated. No external source, destination, PDF rendering, OCR or arbitrary workflow code executes.
+
+A minimal seed for the provider's collections is
+```json
+{"sources":[{"name":"Docs","type":"s3","config":{"bucket":"docs"}}],"destinations":[{"name":"Index","type":"pinecone","config":{}}],"workflows":[{"name":"Ingest","source_name":"Docs","destination_name":"Index"}]}
+```
