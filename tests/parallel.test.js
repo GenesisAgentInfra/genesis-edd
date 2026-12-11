@@ -113,7 +113,9 @@ test('a change selected for parallel eval dispatches both workers on a new Spec 
   writeSpec(repo, SPECS.two.replace('revision: 1', 'revision: 2'));
   const updated = exportSpec(repo, name);
   assert.notEqual(updated.id, previous.spec);
-  assert.deepEqual(workflowStatus(repo, name).suggestion.command.slice(0, 2), ['parallel', 'start']);
+  const status = workflowStatus(repo, name);
+  assert.equal(status.continuation.reason, 'parallel_dispatch');
+  assert.deepEqual(status.suggestion.command.slice(0, 2), ['parallel', 'start']);
   const plan = startParallel(repo, name);
   assert.deepEqual(plan.dispatch.map((job) => job.spec), [updated.id, updated.id]);
   assert.equal(plan.eval.state, 'pending');
