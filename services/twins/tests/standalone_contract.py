@@ -27,3 +27,18 @@ def call(name, method, path, expected, body):
 exercise(call)
 for service in services.values():
     assert service.ledger and all(e["operation"] for e in service.ledger)
+
+# Native Stripe is reserved for hosted jobs. Offline kits can replay a
+# customer request and preserve the original reply after a later update.
+stripe = engine.Service(json.loads((assets/'stripe.json').read_bytes()))
+headers = {**stripe.config['headers'],'content-type':'application/x-www-form-urlencoded'}
+url = '/v1/customers'
+create = {**headers,'idempotency-key':'customer-1'}
+code, customer, _ = stripe.handle('POST',url,create,b'name=Initial')
+assert code==200
+reference = url+'/'+customer['id']
+assert stripe.handle('POST',reference,headers,b'name=Updated')[1]['name']=='Updated'
+assert stripe.handle('POST',url,create,b'name=Initial')[1]['name']=='Initial'
+assert stripe.handle('GET',url,headers,b'')[1]['data'][0]['name']=='Updated'
+assert stripe.handle('DELETE',reference,headers,b'')[1]['deleted']
+assert not stripe.handle('GET',url,headers,b'')[1]['data']

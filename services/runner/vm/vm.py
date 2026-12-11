@@ -50,7 +50,10 @@ def provider(name, data):
     # Slack SDK base URLs can include /api. The hosted catalog is relative to that base.
     if name=='slack' and path.startswith('/api/'):
         path = path[4:]
-    return cloud('call',service=name,method=data['method'],path=path,body=data['body'],
+    extra = {}
+    if 'idempotency-key' in headers and name == 'stripe':
+        extra['idempotency'] = headers['idempotency-key']
+    return cloud('call',service=name,**extra,method=data['method'],path=path,body=data['body'],
                  mime=headers.get('content-type','application/json'))
 
 
@@ -129,6 +132,8 @@ def prepare(services, required):
         cfg = json.loads((ENV/'.edd-kit/standins'/(name+'.json')).read_bytes())
         seed = json.loads((ENV/'standins'/(name+'.json')).read_bytes())
         if name in catalog:
+            if catalog[name].get('backend') and name not in required:
+                raise ValueError('Native sandboxes require a current EDD package')
             hosted[name] = hosted_seed(name, cfg, seed, catalog[name])
             auth[name] = cfg.get('headers',{})
         else:

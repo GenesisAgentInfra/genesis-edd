@@ -4,7 +4,8 @@ import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import { ROOT } from './project.js';
 
-const hosted = new Set(JSON.parse(readFileSync(path.join(ROOT, 'skills/write-eval/assets/hosted.json'), 'utf8')));
+const hosted = new Set(['hosted', 'native'].flatMap((name) =>
+  JSON.parse(readFileSync(path.join(ROOT, 'skills/write-eval/assets', name + '.json'), 'utf8'))));
 
 function access() {
   const url = process.env.GENESIS_EDD_RUNNER_URL;

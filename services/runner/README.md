@@ -6,7 +6,8 @@ and the trusted HTTPS origin. See the [run commands](../../skills/run-eval/refer
 
 ## Deploy one replica
 
-Deploy this directory with its Dockerfile to the same private Railway
+Run `python3 stage.py /path/to/new/runner-context` from this directory. Deploy
+that context with its Dockerfile to the same private Railway
 environment as [Twins](../twins/README.md). Use a single replica with a
 public HTTPS domain pointing to port 8080. Keep Twins and its database
 private. Configure the following variables through the platform secret store.
@@ -46,3 +47,11 @@ Mismatched routes or a missing required service stop the run. Other stand-ins
 retain the package definitions in an isolated process on the VM. No user
 package is executed in the controller. The hosted catalog accepts collection
 seeds only. Verify any custom provider routes against it before migrating.
+
+## Native Stripe sandbox
+
+Hosted `stripe` runs use the official [temporary sandbox](https://docs.stripe.com/cli/sandbox). Each job starts the pinned CLI with a clean profile and the documentation's sample address. The runner accepts only a temporary test credential. It discards the profile immediately. A provisioning failure stops the run. Local Docker stays offline and uses the bundled customer fixture.
+
+Use only synthetic data. The hosted runner sends customer parameters to Stripe. Set the client's API base to `STRIPE_API_URL` and use `STRIPE_SECRET_KEY` from the generated environment. The latter is a synthetic credential for the VM proxy. The allowed operations are list, create, retrieve, update and delete under `/v1/customers`. Form parameters are limited to `name`, `description` and test email addresses under example.com, example.org, example.net or *.invalid. The runner forwards the idempotency key on POST requests. Payments and outbound messages are unavailable.
+
+For a starting state, supply at most five customer rows without IDs. Stripe assigns the IDs. Read them with the list API. The budget is 32 agent calls per session. The runner reads the actual final state before deleting customers and checking the empty list. The receipt reports the provider's expiry separately. Stripe retains its temporary environment for up to seven days. It may retain test events and deleted-object records.

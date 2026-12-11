@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import io
 import json
+import json
 import os
 import sys
 import tarfile
@@ -27,6 +28,69 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(server.authorized(stamp+'.'+sig),ok)
             self.assertFalse(server.authorized(stamp+'.'+'a'*64))
         self.assertFalse(server.authorized(''))
+
+    def test_native_sandbox_limits_and_secret_isolation(self):
+        from native_stripe import Stripe
+        stripe = Stripe()
+        stripe.key = 'sk_live_invalid'
+        with self.assertRaises(RuntimeError):
+            stripe.send('GET','/v1/customers')
+        def post(path,text):
+            return stripe.call(dict(method='POST',path=path,mime='application/x-www-form-urlencoded',
+                                    body=base64.b64encode(text.encode()).decode()))
+        with patch.object(stripe,'send') as send:
+            for target,data in [('/v1/payment_intents','amount=42'),('//host/',''),('/v1/customers/../payouts',''),
+                                ('/v1/customers?expand=1',''),('/v1/customers','email=x@real.dev'),
+                                ('/v1/customers','description=a&description=b'),('/v1/customers','source=x')]:
+                self.assertEqual(post(target,data)[0],400)
+            send.assert_not_called()
+        with patch('native_stripe.provision') as provision:
+            with self.assertRaises(ValueError):
+                stripe.begin({'customers':[{'id':'injected'}]})
+            provision.assert_not_called()
+
+    def test_native_replay_order_and_cleanup_on_failure(self):
+        import session
+        job = session.Session()
+        job.twins.providers = {'slack':{}}
+        calls = []
+        key = 'rkcs_test_'+'x'*20
+        def send(self,method,path,fields=None,idem=None):
+            calls.append((method,path,idem))
+            if method=='GET':
+                return 200,dict(data=[])
+            return 200,dict(id='cus_1',livemode=False)
+        with patch('native_stripe.provision',return_value=(key,'2030-01-01')),patch('native_stripe.Stripe.send',send), \
+                patch.object(job.twins,'begin',return_value={'id':'run'}),patch.object(job.twins,'call',return_value=[200,{},{}]), \
+                patch.object(job.twins,'finish',return_value=dict(initial={},final={},events=[
+                    dict(service='slack',entry=dict(method='GET',status=200))])),patch.object(job.twins,'destroy',return_value={'deleted':True}):
+            job.twins.record = {'id':'run'}
+            job.begin({'stripe':{},'slack':{}})
+            req = dict(service='stripe',method='POST',path='/v1/customers',mime='application/x-www-form-urlencoded',
+                       body=base64.b64encode(b'name=Synthetic').decode(), idempotency='retry-A')
+            job.call(req)
+            job.call(dict(service='slack',method='GET',path='/auth.test'))
+            job.call(req)
+            evidence = job.finish()
+            self.assertEqual([(e['seq'],e['service']) for e in evidence['events']],[(1,'stripe'),(2,'slack'),(3,'stripe')])
+            self.assertEqual(len([c for c in calls if c[2]=='retry-A']),2)
+            self.assertNotIn(key,json.dumps(evidence))
+            with self.assertRaises(ValueError):
+                job.call(req)
+            with patch.object(job.adapters['stripe'],'snapshot',side_effect=RuntimeError('offline')):
+                with self.assertRaises(RuntimeError):
+                    job.destroy()
+            self.assertIsNone(job.adapters['stripe'].key)
+            job.twins.destroy.assert_called_once()
+
+    def test_native_catalog_has_a_local_definition(self):
+        import session
+        base = Path(__file__).resolve().parents[2]/'skills/write-eval/assets'
+        self.assertEqual(set(session.NATIVE),set(json.loads((base/'native.json').read_bytes())))
+        for key,(describe,_) in session.NATIVE.items():
+            spec = json.loads((base/'standins'/(key+'.json')).read_bytes())
+            self.assertEqual(describe()['routes'],len(spec['routes']))
+            self.assertNotIn(key,json.loads((base/'hosted.json').read_bytes()))
 
     def test_no_admin_or_cross_service(self):
         twins = Twins()

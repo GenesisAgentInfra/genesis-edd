@@ -14,7 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from twins import Twins
+from session import Session
 
 LIMIT = 32 << 20
 JOBS = {}
@@ -59,7 +59,7 @@ class Job:
     def __init__(self, owner):
         self.id, self.vm = secrets.token_hex(16), secrets.token_urlsafe(32)
         self.owner = hashlib.sha256(owner.encode()).digest()
-        self.lock, self.twins = threading.Lock(), Twins()
+        self.lock, self.twins = threading.Lock(), Session()
         self.stage, self.done, self.result, self.error = 'queued', None, None, None
         self.audit = {'job':self.id,'provider':'instabox','template':'agent-browser','ttl_minutes':10}
 
