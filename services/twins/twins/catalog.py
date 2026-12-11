@@ -69,7 +69,7 @@ class Catalog:
             raise Problem(422, "invalid seed value") from exc
         return {"collections": state, "counters": {}, "served": {}}
 
-    def call(self, name, snapshot, method, target, content_type, body):
+    def call(self, name, snapshot, method, target, content_type, body, retry_key=None):
         definition = self.definitions[name]
         # Runtime authentication has already succeeded. Only synthetic provider headers
         # enter the engine. No bearer token, cookie or proxy header goes in the ledger.
@@ -81,6 +81,8 @@ class Catalog:
         # A provider may accept several SDK-specific spellings of its credential.
         headers = {k: v[0] if isinstance(v, list) else v for k, v in definition.get("headers", {}).items()}
         headers["content-type"] = content_type
+        if name == "loops" and retry_key is not None:
+            headers["idempotency-key"] = retry_key
         code, response, extra = service.handle(method, target, headers, body)
         if not service.ledger:
             raise Problem(404, "unknown provider route")

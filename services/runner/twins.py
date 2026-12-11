@@ -1,5 +1,6 @@
 """Private controller. Provider credentials and owner reads stay on Railway."""
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -15,13 +16,16 @@ class Twins:
         self.statuses = []
         self.providers = None
 
-    def request(self, method, path, token, raw=None, mime='application/json'):
+    def request(self, method, path, token, raw=None, mime='application/json', retry_digest=None):
         url = urlsplit(os.environ['TWINS_URL'])
         if not (url.scheme == 'http' and url.hostname.endswith('.railway.internal') and not url.path):
             raise ValueError('A private Twins origin is required')
         conn = http.client.HTTPConnection(url.hostname, url.port, timeout=12)
         try:
-            conn.request(method, path, raw, {'Authorization': 'Bearer '+token, 'Content-Type': mime})
+            outgoing = {'Authorization': 'Bearer '+token, 'Content-Type': mime}
+            if retry_digest is not None:
+                outgoing['Idempotency-Key'] = retry_digest
+            conn.request(method, path, raw, outgoing)
             response = conn.getresponse()
             body = response.read()
             if '/services/' in path:
@@ -75,7 +79,14 @@ class Twins:
         if len(raw) > 65536:
             raise ValueError('Body exceeds 64 KiB')
         path = self.record['services'][req['service']]['base_path']+route
-        code, data, headers = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'])
+        options = {}
+        if req['service'] == 'loops' and 'idempotency' in req:
+            key = req['idempotency']
+            # Never forward the caller's raw header. An invalid key must still
+            # reach the engine as an invalid value for an auditable rejection.
+            valid = isinstance(key,str) and 0 < len(key) <= 100 and key.isascii() and key.isprintable()
+            options['retry_digest'] = hashlib.sha256(key.encode()).hexdigest() if valid else ''
+        code, data, headers = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'],**options)
         self.statuses.append([req['service'],req['method'],route.split('?')[0],code])
         return [code,data,headers]
 

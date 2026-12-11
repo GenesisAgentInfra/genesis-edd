@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -35,8 +35,10 @@ connect = http.client.HTTPConnection
 assets = root / 'skills/write-eval/assets/standins'
 
 
-def request(service, verb, path, data=None, auth=None):
+def request(service, verb, path, data=None, auth=None, idem=None):
     h = {} if auth is None else {'Authorization': auth}
+    if idem is not None:
+        h["Idempotency-Key"] = idem
     raw = b'' if data is None else json.dumps(data).encode()
     return bridge.provider(service, {'method':verb, 'path':path, 'headers':h, 'body':base64.b64encode(raw).decode()})
 
@@ -71,8 +73,8 @@ def run():
         assert request('linkedin','GET',post,auth=li)[1]['commentary']=='A test post'
         assert request('linkedin','DELETE',post,auth=li)[0]==204
         assert request('linkedin','GET',post,auth=li)[0]==404
-        def provider(name, method, path, expected, body):
-            status, data, _ = request(name, method, path, body, cfg[name]['headers']['authorization'])
+        def provider(name, method, path, expected, body, idem=None):
+            status, data, _ = request(name, method, path, body, cfg[name]['headers']['authorization'], idem)
             assert status == expected, (name, method, path, status, data)
             return data
         exercise(provider)
@@ -81,6 +83,8 @@ def run():
         google_slides(provider)
         google_drive(provider)
         directory(provider)
+        attio(provider)
+        loops(provider)
         def drive(method, path="", data=None, status=200):
             return provider("google-drive", method, "/drive/v3/files"+path, status, data)
         listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]
@@ -112,6 +116,8 @@ def run():
         provider("google-calendar","DELETE",calendar_path+"/"+added["id"],204,None)
         slack_mcp(provider)
         evidence = client.finish()
+        assert 'loops-retry-test-1' not in json.dumps(evidence)
+        assert len(evidence['final']['loops']['events']) == 1
         assert len(evidence['events'])==len(client.statuses) and len(client.statuses)>45
         assert len(evidence['final']['google-calendar']['events'])==1
         assert evidence['final']['discord']['messages']==[]

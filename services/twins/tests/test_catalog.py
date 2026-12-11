@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -143,6 +144,48 @@ class CatalogTest(unittest.TestCase):
         api("users?customer=another",404)
         api("users/"+user["id"],204,"DELETE")
         self.assertEqual(api("groups/team%40example.test")["directMembersCount"],"0")
+
+    def test_attio_resolves_seed_references_before_the_first_request(self):
+        seed={"companies":[{"name":"Example","domains":["example.test"],"primary_location":{"locality":"Paris"}}],
+              "people":[{"first_name":"Alex","last_name":"Wu","email":"a@example.test","company_domain":"example.test"}],
+              "deals":[{"name":"Trial","stage":"Negotiation","currency":"USD","value":5000,
+                        "company_domain":"example.test","people_emails":["a@example.test"]}],
+              "notes":[{"person_email":"a@example.test","title":"First","content":"Introduction"}]}
+        state=self.catalog.baseline("attio",seed)["collections"]
+        company, person, deal=state["records"]
+        self.assertEqual(deal["values"]["associated_company"][0]["target_record_id"],company["id"]["record_id"])
+        self.assertEqual(state["notes"][0]["parent_record_id"],person["id"]["record_id"])
+        self.assertEqual(deal["values"]["associated_people"][0]["target_record_id"],person["id"]["record_id"])
+        self.assertEqual(deal["values"]["value"][0]["currency_value"],5000)
+        seed["people"][0]["company_domain"]="other.test"
+        with self.assertRaises(Problem):
+            self.catalog.baseline("attio",seed)
+
+    def test_loops_validates_templates_before_audience_changes_and_deduplication(self):
+        seed={"mailing_lists":[{"name":"Weekly","id":"weekly"}],
+              "contacts":[{"email":"seen@example.test","mailingLists":{"weekly":True}}],
+              "transactional_emails":[{"name":"Notice","id":"notice","published":True,"dataVariables":["code"]}]}
+        initial=self.catalog.baseline("loops",seed)
+        body=dict(email="new@example.test",transactionalId="notice",addToAudience=True)
+        def send(state,data,status):
+            updated,entry,reply=self.catalog.call("loops",state,"POST","/api/v1/transactional","application/json",
+                                                 json.dumps(data).encode(),"private-retry-key")
+            self.assertEqual(reply[0],status)
+            self.assertNotIn("private-retry-key",json.dumps([updated,entry]))
+            return updated
+        self.assertEqual(send(initial,body,400),initial)
+        body["dataVariables"]={"code":"123"}
+        sent=send(initial,body,200)
+        self.assertEqual(send(sent,body,409),sent)
+        self.assertEqual(len(sent["collections"]["outbox"]),1)
+        self.assertEqual(len(sent["collections"]["contacts"]),2)
+        changed,_,reply=self.catalog.call("loops",sent,"PUT","/api/v1/contacts/update","application/json",
+                                         b'{"email":"seen@example.test","mailingLists":{"weekly":false}}')
+        self.assertEqual(reply[0],200)
+        self.assertEqual(changed["collections"]["contacts"][0]["mailingLists"],{})
+        seed["contacts"][0]["mailingLists"]["unknown"]=True
+        with self.assertRaises(Problem):
+            self.catalog.baseline("loops",seed)
 
     def test_admin_routes_cannot_return_engine_evidence(self):
         with self.assertRaises(Problem):

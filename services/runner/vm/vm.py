@@ -51,7 +51,7 @@ def provider(name, data):
     if name=='slack' and path.startswith('/api/'):
         path = path[4:]
     extra = {}
-    if 'idempotency-key' in headers and name == 'stripe':
+    if 'idempotency-key' in headers and name in ('stripe', 'loops'):
         extra['idempotency'] = headers['idempotency-key']
     return cloud('call',service=name,**extra,method=data['method'],path=path,body=data['body'],
                  mime=headers.get('content-type','application/json'))

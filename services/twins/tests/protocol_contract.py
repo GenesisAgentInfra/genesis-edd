@@ -273,3 +273,83 @@ def directory(call):
     api("DELETE",second,204)
     assert not api("GET",first+"/members")["members"]
     api("DELETE",first,204)
+
+
+def attio(call):
+    def api(method,path,data=None,code=200):
+        return call("attio",method,"/v2"+path,code,data)
+    def values(**fields):
+        return {"data":{"values":fields}}
+    people="/objects/people/records"
+    companies="/objects/companies/records"
+    assert {item["api_slug"] for item in api("GET","/objects")["data"]}=={"companies","people","deals"}
+    email="alex@example.test"
+    def link(domain):
+        return dict(target_object="companies",target_record_reference={
+            "match":{"domains":[{"domain":domain}]},"if_unmatched":"create","create":{"name":"Example"}})
+    supplied=values(name="Alex Wu",email_addresses=[email],company=[link("example.test")])
+    person=api("POST",people,supplied)["data"]
+    identity=person["id"]["record_id"]
+    target=people+"/"+identity
+    company=person["values"]["company"][0]["target_record_id"]
+    assert api("GET",companies+"/"+company)["data"]["values"]["name"][0]["value"]=="Example"
+    api("POST",people,values(company=[link("should-rollback.test")],email_addresses=[email.upper()]),409)
+    assert len(api("POST",companies+"/query",{})["data"])==1
+    api("GET",companies+"/"+identity,code=404)
+    match=people+"?matching_attribute=email_addresses"
+    assert api("PUT",match,values(email_addresses=[email],job_title="Lead"))["data"]["id"]==person["id"]
+    api("PATCH",target,values(email_addresses=["ops@example.test"]))
+    row=api("GET",target)["data"]
+    assert [x["email_address"] for x in row["values"]["email_addresses"]]==[email,"ops@example.test"]
+    api("PUT",target,values(email_addresses=[email]))
+    result=api("POST",people+"/query",{"filter":{"$and":[{"name":{"full_name":{"$contains":"alex"}}},
+        {"email_addresses":{"email_address":{"$eq":email}}}]},"limit":1})["data"]
+    assert len(result)==1 and len(result[0]["values"]["email_addresses"])==1
+    api("POST",people+"/query",{"filter":{"name":{"$unsupported":True}}},400)
+    note=api("POST","/notes",{"data":{"parent_object":"people","parent_record_id":identity,
+        "title":"Demo","format":"markdown","content":"# Pilot"}})["data"]
+    assert note["content_plaintext"]=="Pilot"
+    assert api("GET","/notes?parent_record_id="+identity)["data"]==[note]
+    task=api("POST","/tasks",{"data":{"format":"plaintext","content":"Follow up",
+        "linked_records":[email,"example.test"],"is_completed":False,"assignees":[]}})["data"]
+    assert [r["target_record_id"] for r in task["linked_records"]]==[identity,company]
+    api("PATCH","/tasks/"+task["id"]["task_id"],{"data":{"is_completed":True}})
+    assert api("GET","/tasks?is_completed=true")["data"][0]["is_completed"]
+    api("DELETE",target)
+    api("GET",target,code=404)
+    assert not api("GET","/notes?parent_record_id="+identity)["data"]
+    assert len(api("GET","/tasks")["data"][0]["linked_records"])==1
+
+
+def loops(call):
+    def api(verb,path,body=None,code=200,idem=None):
+        return call("loops",verb,"/api/v1/"+path,code,body,idem)
+    assert api("GET","api-key")["success"]
+    assert not api("GET","lists")
+    api("POST","contacts/properties",{"name":"amount","type":"number"})
+    assert api("GET","contacts/properties?type=custom")[0]["key"]=="amount"
+    one={"email":"one@example.test","userId":"first","amount":1,"subscribed":False}
+    created=api("POST","contacts/create",one)
+    api("POST","contacts/create",one,409)
+    other={"email":"second@example.test","userId":"second"}
+    api("PUT","contacts/update",other)
+    api("PUT","contacts/update",dict(other,userId="first"),409)
+    target="contacts/find?userId=first"
+    assert api("GET",target)[0]["email"]==one["email"]
+    change={"userId":"first","email":"renamed@example.test"}
+    assert api("PUT","contacts/update",change)["id"]==created["id"]
+    assert not api("GET","contacts/find?email=one%40example.test")
+    event={"eventName":"renew","eventProperties":{"months":2},"amount":5,"userId":"first"}
+    token="loops-retry-test-1"
+    api("POST","events/send",dict(event,amount="five"),400,token)
+    assert api("GET",target)[0]["amount"]==1
+    api("POST","events/send",event,200,token)
+    api("POST","events/send",dict(event,amount=10),409,token)
+    api("POST","events/send",event,400,"x"*101)
+    updated=api("GET",target)[0]
+    assert updated["amount"]==5 and "months" not in updated and updated["subscribed"] is False
+    api("POST","contacts/delete",change,400)
+    api("POST","contacts/delete",{"userId":"first"})
+    assert not api("GET",target)
+    assert not api("GET","transactional-emails")["data"]
+    api("POST","transactional",{"email":one["email"],"transactionalId":"missing"},404)

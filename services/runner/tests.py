@@ -189,6 +189,18 @@ class RunnerTests(unittest.TestCase):
         second.destroy.assert_called_once()
         cleanup.assert_called_once()
 
+    def test_only_loops_receives_a_digest_not_the_original_header(self):
+        twins = Twins()
+        twins.record = {'services':{'loops':{'base_path':'/loops'},'slack':{'base_path':'/slack'}},'agent_token':'agent'}
+        req = dict(service='loops',path='/api/v1/events/send',method='POST',body='e30=',mime='application/json',
+                   idempotency='private-value')
+        with patch.object(twins,'request',return_value=(200,{},{})) as send:
+            twins.call(req)
+            self.assertEqual(send.call_args.kwargs, {'retry_digest':hashlib.sha256(b'private-value').hexdigest()})
+            self.assertNotIn('private-value',str(send.call_args))
+            twins.call(dict(req,service='slack'))
+            self.assertFalse(send.call_args.kwargs)
+
     def test_no_admin_or_cross_service(self):
         twins = Twins()
         twins.record = {'services':{'slack':{'base_path':'/slack'}},'agent_token':'agent'}
