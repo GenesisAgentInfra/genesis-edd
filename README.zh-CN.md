@@ -82,12 +82,18 @@ agent 会从两条路径里推荐一条，由你来选。
 | | 直接路径 | 评测路径 |
 | --- | --- | --- |
 | 适合 | 审阅者读得懂的小型确定性改动：规则、格式、错误处理 | 依赖外部环境或模型的行为，以及很多人长期改动的代码 |
-| 靠什么检查 | 项目自己的测试，由 CLI 运行 | 每个场景一个评测，改动前后各跑一次 |
-| 你需要 | Git，以及一条能输出 JUnit XML 报告的测试命令 | Git、Docker 和 [Harbor](https://docs.harborframework.com) |
+| 靠什么检查 | 项目自己的测试，由 CLI 运行 | 用一条完整的 happy path 验证首版候选或比较已有项目改动前后的结果 |
+| 你需要 | Git，以及一条能输出 JUnit XML 报告的测试命令 | Git。本地运行用 Docker 和 [Harbor](https://docs.harborframework.com)，云端运行用 Genesis 运行凭证 |
 
 走直接路径时，agent 实现改动，CLI 运行计划里列出的测试，然后由你接受或拒绝。测试在你的机器上运行，没有容器隔离，也没有网络隔离。
 
-走评测路径时，先启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor，然后在同一个会话里继续：
+**默认在本地运行。** 启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor。本地运行不需要 Genesis 凭证或云账号。
+
+要把封存的评测包放到云端运行，给 `run start` 加上 `--env instabox`。[云端运行服务](skills/run-eval/references/runs.md#instabox) 用 Genesis 运行凭证开一台临时 VM，返回行为证据后销毁机器。省略参数或传 `--env docker` 就会在本地运行。
+
+**新项目。** Spec 确认后，宿主同时派发两个独立会话。A 实现首版代码，B 在隔离的工作区按同一份 Spec 编写并验证评测包。候选和封存的评测包都就绪后，B 直接运行。首轮通过就进入人工验收，确认的业务失败交给 A 修复。[并行工作流](skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path)
+
+**已有改动。** 需要比较基线时，在同一个会话里继续：
 
 ```text
 为确认过的规格编写评测，并用已知结果验证这些评测。
@@ -106,8 +112,8 @@ Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-work
 | 技能 | 做什么 |
 | --- | --- |
 | [agent-spec](skills/agent-spec/SKILL.md) | 写规格：每条需求和它的出处，加上验收场景。 |
-| [write-eval](skills/write-eval/SKILL.md) | 把每个场景变成一个 Harbor 任务，并证明它的检查会拒绝错误结果。 |
-| [run-eval](skills/run-eval/SKILL.md) | 运行评测：基线、试运行，以及与改动后代码的逐项对比。 |
+| [write-eval](skills/write-eval/SKILL.md) | 编写一条端到端的 happy path，并验证检查能拒绝错误结果。 |
+| [run-eval](skills/run-eval/SKILL.md) | 运行首版候选评测、试运行或基线对比，记录可核对的证据。 |
 | [loop-and-implement](skills/loop-and-implement/SKILL.md) | 实现改动，或评判已经写好的代码，每次完整运行都出一份报告。 |
 
 每个技能都能单独使用，顺序由 agent 决定。想自己指定的话，在 Claude Code 里用 `/genesis-edd:agent-spec`，在 Codex 里输入 `$` 然后选 `agent-spec`。

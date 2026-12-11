@@ -65,6 +65,9 @@ export function workflowContinuation({ layers, gaps = [], actions = [], suggesti
     }
     return work('spec_authoring', 'Finish or repair the Spec and its export, preserving the user’s sources and decisions.');
   }
+  if (suggestion?.command?.[0] === 'parallel' && suggestion.command[1] === 'start') {
+    return work('parallel_dispatch', suggestion.why);
+  }
   if (suggestion?.decision === 'path') return decision('path', 'Use the user’s chosen path from the conversation; ask only if they have not chosen it. The CLI does not record an eval path choice before packages exist.');
 
   const unfinished = (packages?.cases ?? []).filter((entry) => entry.errors || (entry.integration?.missing ?? []).some((item) => !['check', 'review'].includes(item)));

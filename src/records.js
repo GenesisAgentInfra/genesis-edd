@@ -10,9 +10,9 @@ import path from 'node:path';
 
 // One line of JSON per entry, written whole. A line that cannot be parsed is
 // kept as broken; nothing is rewritten.
-function appendLine(file, entry) {
+function appendLine(file, entry, flush = false) {
   mkdirSync(path.dirname(file), { recursive: true });
-  appendFileSync(file, `${JSON.stringify(entry)}\n`);
+  appendFileSync(file, `${JSON.stringify(entry)}\n`, { flush });
 }
 
 function readLines(file) {
@@ -41,7 +41,7 @@ export const runIndexFile = (runsDirectory) => path.join(runsDirectory, RUN_INDE
 
 export function appendRunIndex(runsDirectory, entry) {
   if (!entry?.event || !entry?.run_id) throw new Error('A run index entry needs event and run_id.');
-  appendLine(runIndexFile(runsDirectory), { at: new Date().toISOString(), ...entry });
+  appendLine(runIndexFile(runsDirectory), { at: new Date().toISOString(), ...entry }, Boolean(entry.parallel));
 }
 
 // { exists, broken, runs: Map(run_id -> { start, finish }) }, in index order.

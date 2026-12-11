@@ -2,12 +2,16 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import { createRequire } from 'node:module';
+import { parallelRunInputs } from './parallel.js';
+import { stageDaytonaTask } from './daytona.js';
+import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
   PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
-  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
+  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
@@ -90,7 +94,9 @@ function harborFolder(probe) {
 // Docker and Harbor as they are on this machine: Harbor's version line, whether
 // Docker runs, and the CPUs Docker reports (cpus), null when it does not say.
 // Read-only.
-export function runTools() {
+export function runTools(backend = 'docker') {
+  if (backend === 'instabox') return runnerTools();
+  if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
   const gaps = [];
   const [bin, ...rest] = harborCommand();
   const probe = harborFolder((cwd) => spawnSync(bin, [...rest, '--version'], { cwd, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...harborPath(), ...pythonPath() } }));
@@ -106,6 +112,13 @@ export function runTools() {
       : '';
     gaps.push({ code: 'harbor_missing', kind: 'technical', owner: 'agent', layer: 'machine',
       message: `Harbor could not be run as \`${[bin, ...rest].join(' ')}\`${reason ? `: ${reason}.` : '.'} genesis-edd runs Harbor 0.27.0 (\`uv tool install harbor==0.27.0\`), or the command GENESIS_EDD_HARBOR names.${elsewhere}` });
+  }
+  if (backend === 'daytona') {
+    if (!process.env.DAYTONA_API_KEY?.trim() && !(process.env.DAYTONA_JWT_TOKEN?.trim() && process.env.DAYTONA_ORGANIZATION_ID?.trim())) {
+      gaps.push({ code: 'daytona_auth_missing', kind: 'technical', owner: 'user', layer: 'machine',
+        message: 'Set DAYTONA_API_KEY or DAYTONA_JWT_TOKEN with DAYTONA_ORGANIZATION_ID for the Harbor process.' });
+    }
+    return { harbor, docker: null, cpus: null, gaps };
   }
   const info = spawnSync('docker', ['info', '--format', '{{.ServerVersion}} {{.NCPU}}'], { encoding: 'utf8', timeout: 30_000 });
   const docker = info.status === 0;
@@ -909,14 +922,9 @@ function packageLayout(root, id) {
 // with tests/ and the step's tests/ merged into /tests, and keeps what it
 // wrote under steps/STEP/verifier/: each check is read only from the folder
 // of the step it is at, so a result another step's verifier wrote for it
-// never counts. layout is stepLayout's.
-function verifierResults(trialDirectory, layout = null) {
-  const read = (directory) => {
-    try {
-      const found = readJSON(path.join(directory, 'check-results.json')).results;
-      return Array.isArray(found) ? found.map(asRecorded) : [];
-    } catch { return []; }
-  };
+// never counts. layout is stepLayout's. read gives the entries, each with
+// the id of its check, of one verifier folder: its check results by default.
+function verifierResults(trialDirectory, layout = null, read = recordedResults) {
   const ordered = Array.isArray(layout?.steps) ? layout.steps : [];
   if (ordered.length) {
     const byStep = Object.fromEntries(ordered.map((step) => [step, path.join(trialDirectory, 'steps', step, 'verifier')]));
@@ -952,6 +960,45 @@ const asRecorded = (entry) => {
   const cause = blockedCause(entry);
   return cause ? { ...entry, result: 'unknown', blocked: cause } : entry;
 };
+const recordedResults = (directory) => {
+  try {
+    const found = readJSON(path.join(directory, 'check-results.json')).results;
+    return Array.isArray(found) ? found.map(asRecorded) : [];
+  } catch { return []; }
+};
+
+// The near misses checks.py generated in one verifier folder, beside the
+// check results, from the evidence of the trial: nearmiss.json, as [{ id,
+// real, mutations: [{ name, expect, got }] }].
+const recordedNearMisses = (directory) => {
+  try {
+    const found = readJSON(path.join(directory, 'nearmiss.json')).checks;
+    return isObject(found) ? Object.entries(found).filter(([, entry]) => isObject(entry)).map(([id, entry]) => ({ ...entry, id })) : [];
+  } catch { return []; }
+};
+
+// The near misses of a fixture's attempts that completed, for the checks ids
+// names (each with a rule the fixture expects to pass): { check: { proved,
+// failed: [{ name, expect, got }] } }. proved counts the mutations that had
+// to fail and failed; a mutation that got another result than it expects is
+// a failed proof of its check. {} when no trial wrote nearmiss.json, as for
+// a verifier that does not run checks.py. folder is the fixture's call
+// folder, which its attempts' trials are under.
+function nearMissesOf(folder, attempts, ids, layout) {
+  const found = {};
+  for (const attempt of attempts ?? []) {
+    if (attempt.status !== 'completed' || !attempt.trial) continue;
+    for (const entry of verifierResults(path.join(folder, attempt.trial), layout, recordedNearMisses).results) {
+      if (!ids.includes(entry.id) || !Array.isArray(entry.mutations)) continue;
+      found[entry.id] ??= { proved: 0, failed: [] };
+      for (const { name = null, expect = null, got = null } of entry.mutations.filter(isObject)) {
+        if (got !== expect) found[entry.id].failed.push({ name, expect, got });
+        else if (expect === 'fail') found[entry.id].proved += 1;
+      }
+    }
+  }
+  return found;
+}
 
 // The exception Harbor recorded for a trial, or null: the trial's own first,
 // then the first step that raised. A trial with steps records a step's
@@ -1257,13 +1304,14 @@ function indexedRun(directory, name, start, finish, state) {
   return {
     schema_version: '1.0', run_id: start.run_id, side: start.side ?? null, scope: start.scope ?? 'full', ...(typeof start.selection === 'string' ? { selection: start.selection } : {}), role: start.role ?? null,
     started_at: start.started_at ?? start.at ?? null, ...(finish?.at ? { finished_at: finish.at } : {}),
-    execution_status: state, verdict: lost ? 'fail' : null, is_baseline: false,
+    execution_status: state, verdict: lost && !start.parallel ? 'fail' : null, is_baseline: false,
+    ...(start.parallel ? { parallel: start.parallel } : {}),
     spec_snapshot: { id: name, sha256: start.spec ?? null },
     ...(start.side === 'base' ? {} : { loop: start.loop ?? null }),
     code_snapshot: start.code?.snapshot ?? null, code_identity: start.code?.identity ?? null,
     task_digest: start.task_digest ?? {}, run_digest: start.run_digest ?? {},
     ...(start.build_digest && typeof start.build_digest === 'object' ? { build_digest: start.build_digest } : {}),
-    environment_ref: { agent: start.agent ?? null, model: start.model ?? null, attempts_by_case: start.attempts ?? {}, run_plan: start.run_plan ?? null,
+    environment_ref: { ...(start.backend ? { backend: start.backend } : {}), agent: start.agent ?? null, model: start.model ?? null, attempts_by_case: start.attempts ?? {}, run_plan: start.run_plan ?? null,
       // The packages that ran with an adapter of their own, as run.json names them.
       ...(start.agents_by_case && typeof start.agents_by_case === 'object' ? { agents_by_case: start.agents_by_case } : {}) },
     cases, gating: start.gating ?? {},
@@ -1287,8 +1335,17 @@ export function readRuns(directory) {
   const name = path.basename(path.dirname(directory));
   const synthetic = [];
   for (const [id, { start, finish }] of index.runs) {
+    // run.json may have been written just before the host died. Until a
+    // finish commits its digest its contents cannot certify this candidate.
+    if (records.has(id) && start?.parallel) {
+      let hash;
+      if (finish?.run_json) {
+        try { hash = digest(readFileSync(path.join(directory, id, 'run.json'))); } catch { /* index survives removal */ }
+      }
+      if (!hash || hash !== finish?.run_json) records.delete(id);
+    }
     if (records.has(id) || !start) continue;
-    synthetic.push(indexedRun(directory, name, start, finish, folders.has(id) && !finish ? 'interrupted' : 'lost'));
+    synthetic.push(indexedRun(directory, name, start, finish, folders.has(id) && (!finish || (start.parallel && !finish.run_json)) ? 'interrupted' : 'lost'));
   }
   return [...records.values(), ...synthetic].sort((a, b) => `${a.started_at}${a.run_id}`.localeCompare(`${b.started_at}${b.run_id}`));
 }
@@ -1783,10 +1840,13 @@ function harborCall(harbor, item, given, options) {
   const logs = path.join(target, 'logs');
   mkdirSync(logs, { recursive: true });
   const attempts = options.attempts ?? 1;
+  if (options.backend === 'instabox') return hostedCall(item, target, logs, options, packageSteps(directory).length || 1);
   const overlay = stopOverlay(directory, target);
-  const modules = [options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
+  const capture = options.desktop === true;
+  const modules = [...(capture ? [path.join(ROOT, 'src/harbor')] : []), options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay, log: path.join(logs, 'harbor.log'),
-    command: [...harbor, 'run', '-p', directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
+    command: [...harbor, 'run', ...(options.backend === 'daytona' ? ['--env', 'daytona'] : []),
+      '-p', directory, '-a', capture ? 'genesis_desktop:DesktopAgent' : options.agent, '-k', String(attempts), '-n', '1',
       '-o', logs, '--job-name', 'harbor', '--quiet',
       // Harbor asks before a run whose packages declare host variables, and
       // with no terminal to answer it stops. Every variable the user did not
@@ -1804,7 +1864,7 @@ function harborCall(harbor, item, given, options) {
     // PYTHONPATH carries the modules Harbor loads for the run, and after them
     // the entries the CLI was called with, unless PYTHONPATH is left out:
     // Compose would fill them in wherever a package's file names it.
-    env: { ...options.env, ...harborPath(), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
+    env: { ...options.env, ...harborPath(), ...(capture ? { GENESIS_DESKTOP_AGENT: options.agent, GENESIS_DESKTOP_STEPS: String(packageSteps(directory).length || 1) } : {}), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
       PYTHONPATH: [...modules, ...(process.env.PYTHONPATH && !(options.withheld ?? []).includes('PYTHONPATH') ? [absoluteList(process.env.PYTHONPATH)] : [])].join(path.delimiter) } };
 }
 
@@ -1982,7 +2042,7 @@ function readCase(call, item, checks, result) {
   }
   // Its minutes are those of its attempts.
   const usage = usageOf(entries);
-  return { id: item.id, execution, results, counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
+  return { id: item.id, execution, results, pendingManual: item.journey_case ? manualEntries(item) : [], counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
     summary: { id: item.id, execution, gating: { pass: count('pass'), fail: count('fail'), unknown: count('unknown') }, usage, ...(blocked.length ? { blocked } : {}) } };
 }
 
@@ -2000,9 +2060,13 @@ function caseResult(directory, outcome) {
   let verdict = 'unknown';
   if (gating.fail > 0) verdict = 'fail';
   else if (outcome.execution.status === 'completed' && gating.pass > 0 && gating.unknown === 0) verdict = 'pass';
-  return { ...outcome.summary, business_verdict: verdict, checks: outcome.results,
+  const pending = outcome.pendingManual ?? [];
+  return { ...outcome.summary, business_verdict: verdict === 'pass' && pending.length ? 'unknown' : verdict,
+    ...(pending.length ? { pending_manual: pending } : {}), checks: outcome.results,
     trials: outcome.attempts.map(({ attempt, trial, status, reason, results, blocked, reward, rewards }) => ({
       attempt, status, ...(reason ? { reason } : {}), results, ...(blocked ? { blocked } : {}), reward, ...(rewards ? { rewards } : {}),
+      ...(trial && existsSync(path.join(directory, outcome.id, trial, 'agent', 'desktop.mp4'))
+        ? { desktop_recording: path.join(directory, outcome.id, trial, 'agent', 'desktop.mp4') } : {}),
       trial_result: trial ? path.join(directory, outcome.id, trial, 'result.json') : null,
     })) };
 }
@@ -2122,6 +2186,10 @@ export const proofKey = (id, then) => `${id}\n${thenKey(then)}`;
 // - counterexample: a reviewer's counterexample of the line that the last
 //   `eval check` of the package as it is proved (counterexamples names them);
 //   for a line a code test checks, only a code patch counts.
+// - near_miss: every gating check of the line has a rule (near_miss on the
+//   line's row) and is bound to it alone, and the last `eval check` of the
+//   package as it is proved generated near misses of each one that had to
+//   fail and failed, from the evidence of fixtures it proved.
 // Trials are never a source. missing says why each source does not hold,
 // when none does. head defaults to the packages as eval validate lists them.
 // A line the user judges needs no proof. When a judge check judges it, its
@@ -2235,7 +2303,12 @@ export function lineProofs(repo, name, evals, { base = null, head = null } = {})
     if (!written.length) {
       missing.push(`no reviewer counterexample fails only this line${codeLine ? ' as a code patch its code tests fail on' : judge ? `, naming it in its then and expecting fail for ${checks.join(', ')}` : ''}`);
     } else if (!proved.length) missing.push(`${written.join(', ')} ${written.length === 1 ? 'is' : 'are'} not proved by the last \`eval check\` of ${row.case} as it is`);
-    const sources = [...(failed ? ['baseline_failure'] : []), ...(proved.length ? ['counterexample'] : [])];
+    // The near misses of each check of the line, from the fixtures proved.
+    const nearMisses = (check) => (current ? (last?.fixtures ?? []).filter((entry) => provedFixture(entry?.name)) : [])
+      .reduce((sum, entry) => sum + (entry.near_misses?.[check]?.proved ?? 0), 0);
+    const unmissed = !judge && row.near_miss === true && !grouped.length ? checks.filter((check) => !nearMisses(check)) : null;
+    if (unmissed?.length) missing.push(`the last \`eval check\` of ${row.case} as it is proved no generated near miss of ${unmissed.join(', ')}`);
+    const sources = [...(failed ? ['baseline_failure'] : []), ...(proved.length ? ['counterexample'] : []), ...(unmissed && !unmissed.length ? ['near_miss'] : [])];
     proofs.set(proofKey(row.case, row.then), { sources, baseline: failed ? base.run_id : null, counterexamples: proved, ...(grouped.length ? { group_checks: grouped } : {}),
       ...(judge ? { judge: true, judge_checks: checks } : {}), ...(sources.length ? {} : { missing }) });
   }
@@ -2254,7 +2327,7 @@ export function restoreHint(name, loop, pinned) {
 
 // The run a loop pinned as its baseline, or the gap that says it is gone.
 export function pinnedBase(repo, name, loop) {
-  const run = readRuns(path.join(eddDirectory(repo, name), 'runs')).find((entry) => entry.run_id === loop.baseline && entry.side === 'base' && usableRun(entry)) ?? null;
+  const run = readRuns(path.join(eddDirectory(repo, name), 'runs')).find((entry) => entry.run_id === loop.baseline && (entry.side === 'base' || (loop.repair_from === entry.run_id && parallelDisposition(entry) === 'repair')) && usableRun(entry)) ?? null;
   return { run, gap: run ? null : { code: 'loop_baseline_missing', kind: 'artifact', owner: 'agent', layer: 'baseline', run: loop.baseline,
     start_code: restoreHint(name, loop, null),
     message: `The loop for this Spec compares every run with ${loop.baseline}, whose record is no longer in runs/, so the loop has ended (baseline_missing). A new loop needs a baseline on the loop's start code (${restoreHint(name, loop, null)}), which \`run start --baseline --at-start\` rebuilds outside the project, and the user's consent.` } };
@@ -2510,10 +2583,14 @@ function patchFixtureCall(repo, item, directory, checks, target, fixture, option
 // checked is listed with why, and the others go on. The Harbor calls of the
 // fixtures and probes run up to --jobs at the same time, as a run's packages
 // do. A package's digests and files are read again after its trials: a
-// package or kit changed meanwhile records no proof
-// (package_changed_during_check). A package whose shared verifier code
+// package, or a kit file it rests on (kitScope), changed meanwhile records no
+// proof (package_changed_during_check), and its calls that have not begun by
+// then are not made. A package whose shared verifier code
 // differs from the kit's is refused (shared_code_mismatch). A package written
-// against a Spec draft can be proved.
+// against a Spec draft can be proved. A fixture that expects a check with a
+// rule to pass holds only while every near miss checks.py generated from its
+// evidence (nearmiss.json) got the result it expects; the record counts, for
+// each such check, the near misses that had to fail and failed.
 const COVERAGE_GAPS = ['integration_pending', 'scenario_uncovered', 'requirement_uncovered', 'then_uncovered', 'case_draft', 'cases_missing'];
 
 export function checkEval(repo, name, options = {}) {
@@ -2579,8 +2656,8 @@ export function checkEval(repo, name, options = {}) {
     jobs = jobsOf(options, tools);
     toolsReady = true;
   };
-  // A package in checks.json 1.1 is proved by its probe in either tier; its
-  // fixtures, if any, are proved too.
+  // A package in checks.json 1.1 or 1.2 is proved by its probe in either
+  // tier; its fixtures, if any, are proved too.
   const kit = kitDirectory(repo);
   const before = finished.length ? evalSnapshot(repo, name) : null;
   const kitStamps = before ? stampsOf(kit, Object.keys(before.kit)) : {};
@@ -2612,7 +2689,7 @@ export function checkEval(repo, name, options = {}) {
       return wholeKept ? was : null;
     };
     const keepProbe = probeHolds(last, item);
-    const probeNeeded = item.schema_version === '1.1';
+    const probeNeeded = ['1.1', '1.2'].includes(item.schema_version);
     mkdirSync(target, { recursive: true });
     const declaredFixtures = Array.isArray(declared.fixtures) ? declared.fixtures : [];
     const kept = new Map(declaredFixtures.map((fixture) => [fixture.name, keptFixture(fixture)]).filter(([, entry]) => entry));
@@ -2647,25 +2724,41 @@ export function checkEval(repo, name, options = {}) {
   // The record of a package once its Harbor calls have ended.
   const settle = ({ item, directory, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, alone, tasks }) => {
     const outcomeOf = (taskName) => tasks.find((task) => task.name === taskName).outcome;
+    // A fixture that expects a check with a rule to pass proves it can fail
+    // too: checks.py judges near misses of the fixture's evidence beside it,
+    // and the fixture holds only while each got the result it expects.
+    const layout = stepLayout(directory, checks);
+    const ruled = checks.filter((check) => isObject(check?.rule)).map((check) => check.id);
     const ran = new Map(toRun.map((fixture) => {
       const outcome = outcomeOf(fixture.name);
       const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
+      const generated = nearMissesOf(path.join(target, fixture.name), outcome.attempts, ruled.filter((id) => fixture.expect[id] === 'pass'), layout);
       return [fixture.name, { name: fixture.name, expect: fixture.expect, got, execution: outcome.execution,
-        ok: outcome.execution.status === 'completed' && Object.entries(fixture.expect).every(([id, result]) => got[id] === result), attempts: outcome.attempts,
-        fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}) }];
+        ok: outcome.execution.status === 'completed' && Object.entries(fixture.expect).every(([id, result]) => got[id] === result)
+          && Object.values(generated).every((entry) => !entry.failed.length), attempts: outcome.attempts,
+        fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}),
+        ...(Object.keys(generated).length ? { near_misses: generated } : {}) }];
     }));
     const fixtures = declaredFixtures.map((fixture) => ran.get(fixture.name) ?? kept.get(fixture.name));
+    // The near misses proved for each check, over the fixtures.
+    const nearMisses = {};
+    for (const fixture of fixtures) {
+      for (const [id, entry] of Object.entries(isObject(fixture.near_misses) ? fixture.near_misses : {})) nearMisses[id] = (nearMisses[id] ?? 0) + (entry?.proved ?? 0);
+    }
     const probe = keepProbe ? last.probe : probeNeeded ? probeRecord(item, checks, outcomeOf(PROBE_FOLDER)) : null;
     // What the fixtures took together, from their attempts; the probe keeps its own.
     const usage = toRun.length ? usageOf([...ran.values()].flatMap((fixture) => fixture.attempts ?? [])) : last?.usage ?? usageOf([]);
     // The package and the kit as they are after its trials, by content and by
-    // when each file was last written: an edit put back still shows.
+    // when each file was last written: an edit put back still shows. Only the
+    // kit files the package rests on count, so an edit to a verifier module
+    // it does not list leaves its proof standing.
     const after = evalSnapshot(repo, name);
+    const rests = kitScope(directory);
     const moved = [...new Set([...(() => {
       const changed = evalFilesChanged({ packages: { [item.id]: before.packages[item.id] }, kit: before.kit }, { packages: { [item.id]: after.packages[item.id] }, kit: after.kit });
       const own = changed.packages[item.id];
-      return [...(typeof own === 'string' ? [`${item.id}/ (${own})`] : (own ?? []).map((file) => `${item.id}/${file}`)), ...changed.kit.map((file) => `kit/${file}`)];
-    })(), ...restamped(stamps, directory).map((file) => `${item.id}/${file}`), ...restamped(kitStamps, kit).map((file) => `kit/${file}`)])].sort();
+      return [...(typeof own === 'string' ? [`${item.id}/ (${own})`] : (own ?? []).map((file) => `${item.id}/${file}`)), ...changed.kit.filter(rests).map((file) => `kit/${file}`)];
+    })(), ...restamped(stamps, directory).map((file) => `${item.id}/${file}`), ...restamped(kitStamps, kit).filter(rests).map((file) => `kit/${file}`)])].sort();
     const changedDuring = moved.length > 0 || after.task_digest[item.id] !== before.task_digest[item.id];
     // How its Harbor calls ran: how many calls could run at the same time,
     // why this package's ran alone if they did, and that Harbor stopped the
@@ -2678,6 +2771,7 @@ export function checkEval(repo, name, options = {}) {
     const summary = { schema_version: '1.1', case: item.id, checked_at: new Date().toISOString(), task_digest: item.task_digest, run_digest: item.run_digest,
       proof_digest: item.proof_digest ?? null,
       passed: fixtures.every((fixture) => fixture.ok) && (!probeNeeded || probe?.ok === true), fixtures: fixtures.map(({ attempts, ...fixture }) => fixture), usage,
+      ...(Object.keys(nearMisses).length ? { near_misses: nearMisses } : {}),
       ...(probe ? { probe } : {}), host_env: { mode: host.mode, names: host.names }, ...ranAs };
     progress(`eval check ${item.id}: finished, ${changedDuring ? 'package changed during the check' : summary.passed ? 'proved' : 'not proved'}`);
     // The record is replaced; writeJSON never overwrites a file. A package
@@ -2708,6 +2802,12 @@ export function checkEval(repo, name, options = {}) {
   const queue = [];
   const scratch = [];
   const settleDone = () => { while (open.length && open[0].tasks.every((task) => task.outcome)) cases.push(settle(open.shift())); };
+  // A package written to since the check began, in its own files or in a kit
+  // file it rests on, records no proof (settle), so its calls that have not
+  // begun are not made.
+  const written = (entry) => restamped(entry.stamps, entry.directory).length > 0 || restamped(kitStamps, kit).some(kitScope(entry.directory));
+  const notMade = ({ entry }) => ({ outcome: { id: entry.item.id, execution: { status: 'error', reason: 'package_changed_during_check' },
+    results: entry.checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] } });
   try {
     for (let position = 0; position < finished.length || queue.length;) {
       while (queue.length < jobs.value && position < finished.length) {
@@ -2719,7 +2819,7 @@ export function checkEval(repo, name, options = {}) {
       }
       const wave = nextWave(queue, jobs.value, (task) => task.entry.alone.length > 0);
       for (const task of wave) {
-        const opened = task.open();
+        const opened = written(task.entry) ? notMade(task) : task.open();
         if (opened.scratch) scratch.push(opened.scratch);
         Object.assign(task, { call: opened.call ?? null, outcome: opened.outcome ?? null });
       }
@@ -2738,14 +2838,29 @@ export function checkEval(repo, name, options = {}) {
   const fixtureFailed = cases.filter((item) => item.fixtures.some((fixture) => !fixture.ok)).map((item) => item.case);
   const changedDuring = cases.filter((item) => item.package_changed_during_check).map((item) => item.case);
   const liveChecked = finished.filter((item) => liveCase(item) && cases.some((entry) => entry.case === item.id)).map((item) => item.id);
+  // A generated near miss that got another result than it expects is a
+  // failed proof of its check: one gap for each package and check, naming
+  // its mutations and the fixtures whose evidence they came from.
+  const nearMissGaps = cases.filter((item) => item.recorded).flatMap((item) => {
+    const byCheck = new Map();
+    for (const fixture of item.fixtures) {
+      for (const [check, entry] of Object.entries(fixture.near_misses ?? {})) {
+        for (const mutation of entry.failed) byCheck.set(check, [...(byCheck.get(check) ?? []), { fixture: fixture.name, ...mutation }]);
+      }
+    }
+    return [...byCheck].map(([check, mutations]) => ({ code: 'near_miss_failed', kind: 'artifact', owner: 'agent', layer: 'package', case: item.case, check, mutations,
+      message: `${item.case}/${check}: generated near misses got another result than they expect: ${mutations.map((entry) => `${entry.name} (from fixture ${entry.fixture}) expects ${entry.expect}, got ${entry.got}`).join('; ')}. The rule of ${check} in tests/checks.json decides them; a near miss is never edited.` }));
+  });
+  const gaps = [...refused, ...nearMissGaps];
   return {
     change: name, passed, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
-    ...(refused.length ? { refused, gaps: refused } : {}),
+    ...(refused.length ? { refused } : {}), ...(gaps.length ? { gaps } : {}),
     proved: cases.filter((item) => item.passed && item.recorded).map((item) => item.case),
     // What did not hold, by package: a probe that judged a result when
     // nothing was done, or did not complete; a fixture that did not get the
     // result it expects (the verifier, the environment or the fixture is
-    // wrong; never its expectation); a package changed while it was checked.
+    // wrong; never its expectation), or one of whose generated near misses
+    // did not (near_miss_failed); a package changed while it was checked.
     failed: { probe_judged: probeJudged, probe_errored: probeErrored, fixture_failed: fixtureFailed, package_changed_during_check: changedDuring },
     host_env: hostRecord(host),
     // A check runs the fixtures, never the program under test, so it says
@@ -2804,9 +2919,52 @@ function sharedCodeGap(name, id, entries, repo) {
 // { execution_status: 'not_run', outcome: 'nothing_affected' |
 // 'all_affected', ... }. Every full run checks that choice against what it
 // found itself (selection_check).
+// Only an evidenced failure from a completed attempt can open a repair loop.
+export function parallelDisposition(run) {
+  if (run?.parallel && (isLost(run) || isInterrupted(run))) return run.execution_status;
+  if (!run?.parallel || run.side !== 'head' || run.scope !== 'full' || run.code_changed_during_run || run.packages_changed_during_run) return 'blocked';
+  if (run.parallel.business_failures?.length && run.verdict === 'fail') return 'repair';
+  return run.verdict === 'pass' && run.execution_status === 'completed' && !run.skipped?.length ? 'review' : 'blocked';
+}
+
+export function verifyCandidateRecord(repo, name, run) {
+  const runs = path.join(eddDirectory(repo, name), 'runs');
+  const ledger = ledgerState(runs);
+  const entry = readRunIndex(runs).runs.get(run.run_id);
+  const runFile = path.join(runs, run.run_id, 'run.json');
+  const comparison = path.join(runs, run.run_id, 'compare.json');
+  if (ledger.broken_lines.length || entry?.start?.parallel?.join !== run.parallel.join
+    || !entry?.finish?.run_json || !existsSync(runFile) || digest(readFileSync(runFile)) !== entry.finish.run_json
+    || !existsSync(comparison) || digest(readFileSync(comparison)) !== run.parallel.compare_digest) {
+    throw blocked('Candidate run evidence differs from the record.', repo, name, [{ code: 'candidate_record_invalid', layer: 'ledger', kind: 'artifact', owner: 'agent', message: 'The native run and comparison must match the indexed run.' }]);
+  }
+}
+
 export function startRun(repo, name, options = {}) {
   const held = [];
-  try { return recordRun(repo, name, options, held); } finally {
+  let lock;
+  try {
+    const inputs = !options.trial && !options.baseline ? parallelRunInputs(repo, name) : null;
+    if (!inputs) {
+      if (options.retryAfter !== undefined) throw new Error('--retry-after belongs to a joined candidate run.');
+      return recordRun(repo, name, options, held);
+    }
+    // SQLite owns the lock for the lifetime of this connection. The OS releases
+    // it even when a host kills a worker between the join and the run receipt.
+    const root = eddDirectory(repo, name);
+    const runs = path.join(root, 'runs');
+    mkdirSync(runs, { recursive: true });
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    lock = new DatabaseSync(path.join(runs, 'parallel-lock.sqlite'));
+    try { lock.exec('BEGIN IMMEDIATE'); } catch (error) {
+      if (error.errcode !== 5) throw error;
+      throw blocked('A candidate run for this change is already active.', repo, name, [{ code: 'parallel_run_active', layer: 'machine', owner: 'agent', kind: 'technical', message: 'Read the active run from workflow status.' }]);
+    }
+    const current = parallelRunInputs(repo, name);
+    if (!current || current.join !== inputs.join) throw new Error('The joined candidate or eval changed before the run started.');
+    return recordRun(repo, name, options, held, current);
+  } finally {
+    lock?.close();
     for (const folder of held) rmSync(folder, { recursive: true, force: true });
   }
 }
@@ -2826,7 +2984,7 @@ const baseAttemptWhy = (run) => (isLost(run) ? 'its record is lost' : isInterrup
 // has no result before.
 function comparisonOf({ base, runsDirectory, outcomes, cases, digests, runDigests, unavailableReason }) {
   return outcomes.flatMap((outcome) => {
-    const ranAtBase = Boolean(base?.is_baseline) && (base.cases ?? []).some((item) => item.id === outcome.id);
+    const ranAtBase = Boolean(base?.is_baseline || base?.parallel) && (base.cases ?? []).some((item) => item.id === outcome.id);
     const comparable = ranAtBase && samePackage(digestsAt(base, outcome.id), { task: digests[outcome.id] ?? null, run: runDigests[outcome.id] ?? null });
     const declaredChecks = cases.find((item) => item.id === outcome.id)?.checks ?? [];
     const before = comparable ? readResults(path.join(runsDirectory, base.run_id, outcome.id), declaredChecks) : null;
@@ -2928,7 +3086,11 @@ function selectionCheck(outcomes, referenceFor) {
   return { judged, misses };
 }
 
-function recordRun(repo, name, options, held) {
+function recordRun(repo, name, options, held, joined = null) {
+  const backend = options.env ?? 'docker';
+  if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
+  const cloud = backend !== 'docker';
+  if (cloud && options.affected) throw new Error('--affected requires local Docker build identities. Choose a full cloud run or use --case.');
   // --affected leaves the choice of packages to the CLI, on the code the run
   // is of: it names no package, and it is never a base record.
   if (options.affected) {
@@ -3023,7 +3185,30 @@ function recordRun(repo, name, options, held) {
   // The loop's checks confirmation gives its tier and the judge checks it
   // made gating.
   const loopEntry = inLoop && loop.checks_confirmation && !confirmation.gap ? confirmationById(confirmation.entries, loop.checks_confirmation.id) : null;
-  const pinned = loop ? usable.find((run) => run.run_id === loop.baseline && run.side === 'base') ?? null : null;
+  if (joined && (!confirmation.current || evals.spec !== joined.spec)) {
+    throw blocked('The sealed eval needs a current reviewed plan.', repo, name, [confirmation.gap ?? confirmation.unconfirmed ?? { code: 'parallel_plan_missing', layer: 'confirmation', kind: 'artifact', owner: 'agent', message: 'Record the evaluator review for the frozen Spec and packages.' }]);
+  }
+  const parallel = joined ? { ...joined, plan: confirmation.current.id } : null;
+  if (parallel) {
+    // A later candidate can reach the same destination. Look across this
+    // change, including older joins, before dispatching any more live work.
+    const index = readRunIndex(runs);
+    if (index.broken.length) throw new Error('The candidate run index has unreadable entries. Restore it before running again.');
+    const retried = new Set([...index.runs.values()].map((entry) => entry.start?.parallel?.retry_after).filter(Boolean));
+    const interrupted = all.filter((run) => run.parallel && (isInterrupted(run) || isLost(run)) && !retried.has(run.run_id));
+    const uncertain = interrupted.filter((run) => run.parallel.live_cases?.length);
+    const prior = interrupted.find((run) => run.run_id === options.retryAfter);
+    if (options.retryAfter !== undefined && (!prior || !options.approvedBy || !options.ref)) throw new Error('--retry-after needs an outstanding interrupted or lost run, --approved-by NAME and --ref pointing to reconciliation of its effects.');
+    if (uncertain.length && !prior) {
+      throw blocked('A prior candidate may have produced external effects.', repo, name, [{ code: 'parallel_reconciliation_required', layer: 'ledger', kind: 'business', owner: 'user',
+        runs: uncertain.map((run) => run.run_id), message: 'Check the external destinations and surviving run evidence. To authorize a new attempt, name the prior run with --retry-after RUN --approved-by NAME --ref REF.' }]);
+    }
+    if (prior) {
+      if (uncertain.some((run) => run.run_id !== prior.run_id)) throw new Error('Multiple outstanding live runs need individual reconciliation before another dispatch.');
+      parallel.retry_after = prior.run_id;
+    }
+  }
+  const pinned = loop ? usable.find((run) => run.run_id === loop.baseline && (run.side === 'base' || (loop.repair_from === run.run_id && parallelDisposition(run) === 'repair'))) ?? null : null;
   // Inside a loop, a head run and a trial follow the run plan of the loop's
   // baseline: the plan loop start fixed and loop status reports. A baseline
   // recorded before run plans ran every package its number of times, and so
@@ -3031,7 +3216,7 @@ function recordRun(repo, name, options, held) {
   const fixed = inLoop ? planOf(pinned) : null;
   // The tier of the loop a run is made in: that of the loop's checks
   // confirmation, else the one loop.json recorded, else full.
-  const tier = inLoop ? loopEntry?.run_plan?.tier ?? loop.tier ?? 'full' : null;
+  const tier = inLoop ? loopEntry?.run_plan?.tier ?? loop.tier ?? 'full' : parallel ? confirmation.current.run_plan?.tier ?? 'full' : null;
   const planWarnings = [];
   // The run plan of a loop is fixed: a flag that gives the plan's own value is
   // taken, another value is refused before anything runs. In the light tier
@@ -3091,8 +3276,8 @@ function recordRun(repo, name, options, held) {
   // run compares with the latest valid baseline, whatever base attempt came
   // after it.
   const outside = latestValidBaseline(earlier, spec.sha256);
-  const base = side === 'base' ? null : loop ? pinned : outside.base;
-  if (side === 'head' && !base) {
+  const base = side === 'base' ? null : loop ? pinned : parallel ? null : outside.base;
+  if (side === 'head' && !base && !parallel) {
     const attempt = fullBaseRecords(earlier, spec.sha256).at(-1) ?? earlier.filter((run) => run.side === 'base').at(-1) ?? null;
     // The baseline this points at reads its expected results only from
     // --expect, so the file goes with the command when it is there.
@@ -3232,8 +3417,8 @@ function recordRun(repo, name, options, held) {
   let role = trial && inLoop ? 'trial' : null;
   let finalOf = null;
   let passedFinal = null;
-  const confirmed = side === 'base' && (executes || options.unavailable) ? confirmation.current : null;
-  if (side === 'base' && confirmed) {
+  const confirmed = ((side === 'base' && (executes || options.unavailable)) || (parallel && !inLoop)) ? confirmation.current : null;
+  if (confirmed) {
     const confirmedRun = confirmed.run_plan ?? {};
     // A model the plan leaves out counts as a value; an agent it leaves out
     // comes from harness.json.
@@ -3243,7 +3428,7 @@ function recordRun(repo, name, options, held) {
       ...(options.model !== undefined && options.model !== (confirmedRun.model ?? null) ? [`model ${options.model}`] : []),
     ];
     if (differs.length) {
-      throw blocked('This baseline would use another run plan than the user confirmed.', repo, name, [{ code: 'run_plan_differs', kind: 'artifact', owner: 'agent', layer: 'confirmation',
+      throw blocked(parallel ? 'This candidate would use a different plan from the sealed eval.' : 'This baseline would use another run plan than the user confirmed.', repo, name, [{ code: 'run_plan_differs', kind: 'artifact', owner: 'agent', layer: 'confirmation',
         confirmed: { attempts: confirmedRun.attempts ?? null, agent: confirmedRun.agent ?? null, model: confirmedRun.model ?? null }, given: differs,
         message: `The user confirmed ${confirmedPlan(confirmedRun)} for this Spec export (confirmed.json), and this baseline would use ${differs.join(', ')}. Another plan is the user's decision, recorded with \`eval confirm\`.` }]);
     }
@@ -3354,7 +3539,7 @@ function recordRun(repo, name, options, held) {
   const approval = options.approvedBy !== undefined ? { by: options.approvedBy.trim(), ref: options.ref.trim(), at: new Date().toISOString() } : null;
   const costGate = (items) => {
     const modelCalling = executes && (Boolean(model) || items.some(liveCase));
-    if (!modelCalling || confirmation.latest || approval) return;
+    if (!modelCalling || (confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
     const live = items.filter(liveCase).map((item) => item.id);
     throw blocked('What this run costs is not approved.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
       model: model ?? null, live,
@@ -3384,7 +3569,7 @@ function recordRun(repo, name, options, held) {
       throw blocked('No agent adapter is configured.', repo, name, [{ code: 'harness_missing', kind: 'artifact', owner: 'agent', layer: 'kit',
         message: 'No evaluated agent is named for Harbor: --agent, or .genesis/edd/harness/harness.json with {"agent": "module:Class"}, names it.' }]);
     }
-    tools = runTools();
+    tools = runTools(backend);
     if (tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
   }
   // How many packages run at the same time, and the packages that run alone
@@ -3400,6 +3585,14 @@ function recordRun(repo, name, options, held) {
   const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item),
     needs: liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((variable) => variable.name)) })), options);
   let host = hostOf(order);
+  if (backend === 'instabox' && executes && host.declared.length) {
+    throw blocked('Hosted runs accept sealed packages only.', repo, name, [{ code: 'instabox_host_variable', kind: 'technical', owner: 'agent',
+      layer: 'package', message: 'The hosted runner cannot forward host credentials or live dependencies.' }]);
+  }
+  if (backend === 'daytona' && host.declared.some((key) => key.startsWith('DAYTONA_'))) {
+    throw blocked('Daytona configuration belongs to the runner.', repo, name, [{ code: 'daytona_host_variable', kind: 'technical', owner: 'agent', layer: 'package',
+      message: 'Remove DAYTONA_* declarations from the task. Harbor needs its provider credentials on the host only.' }]);
+  }
   // A declaration Harbor would stop for is refused before anything starts:
   // no image is built, and no run is recorded or counted. So is a run in
   // which a package with a live dependency would go without a credential it
@@ -3408,6 +3601,16 @@ function recordRun(repo, name, options, held) {
   if (hostStops.length) {
     throw blocked(hostStops.every((gap) => gap.code === 'live_env_withheld')
       ? 'A package with a live dependency would run without a credential it needs.' : 'Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
+  }
+
+  if (parallel && !parallel.retry_after && !inLoop && !partial) {
+    const earlierRun = earlier.findLast((run) => run.parallel?.join === parallel.join && run.scope === 'full');
+    if (earlierRun && ['review', 'repair'].includes(parallelDisposition(earlierRun)) && earlierRun.parallel.plan === parallel.plan
+      && (earlierRun.environment_ref?.backend ?? 'docker') === backend
+      && earlierRun.environment_ref?.harbor === tools.harbor && JSON.stringify(earlierRun.host_env) === JSON.stringify(hostRecord(host))) {
+      verifyCandidateRecord(repo, name, earlierRun);
+      return { ...earlierRun, directory: path.join(runs, earlierRun.run_id), reused: true, disposition: parallelDisposition(earlierRun) };
+    }
   }
   // The start code rebuilt outside the project, before any run folder: a
   // rebuild that does not give the start code is refused, and so is an
@@ -3428,6 +3631,7 @@ function recordRun(repo, name, options, held) {
   // record whose code cannot be restored is refused, since no loop could
   // start from it.
   const code = rebuilt ? { version: rebuilt.version, snapshot: rebuilt.snapshot } : codeSnapshot(repo);
+  if (parallel && code.snapshot.digest !== parallel.candidate) throw new Error('The candidate changed after submission.');
   let patchFile = rebuilt?.patch ?? null;
   let patchError = null;
   if (!rebuilt) {
@@ -3454,8 +3658,9 @@ function recordRun(repo, name, options, held) {
   // the host files its environment mounts. A run that executes nothing
   // builds nothing. The identity is recorded beside the results and decides
   // nothing about them: the same code stays the whole repository's digest.
-  if (executes) progress(`building the images of ${runnable.length} ${runnable.length === 1 ? 'package' : 'packages'} to read ${runnable.length === 1 ? 'its' : 'their'} build identity`);
-  const identity = executes ? packageIdentities(repo, runnable, { tree: rebuilt?.tree ?? repo, timeout: options.timeout ?? 30 }) : null;
+  const localBuild = executes && !cloud;
+  if (localBuild) progress(`building the images of ${runnable.length} ${runnable.length === 1 ? 'package' : 'packages'} to read ${runnable.length === 1 ? 'its' : 'their'} build identity`);
+  const identity = localBuild ? packageIdentities(repo, runnable, { tree: rebuilt?.tree ?? repo, timeout: options.timeout ?? 30 }) : null;
   // Each build that gives an image is made twice, the second time from
   // Docker's cache, so the calls are more than the builds.
   if (identity) progress(`build identity: ${identity.builds} ${identity.builds === 1 ? 'build' : 'builds'}, ${identity.calls} ${identity.calls === 1 ? 'call' : 'calls'} of docker build, in ${identity.seconds} s`);
@@ -3626,6 +3831,20 @@ function recordRun(repo, name, options, held) {
     progress(`affected: ${ready.length} of ${ready.length + notRun.length} packages run (${ready.map((item) => item.id).join(', ')}); ${notRun.length} not run`);
   }
   const started = new Date();
+  const remoteTasks = new Map();
+  if (cloud && executes) {
+    const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), `genesis-edd-${backend}-`)));
+    held.push(scratch);
+    for (const item of order) {
+      try {
+        const staged = stageDaytonaTask(item, { scratch, tree: rebuilt?.tree ?? repo, files: rebuilt?.files, harness: harnessDirectory });
+        remoteTasks.set(item.id, { directory: staged, ...(backend === 'instabox' ? { hosts: stageInstaBox(staged) } : {}) });
+      } catch (error) {
+        throw blocked(`Cannot prepare the ${backend} task.`, repo, name, [{ code: `${backend}_staging_failed`, kind: 'technical', owner: 'agent',
+          layer: 'package', case: item.id, message: error.message }]);
+      }
+    }
+  }
   const unfinished = unfinishedRuns(runs);
   // Each run gets a folder of its own; two runs in the same second never share one.
   mkdirSync(runs, { recursive: true });
@@ -3669,7 +3888,8 @@ function recordRun(repo, name, options, held) {
   const checkSteps = Object.fromEntries((executes ? order : []).map((item) => [item.id, stepLayout(item.directory, item.checks)]).filter(([, layout]) => layout.steps.length));
   // The run index learns of this run before Harbor starts: if its folder or
   // run.json goes, it still counts.
-  appendRunIndex(runs, { event: 'start', run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
+  if (parallel) parallel.live_cases = order.filter(liveCase).map((item) => item.id);
+  appendRunIndex(runs, { event: 'start', ...(cloud ? { backend } : {}), ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
     loop: side === 'base' ? null : loopRef, spec: spec.sha256, code: { identity: codeIdentity(snapshot, repo), snapshot },
     cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests,
     // Kept here too, so a run whose record is lost still says what it built.
@@ -3720,8 +3940,9 @@ function recordRun(repo, name, options, held) {
     const begun = wave.map((item) => {
       progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${running.indexOf(item) + 1}/${running.length}, ${times(perCase[item.id])})`);
       // A baseline on the rebuilt start code builds every image from that folder.
-      return harborCall(harborCommand(), item, path.join(directory, item.id),
-        { agent: agentOf(item), model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+      const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
+      return harborCall(harborCommand(), task, path.join(directory, item.id),
+        { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');
@@ -3847,7 +4068,8 @@ function recordRun(repo, name, options, held) {
     // A head run made outside a loop is a comparison only: no budget, final
     // review or final run applies to it, so whatever its verdict, it is not
     // an acceptance.
-    ...(side === 'head' && !inLoop ? { not_acceptance: true } : {}),
+    ...(side === 'head' && !inLoop && !parallel ? { not_acceptance: true } : {}),
+    ...(parallel ? { parallel } : {}),
     // The tier of that loop, light or full, or null outside a loop. A run of
     // a light-tier loop whose adapter reported model use names its packages.
     ...(side !== 'base' ? { tier } : {}),
@@ -3890,7 +4112,7 @@ function recordRun(repo, name, options, held) {
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
-    environment_ref: { harbor: tools.harbor, agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
+    environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
       ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
       attempts_by_case: executes ? Object.fromEntries(ran.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
       dependencies: Object.fromEntries(ready.map((item) => [item.id, item.dependencies])),
@@ -3968,6 +4190,8 @@ function recordRun(repo, name, options, held) {
     // attempt of each package unless --attempts says otherwise. Inside a loop
     // only Harbor can still differ: other settings are refused.
     if (base?.is_baseline && base.environment_ref) {
+      const previousBackend = base.environment_ref.backend ?? 'docker';
+      if (previousBackend !== backend) warnings.push(`This run used ${backend} and baseline ${base.run_id} used ${previousBackend}.`);
       const names = { agent: 'agent', model: 'model', attempts: 'attempts', harbor: 'Harbor version' };
       // A screen run makes one attempt of each package by design.
       const differ = Object.keys(names).filter((key) => key in base.environment_ref
@@ -3985,15 +4209,24 @@ function recordRun(repo, name, options, held) {
       const at = String(entry).indexOf(':');
       return at > 0 ? judgeKey(String(entry).slice(0, at), String(entry).slice(at + 1)) : String(entry);
     }));
-    const manual = ran.flatMap((item) => (Array.isArray(item.scenario?.manual) ? item.scenario.manual : [])
+    const manual = ran.flatMap((item) => manualEntries(item)
       .filter((entry) => !heldJudged.has(judgeKey(item.id, entry.then)))
       .map((entry) => ({ case: item.id, then: thenKey(entry.then), reason: entry.reason.trim() })));
     comparison = { schema_version: '1.0', run_id: runId, baseline: record.baseline, base_run: record.base_run, results, manual };
     writeJSON(path.join(directory, 'compare.json'), comparison);
+    if (parallel) {
+      const still = (() => { try { return parallelRunInputs(repo, name); } catch { return null; } })();
+      if (still?.join !== parallel.join || checksConfirmation(repo, name, spec.sha256).current?.id !== parallel.plan) {
+        record.verdict = 'unverified';
+        warnings.push('The submitted candidate, frozen eval or reviewed run plan changed during execution.');
+      }
+      parallel.compare_digest = digest(readFileSync(path.join(directory, 'compare.json')));
+      parallel.business_failures = outcomes.filter((outcome) => !liveWithheld.some((entry) => entry.case === outcome.id) && failedValidly(outcome, cases.find((item) => item.id === outcome.id).checks)).map((outcome) => outcome.id);
+    }
   }
   const runJson = path.join(directory, 'run.json');
   writeJSON(runJson, record);
-  appendRunIndex(runs, { event: 'finish', run_id: runId, execution_status: status, verdict: record.verdict, minutes: usage.minutes,
+  appendRunIndex(runs, { event: 'finish', ...(parallel ? { parallel: { join: parallel.join } } : {}), run_id: runId, execution_status: status, verdict: record.verdict, minutes: usage.minutes,
     // A miss of the selection check is kept here too: it refuses --affected
     // in its loop, and must go on doing so when the record of the run is lost.
     ...(checked?.misses.length ? { selection_check: checked } : {}),
@@ -4037,8 +4270,8 @@ function recordRun(repo, name, options, held) {
     // Whether this run could be accepted, as far as it goes: a passing full
     // head run of a loop, not a screen run. A pass outside a loop, or of a
     // trial, is no acceptance: no budget, final review or final run applies.
-    acceptable: side === 'head' && inLoop && record.verdict === 'pass' && record.scope === 'full' && role !== 'screen' && !burned.length,
-    ...(record.verdict === 'pass' && !inLoop ? { not_acceptance: 'This pass was made outside a loop: no budget, final review or final run applies to it, so it is not an acceptance.' } : {}),
+    acceptable: side === 'head' && (inLoop || Boolean(parallel)) && record.verdict === 'pass' && record.scope === 'full' && role !== 'screen' && !burned.length,
+    ...(record.verdict === 'pass' && !inLoop && !parallel ? { not_acceptance: 'This pass was made outside a loop: no budget, final review or final run applies to it, so it is not an acceptance.' } : {}),
     ...(trial ? { not_acceptance: 'A trial is never a baseline, a run of a loop, an accepted run or a proof; its completed failures count for its code.' } : {}),
     // A failure in an attempt that completed counts for this code with these
     // packages, agent and model: no run of that code can be accepted.
@@ -4047,7 +4280,8 @@ function recordRun(repo, name, options, held) {
     ...(tripped.length ? { loop_ended: { reason: 'tier_changed', cases: tripped } } : {}),
   };
   return {
-    run_id: runId, directory, side, scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
+    ...(parallel ? { parallel, disposition: parallelDisposition(record) } : {}),
+    run_id: runId, directory, side, ...(cloud ? { backend } : {}), scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
     // A run of the affected packages says in one fixed sentence how much of
     // the change it ran: of every package of the change, those it left out
     // and those that cannot run yet alike (skipped). not_run names the ones
@@ -4157,6 +4391,12 @@ export function cleanupRun(repo, name, { run } = {}) {
   if (!filled(run)) throw new Error('--run names the run whose Harbor containers to remove.');
   const runsDirectory = path.join(eddDirectory(repo, name), 'runs');
   const record = readRuns(runsDirectory).find((entry) => entry.run_id === run);
+  if ((record?.environment_ref?.backend ?? readRunIndex(runsDirectory).runs.get(run)?.start?.backend) === 'instabox') {
+    throw new Error('The Genesis runner owns InstaBox cleanup. Check the cloud receipt and its deletion deadline.');
+  }
+  if (record?.environment_ref?.backend === 'daytona' || readRunIndex(runsDirectory).runs.get(run)?.start?.backend === 'daytona') {
+    throw new Error('Harbor manages Daytona sandbox deletion. Check Daytona for an interrupted run.');
+  }
   const folder = path.join(runsDirectory, run);
   if (!record && !existsSync(folder)) throw new Error(`No run ${run} in .genesis/edd/${name}/runs/ or its run index.`);
   const trials = new Map();

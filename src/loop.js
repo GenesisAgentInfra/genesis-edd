@@ -1,3 +1,4 @@
+import { parallelActive, parallelRunInputs } from './parallel.js';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,7 @@ import { wholeIdentity } from './identity.js';
 import {
   acceptanceHolds, acceptedIn, activeLoop, agentIn, attemptsFor, budgetLimits, budgetRemaining, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
   estimateRuns, failuresOf, finalsNeeded, ignoreRecords, isInterrupted, isLost, isTrial, judgeKey, ledgerState, ledgerText, lineProofs, liveCase, loopAccepted, loopStartCode, loopTrials, ofLoop, pinnedBase,
-  pinnedStart, planOf, proofKey, readRuns, recordedBaseline, recordedLoop, sameCode, sameCodeResults, shownCost, shownMinutes, startCode, undecidedLive, unfinishedRuns,
+  parallelDisposition, pinnedStart, planOf, proofKey, verifyCandidateRecord, readRuns, recordedBaseline, recordedLoop, sameCode, sameCodeResults, shownCost, shownMinutes, startCode, undecidedLive, unfinishedRuns,
   unfinishedWarning, unstableChecks, usableRun, usageOfRuns, withHostNote,
 } from './run.js';
 
@@ -532,13 +533,24 @@ export function loopInputs(repo, name, { latest = false } = {}) {
   } else if (evals.spec) {
     pin = pinnedStart(repo, name);
     let undecidedIds = [];
-    base = recordedBaseline(repo, name, evals.spec);
+    if (parallelActive(repo, name, evals.spec)) {
+      // Repair is measured from the actual failed candidate. Nothing ran on
+      // an empty pre-implementation revision and no base record is created.
+      let joined;
+      try { joined = parallelRunInputs(repo, name); } catch { /* status can be read while authoring */ }
+      const runs = path.join(eddDirectory(repo, name), 'runs');
+      const current = joined && readRuns(runs).findLast((item) => item.parallel?.join === joined.join && item.scope === 'full');
+      if (current && parallelDisposition(current) === 'repair') {
+        verifyCandidateRecord(repo, name, current);
+        base = current;
+      } else gaps.push(gap('parallel_repair_unproved', 'loop', 'A repair loop needs a completed attempt that demonstrates a gating failure of the submitted candidate.'));
+    } else base = recordedBaseline(repo, name, evals.spec);
     if (base && isLost(base)) base = null;
-    if (!base) gaps.push(gap('baseline_missing', 'baseline', 'No baseline of this Spec export is recorded.', 'agent'));
+    if (!base && !parallelActive(repo, name, evals.spec)) gaps.push(gap('baseline_missing', 'baseline', 'No baseline of this Spec export is recorded.', 'agent'));
     // A baseline that contradicts what was declared before it ran is no
     // reference for a loop: every comparison would rest on it.
-    else if (base.baseline_mismatch?.length) gaps.push(gap('baseline_mismatch', 'baseline', mismatchMessage(base), 'agent', 'artifact', { run: base.run_id, mismatch: base.baseline_mismatch }));
-    else {
+    else if (base?.baseline_mismatch?.length) gaps.push(gap('baseline_mismatch', 'baseline', mismatchMessage(base), 'agent', 'artifact', { run: base.run_id, mismatch: base.baseline_mismatch }));
+    else if (base) {
       const differ = baselinePackagesDiffer(base, evals.cases);
       if (differ) gaps.push(differ);
       // A package that declares a live dependency after a baseline that fixed
@@ -995,7 +1007,8 @@ export function startLoop(repo, name, options = {}) {
     // the user abandons the change, every base record and every new loop
     // keeps this code.
     start_code: start,
-    start_from: pin ? 'pinned' : 'baseline',
+    start_from: pin ? 'pinned' : base.parallel ? 'failed_candidate' : 'baseline',
+    ...(base.parallel ? { repair_from: base.run_id } : {}),
     // Whether the working directory held other code than the start code when
     // the loop started, and which files differed.
     worktree_moved: moved, moved_files: movedFiles,
@@ -1182,7 +1195,7 @@ export function loopStatus(repo, name) {
   const decisions = readDecisions(root).entries;
   const records = loopRecords(loop, decisions);
   const baseRecord = all.find((run) => run.run_id === loop.baseline) ?? null;
-  const base = baseRecord && baseRecord.side === 'base' && !isLost(baseRecord) ? baseRecord : null;
+  const base = baseRecord && (baseRecord.side === 'base' || (loop.repair_from === baseRecord.run_id && parallelDisposition(baseRecord) === 'repair')) && !isLost(baseRecord) ? baseRecord : null;
   const ours = loopRuns(all, loop);
   const runs = fullRuns(ours);
   const latest = runs.at(-1) ?? null;
@@ -1215,7 +1228,7 @@ export function loopStatus(repo, name) {
       ...(typeof check.then === 'string' ? { then: check.then } : {}), role: check.role }));
   });
   const baseResults = new Map();
-  if (base?.is_baseline) {
+  if (base?.is_baseline || base?.parallel) {
     for (const item of base.cases ?? []) {
       try {
         for (const entry of readJSON(path.join(runsDirectory, base.run_id, item.id, 'check-results.json')).results ?? []) baseResults.set(`${item.id}\n${entry.id}`, entry.result);
@@ -1227,7 +1240,7 @@ export function loopStatus(repo, name) {
   // different package.
   // The packages as they are now, by both digests (samePackage).
   const nowDigests = casesDigests(evals.cases);
-  const ranAtBase = (id) => base?.is_baseline === true && (base.cases ?? []).some((item) => item.id === id);
+  const ranAtBase = (id) => (base?.is_baseline === true || Boolean(base?.parallel)) && (base.cases ?? []).some((item) => item.id === id);
   // holder keeps the digests of the run or the packages compared, by package.
   const comparable = (id, holder) => ranAtBase(id) && samePackage(digestsAt(base, id), digestsAt(holder, id));
   const checks = keys.map((key) => {
@@ -2394,14 +2407,14 @@ function runProofs(repo, name, evals, loop, run, tier, judgeGating = []) {
   const judgeChecks = (row) => row.judges.map((entry) => entry.check);
   const rows = (evals.then_lines ?? []).filter((row) => (row.status === 'gating' || held(row)) && Object.hasOwn(run.task_digest ?? {}, row.case));
   const proofOf = (row) => proofs.get(proofKey(row.case, row.then));
-  const unproven = rows.filter((row) => (light || held(row) ? !proofOf(row)?.sources.length : !proofOf(row)?.sources.includes('counterexample')));
+  const unproven = rows.filter((row) => (light || held(row) ? !proofOf(row)?.sources.length : !['counterexample', 'near_miss'].some((source) => proofOf(row)?.sources.includes(source))));
   const missingOf = (row) => (proofOf(row)?.missing ?? ['no proof could be read']).join('; ');
   const lacking = unproven.filter((row) => !held(row));
   const judged = unproven.filter(held);
   const parts = [
     ...(!lacking.length ? [] : [light
       ? `in the light tier every line a program checks needs a proof that its checks can fail, and these lines have none now: ${lacking.map((row) => `${row.case} "${row.then}" (${missingOf(row)})`).join('; ')}. A line this change fixes is proved by its failure, with evidence, at the loop's baseline ${loop.baseline}, which ran the package of ${run.run_id}; any other line by a reviewer's counterexample that \`eval check\` proved for the package as it is.`
-      : `every line a program checks needs a reviewer's counterexample that \`eval check\` proved for the package as it is, and these lines have none now: ${lacking.map((row) => `${row.case} "${row.then}"`).join('; ')}.`]),
+      : `every line a program checks needs a reviewer's counterexample, or near misses generated from its rules, that \`eval check\` proved for the package as it is, and these lines have none now: ${lacking.map((row) => `${row.case} "${row.then}"`).join('; ')}.`]),
     ...(!judged.length ? [] : [`a line whose judge check the loop's checks confirmation made gating needs a proof that the check can fail, in either tier, and these judged lines have none now: ${judged.map((row) => `${row.case} "${row.then}" (judged by ${judgeChecks(row).join(', ')}) (${missingOf(row)})`).join('; ')}. Such a line is proved by its judge checks failing, with evidence, at the loop's baseline ${loop.baseline}, which ran the package of ${run.run_id}, or by a reviewer's counterexample that names the line in its then, expects fail for its judge checks and that \`eval check\` proved for the package as it is.`]),
   ];
   const text = parts.map((part, index) => (index ? `${part[0].toUpperCase()}${part.slice(1)}` : part)).join(' ');
@@ -2485,6 +2498,53 @@ function answersProblems(answers, flips) {
 // baseline must be answered. The review covers acceptance of a run of the
 // same code, the final run of a reviewed screen run included. A self review
 // is shown to the user and written into the acceptance.
+// A first-round pass has the same native run, per-line proofs, exact-code
+// final review and user decision as a repaired pass. It has no repair loop.
+function firstCandidate(repo, name, id) {
+  if (!id) return null;
+  const root = eddDirectory(repo, name);
+  const directory = path.join(root, 'runs');
+  const all = readRuns(directory);
+  const run = all.find((entry) => entry.run_id === id);
+  if (!run?.parallel) return null;
+  verifyCandidateRecord(repo, name, run);
+  if (run.loop) return null;
+  const joined = parallelRunInputs(repo, name);
+  const latest = all.findLast((entry) => entry.parallel?.join === run.parallel.join && entry.scope === 'full');
+  if (latest?.run_id !== run.run_id || parallelDisposition(run) !== 'review' || !joined || joined.join !== run.parallel.join) {
+    throw blocked('Only a passing full run of the current candidate and eval can be reviewed or accepted.', [gap('candidate_not_passing', 'loop', 'Submit and run the current candidate against the frozen eval.')]);
+  }
+  const confirmation = checksConfirmation(repo, name, joined.spec).current;
+  if (!confirmation || confirmation.id !== run.parallel.plan || confirmation.id !== run.checks_confirmation?.id) throw new Error('The run did not execute the currently reviewed plan.');
+  const compare = compareOf(directory, run);
+  const failures = failuresOf(sameCodeResults(repo, directory, joined.spec, all), run, gatingKeys(compare), repo);
+  if (failures.length) throw blocked('This code also failed a gating check.', [gap('unstable', 'code', 'An earlier failure on the same code and eval still counts.', 'agent', 'artifact', { failures })]);
+  return { run, root, directory, compare, confirmation };
+}
+
+function acceptCandidate(repo, name, candidate, options) {
+  const { run, root, directory, compare, confirmation } = candidate;
+  const proofs = runProofs(repo, name, validateEval(repo, name), { baseline: null }, run, run.tier, confirmation.judge_gating);
+  if (proofs.unproven.length) throw blocked('Cannot accept unproved checks.', [gap('line_unproven', 'package', proofs.text)]);
+  const reviews = readDecisions(root).entries.filter((entry) => entry.type === 'candidate_review' && entry.run_id === run.run_id && entry.join === run.parallel.join);
+  const review = reviewsFor(reviews, run, [run], repo).at(-1);
+  if (!review) throw blocked('A final review is required.', [reviewMissing(run)]);
+  const file = acceptedFile(repo, name);
+  const previous = existsSync(file) ? readJSON(file) : null;
+  if (previous?.run_id === run.run_id) return { file, accepted: previous, reused: true };
+  const accepted = {
+    schema_version: '1.3', change: name, run_id: run.run_id, parallel: run.parallel,
+    spec: run.spec_snapshot, baseline: null, code_digest: run.code_snapshot.digest, code_digest_of: 'content', commit: run.code_snapshot.commit,
+    task_digest: run.task_digest, checks_confirmation: run.checks_confirmation, checks: compare, proofs: proofs.lines,
+    manual: manualOf(directory, run), review, strength: strengthOf(run, compare, run.tier),
+    run_plan: planOf(run), tier: run.tier, accepted: { by: options.by.trim(), ref: options.ref.trim(), at: new Date().toISOString() },
+    ...(previous ? { earlier: [...(previous.earlier ?? []), without(previous, 'earlier')] } : {}),
+  };
+  writeFileSync(file, JSON.stringify(accepted, null, 2) + '\n');
+  appendDecision(root, { type: 'candidate_accept', join: run.parallel.join, run_id: run.run_id, ...accepted.accepted });
+  return { file, accepted, must_show: { manual: accepted.manual, review: reviewSummary(review) }, warnings: [] };
+}
+
 export function reviewLoop(repo, name, options = {}) {
   if (!REVIEWERS.includes(options.reviewer)) throw new Error(`--reviewer is one of ${REVIEWERS.join(', ')}: who did the final review.`);
   if (!nonempty(options.run)) throw new Error('--run names the passing run of this loop that was reviewed.');
@@ -2492,6 +2552,17 @@ export function reviewLoop(repo, name, options = {}) {
   const { bytes, shown } = readGiven(repo, options.answers, '--answers');
   let answers;
   try { answers = JSON.parse(bytes.toString('utf8')); } catch (error) { throw new Error(`--answers ${options.answers} is not JSON: ${error.message}`); }
+  const candidate = firstCandidate(repo, name, options.run);
+  if (candidate) {
+    const { run, root, compare } = candidate;
+    const problems = answersProblems(answers, flipsOf(compare));
+    if (problems.length) throw blocked('The final review has unanswered questions.', [gap('review_answers_incomplete', 'loop', problems.join('; '))]);
+    const review = { type: 'candidate_review', id: `review-${run.run_id}`, join: run.parallel.join, run_id: run.run_id, code_digest: run.code_snapshot.digest,
+      reviewer: options.reviewer, by: options.by ?? null, answers_digest: digest(bytes), answers, findings: Object.fromEntries(REVIEW_FINDINGS.map((key) => [key, answers[key].found])),
+      at: new Date().toISOString() };
+    appendDecision(root, review);
+    return { review: reviewSummary(review), covers: [run.run_id], must_show: { findings: review.findings }, warnings: [] };
+  }
   const { loop, status } = recordableLoop(repo, name, 'The final review cannot be recorded');
   const root = eddDirectory(repo, name);
   const runsDirectory = path.join(root, 'runs');
@@ -2764,6 +2835,8 @@ export function recordTests(repo, name, options = {}) {
 // without a loop's budget, final review and final run.
 export function acceptLoop(repo, name, options = {}) {
   if (!nonempty(options.by) || !nonempty(options.ref)) throw new Error('--by and --ref name who accepted and where they said so. Acceptance is the user\'s decision.');
+  const candidate = firstCandidate(repo, name, options.run);
+  if (candidate) return acceptCandidate(repo, name, candidate, options);
   const status = loopStatus(repo, name);
   // An acceptance read from accepted.json alone has no loop here to accept.
   if (status.situation?.local_records === false) throw localRecordsMissing(status, 'Cannot record acceptance');

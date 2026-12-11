@@ -1,8 +1,8 @@
 {
   "name": "genesis-edd",
   "displayName": "Genesis EDD",
-  "version": "0.12.0",
-  "description": "Turn a feature request into a testable spec and eval packages, then implement it in a loop until its checks pass against a baseline",
+  "version": "0.15.0",
+  "description": "Turn a feature request into a testable spec, build and evaluate a candidate, and use recorded evidence to review or repair it",
   "author": {
     "name": "Genesis Agent Infra",
     "url": "https://github.com/GenesisAgentInfra"
