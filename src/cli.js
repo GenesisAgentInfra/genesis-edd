@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertOutsideRepo, initProject, projectRoot } from './project.js';
 import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
-import { newEval, rebindEval, syncEval, syncPart, validateEval } from './eval.js';
+import { lintPart, newEval, rebindEval, syncEval, syncPart, validateEval } from './eval.js';
 import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
 import { combineReview, planEval } from './plan.js';
 import { confirmEval, reviewEval } from './confirm.js';
@@ -121,7 +121,8 @@ Parallel eval path for new projects
       Records the independent eval author's review and run plan on the parallel path.
 
 Eval packages
-  eval new NAME [--draft] [--trace-input PATH | --journey]
+  eval new NAME [--draft] [--trace-input PATH | --journey [--case-file FILE | --case-brief]]
+      --case-file binds one shared caller instruction, initial world and expected result to a journey.
       Writes one Harbor task package per scenario that has none, under
       .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
       a sealed docker-compose.yaml. It never rewrites an existing package.
@@ -148,6 +149,8 @@ Eval packages
       Binds packages to the current export when their requirement and
       scenario read the same, and lists the stale ones. Exits 1 when one is
       stale.
+  eval lint-part NAME --part N|world
+      Read-only validation of a shared journey author’s part before merge.
   eval sync NAME [--case ID]... [--part N]
       Writes the shipped helpers (genesis.sh, and checks.py for checks.json
       1.2) and the kit's verifier code into packages where they differ, and
@@ -521,8 +524,9 @@ const OPTIONS = {
     instructions: {}, status: {}, validate: {}, export: {},
   },
   eval: {
-    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' } },
+    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' }, 'case-file': { type: 'string' }, 'case-brief': { type: 'boolean' } },
     validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: {},
+    'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
     plan: { 'group-size': { type: 'string' } },
     check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
@@ -774,7 +778,7 @@ function dispatch(argv) {
   }
 
   if (command === 'eval') {
-    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'], journey: values.journey === true });
+    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'], journey: values.journey === true, caseFile: values['case-file'], caseBrief: values['case-brief'] });
     // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
     if (action === 'review') {
       const result = reviewEval(repo, name);
@@ -797,6 +801,11 @@ function dispatch(argv) {
     if (action === 'rebind') {
       const result = rebindEval(repo, name);
       if (result.stale?.length) process.exitCode = 1;
+      return result;
+    }
+    if (action === 'lint-part') {
+      const result = lintPart(repo, name, values.part);
+      if (!result.ok) process.exitCode = 1;
       return result;
     }
     if (action === 'sync') {

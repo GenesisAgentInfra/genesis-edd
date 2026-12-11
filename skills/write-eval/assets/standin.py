@@ -57,8 +57,10 @@ A route answers in one of these ways:
     in `match` (field to request value, as in `when`; `key_ignore` applies;
     with `"split": ","` a value lists several, any of which an item may equal),
     all items without `match`; each item shaped by `each` if given (`"{item}"` is the item),
-    then wrapped in an object under `wrap`, or placed where `body` holds the
+    (`"{item.field}"` selects a stored field), then wrapped in an object under `wrap`, or placed where `body` holds the
     whole string `"{items}"` (`{"ok": true, "messages": "{items}"}`);
+  - On list/get, a route with `"related":{"collection":"people","from":"owner_id","key":"id"}`
+    can place `"{related}"` in its response body. Only records referenced by returned items appear.
   - `get`, `update`, `delete`: the item whose `key` field (default `id`;
     dots go deeper, `"profile.email"`)
     equals the path value of the same name, or the request value `key_from`
@@ -228,21 +230,51 @@ def lookup(request, ref):
 
 def fill(value, request, created=None, items=None, item=None):
     """Strings in an answer with {path.x}, {query.x}, {body.x} or {id} filled in; a whole "{items}" or "{item}" is the list or item."""
+    def resolve(ref):
+        if ref == "items" and items is not None:
+            return items
+        if ref == "item" and item is not None:
+            return item
+        if ref.startswith("item.") and item is not None:
+            return dig(item, ref[5:])
+        if ref == "related" and "related" in request:
+            return request["related"]
+        return created if ref == "id" else lookup(request, ref)
+
     if isinstance(value, str):
         whole = re.fullmatch(r"\{([\w.]+)\}", value)
         if whole:
-            ref = whole.group(1)
-            if ref == "items" and items is not None:
-                return items
-            if ref == "item" and item is not None:
-                return item
-            return created if ref == "id" else lookup(request, ref)
-        return re.sub(r"\{([\w.]+)\}", lambda m: str(created if m.group(1) == "id" else lookup(request, m.group(1))), value)
+            return resolve(whole.group(1))
+        return re.sub(r"\{([\w.]+)\}", lambda m: str(resolve(m.group(1))), value)
     if isinstance(value, list):
         return [fill(entry, request, created, items, item) for entry in value]
     if isinstance(value, dict):
         return {key: fill(entry, request, created, items, item) for key, entry in value.items()}
     return value
+
+
+def projected_rows(template, items):
+    """Only source fields actually rendered into each wire row, including renamed or formatted values."""
+    def fields(value):
+        if isinstance(value, dict):
+            for child in value.values():
+                yield from fields(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from fields(child)
+        elif isinstance(value, str):
+            yield from re.findall(r"\{item\.(\w+)\}", value)
+
+    names = set(fields(template))
+    return [{key: item[key] for key in names if key in item} for item in items if isinstance(item, dict)]
+
+
+def includes_list(body, rows):
+    if body is rows:
+        return True
+    if isinstance(body, dict):
+        return any(includes_list(value, rows) for value in body.values())
+    return isinstance(body, list) and any(includes_list(value, rows) for value in body)
 
 
 def dig(item, field):
@@ -551,6 +583,17 @@ class Service:
         request["path_params"] = {}
         return None, None
 
+    def response_context(self, route, request, rows):
+        # Resolve only records referenced by this particular response.
+        relation = route.get("related")
+        if not relation:
+            return request
+        ids = [dig(row, relation["from"]) for row in rows]
+        related = [row for row in self.state.get(relation["collection"], [])
+                   if dig(row, relation.get("key", "id")) is not None
+                   and dig(row, relation.get("key", "id")) in ids]
+        return {**request, "related": related}
+
     def answer(self, index, route, request):
         required = {**self.config.get("headers", {}), **route.get("headers", {})}
         for name, want in required.items():
@@ -576,12 +619,18 @@ class Service:
                      else [same(lookup(request, ref))] for field, ref in match.items()}
             found = [item for item in items if all(same(dig(item, field)) in asked[field] for field in match)]
             found = filtered(route, request, found, self.state)
+            context = self.response_context(route, request, found)
+            source = found
             if "each" in route:
-                found = [fill(route["each"], request, item=item) for item in found]
+                found = [fill(route["each"], context, item=item) for item in found]
             if "body" in route:
-                body = fill(route["body"], request, items=found)
+                body = fill(route["body"], context, items=found)
+                if "related" in route:
+                    request["primary_response"] = fill(route["body"], {**context, "related": []}, items=found)
             else:
                 body = {route["wrap"]: found} if route.get("wrap") else found
+            if "each" in route and includes_list(body, found):
+                request["projected_rows"] = projected_rows(route["each"], source)
             return route.get("status", 200), body, self.out(route, request)
         if action in ("create", "update") and isinstance(request["body"], dict):
             stored = None
@@ -621,7 +670,10 @@ class Service:
         if action == "get":
             found = items[position].get(route["answer_field"]) if "answer_field" in route else items[position]
             if "body" in route:
-                found = fill(route["body"], request, wanted, item=found)
+                context = self.response_context(route, request, [items[position]])
+                if "related" in route:
+                    request["primary_response"] = fill(route["body"], {**context, "related": []}, wanted, item=found)
+                found = fill(route["body"], context, wanted, item=found)
             return route.get("status", 200), found, self.out(route, request, wanted)
         if action == "update":
             if isinstance(request["body"], dict):
@@ -673,8 +725,14 @@ class Service:
             status, answer, extra = (404, {"error": "no stand-in route"}, {}) if route is None else self.answer(index, route, request)
             entry = {"seq": len(self.ledger) + 1, "time": now(), "method": method, "path": parts.path,
                      "query": {k: v if len(v) > 1 else v[0] for k, v in request["query"].items()}, "headers": request["headers"],
-                     "body": body, "route": index, "status": status, "response": answer}
-            self.ledger.append(entry)
+                     "body": body, "route": index, "status": status, "response": answer,
+                     "operation": route.get("action") if route and "sequence" not in route else None,
+                     "collection": (route or {}).get("collection")}
+            for field in ("primary_response", "projected_rows"):
+                if field in request:
+                    entry[field] = request[field]
+            # Later writes must not change what an earlier in-process read returned.
+            self.ledger.append(copy.deepcopy(entry))
             if self.ledger_path:
                 with open(self.ledger_path, "a", encoding="utf-8") as out:
                     out.write(json.dumps(entry, ensure_ascii=False) + "\n")

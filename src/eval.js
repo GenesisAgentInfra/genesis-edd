@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1544,6 +1545,24 @@ function writePackage(directory, { task, input, declared, kit, traceInput }) {
   chmodSync(path.join(directory, 'tests/test.sh'), 0o755);
 }
 
+function receiptSelection(receipts) {
+  return record(receipts) && Object.entries(receipts).every(([service, fields]) =>
+    /^[a-z0-9][a-z0-9-]*$/.test(service) && Array.isArray(fields) && fields.length
+    && fields.every((field) => typeof field === 'string' && /^body(?:\.[^.*\s]+)+$/u.test(field)));
+}
+
+function journeyCaseProblem(value) {
+  if (!record(value) || !['instruction', 'world', 'expected'].every((key) => nonempty(value[key]))) {
+    return 'a shared case needs non-empty instruction, world and expected strings';
+  }
+  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts'].includes(key))) return 'unknown shared case field';
+  if (value.services !== undefined && !(Array.isArray(value.services) && value.services.every((name) => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name)))) return 'services lists stand-in service names';
+  if (value.desktop !== undefined && typeof value.desktop !== 'boolean') return 'desktop is true or false';
+  if (value.receipts !== undefined && !receiptSelection(value.receipts)) return 'receipts maps a service to named request body fields, for example ["body.text"].';
+  return null;
+}
+
+
 // One package per scenario of the Spec that has none yet, or, with journey,
 // the journey package: one end-to-end package for the user's whole goal, in
 // evals/journey, with every scenario of the Spec on its journey, in the
@@ -1572,6 +1591,18 @@ export function newEval(repo, name, options = {}) {
     throw new Error('--trace-input requires an absolute normalized container file path for trusted evidence, outside the agent and verifier log directories.');
   }
   if (traceInput !== undefined && journey) throw new Error('--trace-input writes one trace package per scenario, and --journey one package for the whole journey: give one of them.');
+  let journeyCase;
+  if (options.caseFile !== undefined) {
+    if (!journey) throw new Error('--case-file requires --journey.');
+    journeyCase = readJSON(path.resolve(repo, options.caseFile));
+    const error = journeyCaseProblem(journeyCase);
+    if (error) throw new Error(`--case-file: ${error}`);
+    const { form, problem } = instructionForm(kitDirectory(repo));
+    if (problem) throw new Error(problem);
+    if (form && journeyCase.instruction.split('\n').some((line) => line.trim() && !form.test(line.trim()))) {
+      throw new Error('The shared case instruction does not match the kit adapter instruction_line.');
+    }
+  }
   const frozen = frozenSpec(repo, name);
   const warnings = [];
   let source = frozen.handoff ? { id: frozen.handoff.id, handoff: frozen.handoff.handoff, draft: false } : null;
@@ -1583,6 +1614,21 @@ export function newEval(repo, name, options = {}) {
     }
   }
   if (!source) throw specBlocked(frozen.gaps);
+  if (options.caseBrief) {
+    if (!journey || journeyCase) throw new Error('--case-brief requires --journey without --case-file.');
+    const kit = kitDirectory(repo);
+    const contract = path.join(repo, 'runtime-contract.md');
+    const harness = path.join(kit, 'harness.json');
+    const standins = path.join(kit, 'standins');
+    return {
+      spec: source.id, success_path: scenariosOf(source.handoff).filter((item) => item.path !== 'branch')
+        .map(({ requirement, statement, name, given, when, then, evidence }) => ({ requirement, statement, name, given, when, then, evidence })),
+      launch: existsSync(contract) ? readFileSync(contract, 'utf8') : null,
+      harness: existsSync(harness) ? readJSON(harness) : null,
+      services: existsSync(standins) ? readdirSync(standins).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)).sort() : [],
+      case_format: { instruction: 'exact caller input', world: 'shared records and links', expected: 'observable end result' },
+    };
+  }
   if (options.draft === true && !source.draft) warnings.push('The Spec is exported as it is, so the new packages are bound to that export, not to a draft.');
   const root = path.join(eddDirectory(repo, name), 'evals');
   const unnamed = unnamedPackages(repo, name);
@@ -1614,16 +1660,20 @@ export function newEval(repo, name, options = {}) {
     const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
     return evidence ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
   };
-  if (journey && existsSync(path.join(root, JOURNEY))) kept.add(JOURNEY);
-  else if (journey) {
+  if (journey && existsSync(path.join(root, JOURNEY))) {
+    if (journeyCase && canonical(readJSON(path.join(root, JOURNEY, 'tests/checks.json')).journey_case ?? null) !== canonical(journeyCase)) {
+      throw new Error('The existing journey has a different case. Review its tests/checks.json before changing the case.');
+    }
+    kept.add(JOURNEY);
+  } else if (journey) {
     const checks = walked.flatMap((item) => item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? []
       : [{ intent: item.requirement, then: line, expect: line, role: 'gating', ...evidenceOf(item, index) }])))
       .map((check, index) => ({ id: `c${index + 1}`, ...check }));
     writePackage(path.join(root, JOURNEY), {
       task: taskToml(name, JOURNEY, `The user's journey: ${walked.map((item) => `${item.requirement} ${item.name}`).join('; ')}`),
-      input: journeyInstruction(walked), kit,
+      input: journeyCase ? journeyCase.instruction.trim() + '\n' : journeyInstruction(walked), kit,
       declared: {
-        schema_version: '1.2', status: 'confirmed',
+        schema_version: '1.2', status: 'confirmed', behavior_evidence: true, ...(journeyCase ? { journey_case: journeyCase } : {}),
         spec_ref: specRef(null),
         journey: walked.map((item) => ({ requirement: item.requirement, name: item.name,
           manual: item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? [{ then: line, reason: HUMAN_REASON }] : [])) })),
@@ -1924,7 +1974,7 @@ export const expandRecipe = (repo, recipe) => recipeOf(recipe, standinReader(kit
 //    "instruction": "the user's words for the group's scenarios"}
 // `eval sync` merges them in group order; they stay as the source.
 const PARTS = 'parts';
-const PART_FIELDS = ['rules', 'manual', 'seed', 'instruction'];
+const PART_FIELDS = ['rules', 'manual', 'seed', 'instruction', 'reply_only'];
 // A package's seed data, one file per stand-in, merged after the kit's config.
 const SEEDS = 'environment/standins';
 const partFiles = (directory) => {
@@ -1937,6 +1987,31 @@ const partFiles = (directory) => {
 // them, or id.
 const keyField = (configs, collection) => configs.flatMap((config) => (Array.isArray(config?.routes) ? config.routes : []))
   .find((route) => record(route) && route.collection === collection && nonempty(route.key))?.key ?? 'id';
+
+// One literal stated as a contract constant needs no service receipt. A
+// value learned from a seeded object still requires observing the object.
+function fixedSpecReply(fact, rule, check, origin) {
+  const value = fact?.spec_literal;
+  if (!nonempty(value) || !origin || origin.scenario.given?.length || rule.type !== 'reply'
+      || !origin.requirement.statement?.includes(value) || !check.then?.includes(value)) return false;
+  const fields = Object.entries(rule.where ?? {}).filter(([key]) => key !== 'exit_status');
+  if (fields.length !== 1) return false;
+  const [field, match] = fields[0];
+  if (!(check.reply_fields ?? []).some((name) => field === `stdout.json.${name}`)) return false;
+  return match === value || (record(match) && match.equals === value && ['exact', 'casefold', 'trim'].includes(match.compare ?? 'exact'));
+}
+
+function suppliedBeforeReply(fact, rule, checks, kit, instruction) {
+  if (!nonempty(fact) || !nonempty(instruction) || !instruction.includes(fact)) return false;
+  const fixed = planner.fixedInputs(kit, checks, [{ rule }]);
+  if (!fixed) return true;
+  return requiresObservation(rule, (leaf) => {
+    if (leaf.type !== 'reply') return false;
+    const index = leaf.record === undefined || leaf.record === 'last' ? fixed.inputs.length
+      : Number.isInteger(leaf.record) ? leaf.record : fixed.positions[JSON.stringify(leaf.record)];
+    return index > 0 && index <= fixed.inputs.length && fixed.inputs.slice(0, index).some((line) => line.includes(fact));
+  });
+}
 
 // What merging a package's parts gives, without writing anything: checks, its
 // checks.json with each part's rules and recipes set on their checks, each
@@ -1955,6 +2030,10 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
   const problem = (part, check, text, recipe = false) => problems.push({ part, check, text, ...(recipe ? { recipe } : {}) });
   const list = (value) => (Array.isArray(value) ? value : []);
   const files = partFiles(directory);
+  if (checks.journey_case !== undefined) {
+    const error = journeyCaseProblem(checks.journey_case);
+    if (error) problem(null, null, error);
+  }
   if (files.length && checks.schema_version !== '1.2') problem(PARTS, null, 'parts belong to a package of checks.json 1.2, whose checks hold rules.');
   const { form } = instructionForm(kitDirectory(repo));
   const parts = [];
@@ -1962,13 +2041,15 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     const shown = relativeOf(directory, file);
     if (leftOut.has(shown)) continue;
     const number = path.basename(file, '.json');
-    if (!/^[1-9]\d*$/.test(number)) { problem(shown, null, 'a part is named <n>.json, n the number of its group from 1.'); continue; }
+    const world = number === 'world' && Boolean(checks.journey_case);
+    if (!world && !/^[1-9]\d*$/.test(number)) { problem(shown, null, 'a part is named <n>.json, n the number of its group from 1.'); continue; }
     let part;
     try { part = readJSON(file); } catch (error) { problem(shown, null, `it cannot be read (${error.message.split('\n')[0]}).`); continue; }
     if (!record(part)) { problem(shown, null, `a part is a JSON object with ${PART_FIELDS.join(', ')}.`); continue; }
     const extra = Object.keys(part).filter((key) => !PART_FIELDS.includes(key));
     if (extra.length) problem(shown, null, `${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field of a part, which has ${PART_FIELDS.join(', ')}.`);
-    parts.push({ shown, number: Number(number), part });
+    if (world && (Object.keys(part).some((key) => key !== 'seed') || !record(part.seed))) problem(shown, null, 'world.json holds only the initial service seed.');
+    parts.push({ shown, number: world ? 0 : Number(number), part });
   }
   parts.sort((a, b) => a.number - b.number);
   const next = structuredClone(checks);
@@ -2014,11 +2095,16 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     return check;
   };
   // Moves a check's line to the manual lines: null, or what keeps it from moving.
-  const moveToManual = (id, reason) => {
+  const moveToManual = (id, reason, observation, receipts) => {
+    const details = { reason, ...(observation ? { observation } : {}), ...(receipts ? { receipts } : {}) };
     const check = checkOf(id);
     if (!check) {
       const lines = movedLines(id);
-      lines.forEach((line) => { line.reason = reason; });
+      lines.forEach((line) => {
+        delete line.observation;
+        delete line.receipts;
+        Object.assign(line, details);
+      });
       return lines.length ? null : `${id} is no check of the package: a manual entry names a check of this group, and a line already judged by the user (Spec EVIDENCE human) has no check and needs no entry.`;
     }
     const texts = Array.isArray(check.then_group) ? check.then_group : [check.then];
@@ -2030,7 +2116,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     for (const fixture of list(next.fixtures)) if (record(fixture?.expect)) delete fixture.expect[id];
     texts.forEach((text, index) => {
       const holder = holders[index];
-      holder.manual = [...list(holder.manual).filter((line) => !(record(line) && thenKey(String(line.then ?? '')) === thenKey(text))), { then: text, reason, check: id }];
+      holder.manual = [...list(holder.manual).filter((line) => !(record(line) && thenKey(String(line.then ?? '')) === thenKey(text))), { then: text, check: id, ...details }];
     });
     return null;
   };
@@ -2038,26 +2124,62 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
   const manual = [];
   const seeds = new Map();
   const keyed = new Map();
+  const sharedWorld = parts.find((entry) => entry.number === 0);
+  const hasInitialRecords = (seed) => record(seed) && Object.values(seed).some((collections) => record(collections)
+    && Object.values(collections).some((items) => Array.isArray(items) && items.length));
   for (const { shown, part } of parts) {
+    if (sharedWorld && sharedWorld.part !== part && record(part.seed) && Object.keys(part.seed).length) problem(shown, null, 'The initial world is owned by parts/world.json. Keep service seed data in that file.');
+    if (checks.journey_case && part.instruction !== undefined) {
+      problem(shown, null, 'A shared journey already defines the complete caller input. Remove the instruction from this part.');
+    }
     if (part.rules !== undefined && !record(part.rules)) problem(shown, null, 'rules maps a check id to its rule, or to {"recipe": {"op": "<service>.<operation>", "args": {...}}}.');
+    const retained = new Set(list(part.manual).filter((entry) => entry?.observation === 'rule').map((entry) => entry.check));
     for (const [id, given] of Object.entries(record(part.rules) ? part.rules : {})) {
+      if (retained.has(id)) continue;
       if (!claim(shown, id)) continue;
       const recipe = record(given) && given.recipe !== undefined;
       if (!record(given) || (recipe && Object.keys(given).length !== 1)) { problem(shown, id, `rules.${id} is a rule, or {"recipe": {...}} and nothing else.`); continue; }
       const check = checkOf(id) ?? restore(id);
       if (!check) { problem(shown, id, `${id} is no check of the package.`); continue; }
+      if (checks.behavior_evidence === true && check.evidence === 'reply'
+          && (hasInitialRecords(sharedWorld?.part.seed) || hasInitialRecords(part.seed))
+          && !recipe && !requiresObservation(given, positiveServiceObservation)
+          && !suppliedBeforeReply(part.reply_only?.[id], given, checks, kitDirectory(repo), checks.journey_case?.instruction ?? part.instruction)
+          && !(part.reply_only?.[id]?.spec_literal && fixedSpecReply(part.reply_only[id], given, check,
+            findScenario(specHandoff(), check.intent, holderOf(check.intent, check.then)?.name)))) {
+        problem(shown, id, 'this case uses the environment but the reply can pass without a positive service observation. Join the relevant read/effect with the outcome, or put a verbatim excerpt of the caller-supplied data in reply_only[check] when those data suffice. For an explicit contract constant use {"spec_literal":"the value"} with its single reply equality.');
+      }
+      if (checks.behavior_evidence === true && !recipe && ruleTree(given).some((leaf) => ['no_effect', 'unchanged'].includes(leaf?.type))
+          && !requiresObservation(given, confirmsStep)) {
+        problem(shown, id, 'absence alone also holds if the program never performed this step. Join it with a positive service observation or a selected invocation with the expected exit status and a contract-defined business acknowledgement. Successful process exit alone cannot establish that the step ran.');
+      }
       if (recipe) check.recipe = given.recipe;
       else { check.rule = given; delete check.recipe; }
       rules.push(id);
     }
     if (part.manual !== undefined && !Array.isArray(part.manual)) problem(shown, null, 'manual lists {"check": id, "reason": why only a person can judge its line}.');
     for (const [index, given] of list(part.manual).entries()) {
-      if (!record(given) || !nonempty(given.check) || !nonempty(given.reason) || Object.keys(given).some((key) => !['check', 'reason'].includes(key))) {
+      if (!record(given) || !nonempty(given.check) || !nonempty(given.reason) || Object.keys(given).some((key) => !['check', 'reason', 'observation', 'receipts'].includes(key))) {
         problem(shown, null, `manual entry ${index + 1} is {"check": id, "reason": why only a person can judge its line}.`);
         continue;
       }
       if (!claim(shown, given.check)) continue;
-      const kept = moveToManual(given.check, given.reason.trim());
+      if (given.receipts !== undefined && !receiptSelection(given.receipts)) { problem(shown, given.check, 'manual receipts select only explicit body paths such as body.text, without paths, headers, wildcards or whole bodies.'); continue; }
+      let observation = given.observation;
+      if (observation === 'rule') {
+        observation = part.rules?.[given.check];
+        if (!record(observation)) { problem(shown, given.check, 'observation "rule" needs the authored rule of that check in this part.'); continue; }
+        if (observation.recipe !== undefined) {
+          const expanded = recipeOf(observation.recipe, standin);
+          if (expanded.problems.length) { expanded.problems.forEach((text) => problem(shown, given.check, text)); continue; }
+          observation = expanded.rule;
+        }
+      }
+      if (observation !== undefined) {
+        const invalid = ruleProblems(observation, standin).filter((row) => !row.warning);
+        if (invalid.length) { invalid.forEach((row) => problem(shown, given.check, row.text)); continue; }
+      }
+      const kept = moveToManual(given.check, given.reason.trim(), observation, given.receipts);
       if (kept) problem(shown, given.check, kept);
       else manual.push(given.check);
     }
@@ -2102,7 +2224,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     if (expanded.problems.length) expanded.problems.forEach((text) => problem(owner.get(check.id) ?? null, check.id, text, true));
     else check.rule = expanded.rule;
   }
-  const words = parts.map(({ part }) => part.instruction).filter(nonempty);
+  const words = checks.journey_case ? [checks.journey_case.instruction].filter(nonempty) : parts.map(({ part }) => part.instruction).filter(nonempty);
   return {
     parts: parts.map(({ shown }) => shown), checks: next, rules, manual, owner,
     recipes: all.filter((check) => record(check) && check.recipe !== undefined).map((check) => check.id),
@@ -2159,6 +2281,32 @@ function writeMerged(repo, directory, merge) {
   }
 }
 
+// Check one author's draft without merging or writing concurrent authors' files.
+export function lintPart(repo, name, part) {
+  if (typeof part !== 'string' || !/^(world|[1-9]\d*)$/.test(part)) throw new Error('--part is world or a positive group number.');
+  const directory = path.join(eddDirectory(repo, name), 'evals', JOURNEY);
+  const checks = readJSON(path.join(directory, 'tests/checks.json'));
+  const shown = `${PARTS}/${part}.json`;
+  if (!existsSync(path.join(directory, shown))) throw new Error(`${shown} is missing.`);
+  const leftOut = new Set(partFiles(directory).map((file) => relativeOf(directory, file))
+    .filter((file) => file !== shown && !(checks.journey_case && file === 'parts/world.json')));
+  const standin = standinReader(kitDirectory(repo), directory);
+  const merged = partsMerge(repo, directory, checks, standin, leftOut);
+  const problems = [...merged.problems];
+  for (const check of merged.checks.checks ?? []) {
+    if (merged.owner.get(check.id) !== shown || !record(check.rule)) continue;
+    for (const problem of [...ruleProblems(check.rule, standin).filter((row) => !row.warning), ...replyFieldProblems(check, merged.checks.checks)]) {
+      problems.push({ part: shown, check: check.id, text: problem.text });
+    }
+  }
+  for (const line of manualEntries(merged.checks).filter((entry) => record(entry?.observation))) {
+    for (const issue of ruleProblems(line.observation, standin).filter((entry) => !entry.warning)) {
+      problems.push({ part: shown, check: line.check, text: issue.text });
+    }
+  }
+  return { part: shown, ok: problems.length === 0, problems };
+}
+
 export function mergeParts(repo, directory) {
   let checks;
   try { checks = readJSON(path.join(directory, 'tests/checks.json')); } catch { checks = null; }
@@ -2182,7 +2330,7 @@ export function mergeParts(repo, directory) {
   // against the stand-ins with the seed just written.
   const reader = standinReader(kitDirectory(repo), directory);
   const flagged = !applied || !Array.isArray(merge.checks.checks) ? [] : merge.checks.checks.filter((check) => record(check) && merge.owner.has(check.id) && check.rule !== undefined)
-    .flatMap((check) => [...ruleProblems(check.rule, reader), ...evidenceProblems(check), ...replyFieldProblems(check)].map(({ text }) => ({ part: merge.owner.get(check.id), check: check.id, text })));
+    .flatMap((check) => [...ruleProblems(check.rule, reader), ...evidenceProblems(check), ...replyFieldProblems(check, merge.checks.checks)].map(({ text }) => ({ part: merge.owner.get(check.id), check: check.id, text })));
   if (applied) writeMerged(repo, directory, merge);
   return { parts: merge.parts, rules: merge.rules, recipes: merge.recipes, manual: merge.manual, seeds: merge.seeds.map((seed) => seed.file),
     instruction: merge.instruction !== null, written: changes.map((change) => change.file),
@@ -2226,6 +2374,13 @@ export function syncPart(repo, name, result, n) {
   const merged = result.merged.find(here);
   const rule_problems = (merged?.rule_problems ?? []).filter((entry) => entry.part === shown).map(({ check, text }) => ({ check, text }));
   const generated = result.generated.find(here);
+  if (generated?.unverified && record(part?.seed)) {
+    // Reuse the actual seed interpreter, and only on the exceptional dry-run path.
+    const probe = spawnSync('python3', ['-I', '-c',
+      'import json,sys; sys.path.insert(0,sys.argv[1]); from standin import timed; timed(json.load(sys.stdin), 0)',
+      path.join(ROOT, 'skills/write-eval/assets')], { input: JSON.stringify(part.seed), encoding: 'utf8' });
+    if (probe.status !== 0) problems.push({ check: null, text: probe.stderr?.trim() || generated.unverified });
+  }
   const unsatisfied = (generated?.unsatisfied ?? []).filter((entry) => mine.has(entry.check));
   const waiting = (generated?.waiting ?? []).filter((id) => mine.has(id));
   return {
@@ -3780,6 +3935,7 @@ const helperCalls = (text) => [...text.matchAll(/^[ \t]*(gate|note|gate_code|not
 // effect or no_effect rule is a matcher, whose service is checked with it.
 const MATCHER_FIELDS = ['service', 'method', 'path', 'where', 'status'];
 const RULE_FIELDS = {
+  read: { required: ['service', 'collection', 'item'], allowed: ['service', 'collection', 'item', 'record'] },
   effect: { required: [], allowed: [...MATCHER_FIELDS, 'count'] },
   no_effect: { required: [], allowed: MATCHER_FIELDS },
   order: { required: ['first', 'then'], allowed: ['first', 'then'] },
@@ -3798,7 +3954,7 @@ const WHOLE_FIELDS = ['path', 'method', 'body', 'response'];
 const REPLY_FIELDS = ['exit_status', 'signal', 'stdout', 'stderr', 'stdin'];
 // How equals and in compare: id is equal once "-" is dropped and case ignored;
 // handle, once a leading @, u/ or /u/ is dropped and case ignored.
-const COMPARES = ['exact', 'casefold', 'trim', 'number', 'id', 'handle'];
+const COMPARES = ['exact', 'casefold', 'trim', 'number', 'id', 'handle', 'resource_url'];
 const CONDITIONS = `a plain value, or one of {"equals": value, "compare": ${COMPARES.join('|')}}, {"in": [values], "compare": ...}, {"not": value}, {"present": true|false}, {"contains": value}, {"mentions": "text" or ["text", ...], "compare": "casefold"}`;
 const statusCode = (value) => Number.isInteger(value) && value >= 100 && value <= 599;
 // A status a matcher accepts: a class such as "2xx", or a code.
@@ -3843,7 +3999,12 @@ function whereProblems(where, kind, boundPath) {
           && (compared === 'equals' || (compared === 'in' ? Array.isArray(condition.in) && condition.in.length > 0
             : nonempty(condition.mentions) || (Array.isArray(condition.mentions) && condition.mentions.length > 0 && condition.mentions.every(nonempty))))
         : keys.length === 1 && (keys[0] === 'present' ? typeof condition.present === 'boolean' : ['not', 'contains'].includes(keys[0]));
-      if (!fits) problems.push(`where.${field}: a condition is ${CONDITIONS}`);
+      const literalRow = (value) => record(value) && Object.keys(value).length > 0
+        && Object.entries(value).every(([key, v]) => key.length && !key.includes('.') && ['string', 'number', 'boolean'].includes(typeof v));
+      const rows = kind === 'reply' && field.startsWith('stdout.json.') && !field.split('.').includes('*')
+        && keys.every((key) => ['row', 'before'].includes(key)) && literalRow(condition.row)
+        && (!Object.hasOwn(condition, 'before') || literalRow(condition.before));
+      if (!fits && !rows) problems.push(`where.${field}: a condition is ${CONDITIONS}`);
     }
     return problems.map((text) => ({ text: `${text}.` }));
   });
@@ -3997,7 +4158,15 @@ function ruleProblems(rule, standin) {
   if (rule.type === 'order') {
     for (const key of ['first', 'then']) if (rule[key] !== undefined) problems.push(...matcherProblems(rule[key], standin).map((problem) => ({ ...problem, text: `${key}: ${problem.text}` })));
   }
-  if (['state', 'unchanged'].includes(rule.type) && rule.service !== undefined) problems.push(...serviceProblems(rule.service, standin));
+  if (rule.type === 'read') {
+    if (!nonempty(rule.collection)) add('collection names the collection being read');
+    if (!record(rule.item) || !Object.keys(rule.item).length) add('item names identifying properties of one returned object');
+    const config = nonempty(rule.service) ? standin(rule.service)?.config : null;
+    if (config && !(Array.isArray(config.routes) ? config.routes : []).some((r) => r.collection === rule.collection && ['get', 'list'].includes(r.action))) {
+      add('the stand-in has no get or list route for that collection');
+    }
+  }
+  if (['read', 'state', 'unchanged'].includes(rule.type) && rule.service !== undefined) problems.push(...serviceProblems(rule.service, standin));
   if (rule.type === 'state') {
     if (rule.collection !== undefined && !nonempty(rule.collection)) add('collection names a collection of the stand-in');
     if (rule.key !== undefined && !nonempty(rule.key) && !Number.isInteger(rule.key)) add('key is the key of the item, a string or a whole number');
@@ -4015,7 +4184,7 @@ function ruleProblems(rule, standin) {
   if (rule.type === 'unchanged' && rule.except !== undefined && !(Array.isArray(rule.except) && rule.except.every(exception))) {
     add('except lists what may change, each {"collection": c, "key": k, "key_field": f, "fields": [names]}: without fields the whole item, without key the whole collection');
   }
-  if (rule.type === 'reply') {
+  if (rule.type === 'reply' || rule.type === 'read') {
     const chosen = record(rule.record) && Object.keys(rule.record).length === 1 && record(rule.record.where) && Object.keys(rule.record.where).length;
     if (rule.record !== undefined && rule.record !== 'last' && !(countOf(rule.record) && rule.record > 0) && !chosen) add('record is {"where": W}, the last reply record that meets W (what the program was asked: {"stdin": {"mentions": "..."}}), "last", or a record number from 1');
     if (chosen) problems.push(...whereProblems(rule.record.where, 'reply').map((problem) => ({ ...problem, text: `record.${problem.text}` })));
@@ -4033,26 +4202,74 @@ function ruleProblems(rule, standin) {
 const ruleReads = (rule) => [...new Set(ruleTree(rule).flatMap((entry) => (!record(entry) ? [] : entry.type === 'reply' ? ['reply']
   : (entry.type === 'order' ? [entry.first, entry.then] : [entry]).map((part) => (record(part) ? part.service : null)).filter(nonempty))))];
 
+function positiveServiceObservation(rule) {
+  return rule.type === 'read' || rule.type === 'order' || (rule.type === 'effect'
+    && (rule.count === undefined || (Number.isInteger(rule.count) ? rule.count : rule.count?.min) > 0));
+}
+
+// A handled business error can exit successfully. Require a contract-defined result or an observed service action.
+function confirmsStep(rule) {
+  if (positiveServiceObservation(rule)) return true;
+  if (rule.type !== 'reply' || !(record(rule.record?.where) || (Number.isInteger(rule.record) && rule.record > 0)) || !record(rule.where) || !Object.hasOwn(rule.where, 'exit_status')) return false;
+  return Object.entries(rule.where).some(([field, condition]) => field.startsWith('stdout.json.')
+    && (!record(condition) || Object.hasOwn(condition, 'equals') || Object.hasOwn(condition, 'in')));
+}
+
+// A conjunction needs each child; an alternative must require the observation on every passing path.
+function requiresObservation(rule, leafTest) {
+  if (!record(rule)) return false;
+  if (rule.type === 'all' || rule.type === 'any') {
+    if (!Array.isArray(rule.rules) || !rule.rules.length) return false;
+    const carries = (child) => requiresObservation(child, leafTest);
+    return rule.type === 'all' ? rule.rules.some(carries) : rule.rules.every(carries);
+  }
+  return leafTest(rule);
+}
+
 // A check's rule that reads another place than the one where the Spec
 // observes its line (its evidence): [{ text, warning }].
 function evidenceProblems(check) {
   if (!record(check.rule) || typeof check.evidence !== 'string' || !EVIDENCE.test(check.evidence) || check.evidence === HUMAN) return [];
   const read = ruleReads(check.rule);
+  if (read.includes(check.evidence) && !requiresObservation(check.rule, (leaf) => ruleReads(leaf).includes(check.evidence))) return [{ text: 'an alternative can pass without the evidence named by the Spec.' }];
   return read.length && !read.includes(check.evidence) ? [{ text: `the Spec observes its line in ${check.evidence}, and its rule reads ${read.join(' and ')}.`, warning: true }] : [];
 }
 
 // The fields a reply rule of a check observed in the reply reads beyond
 // exit_status, signal and the reply_fields the Spec names for its line (a
 // step * reads a list the Spec names by position): [{ text, warning }].
-function replyFieldProblems(check) {
+function replyFieldProblems(check, siblings = []) {
   if (check.evidence !== 'reply' || !record(check.rule)) return [];
-  const replyFields = Array.isArray(check.reply_fields) ? check.reply_fields.filter((field) => typeof field === 'string') : [];
-  return [...new Set(ruleTree(check.rule).filter((entry) => record(entry) && entry.type === 'reply' && record(entry.where)).flatMap((entry) => Object.keys(entry.where)))]
-    .filter((field) => {
-      const steps = field.split('.');
-      return !(['exit_status', 'signal'].includes(field) || (steps[0] === 'stdout' && steps[1] === 'json' && replyFields.some((path) => path.split('.')
-        .every((step, index) => steps[index + 2] === step || (steps[index + 2] === '*' && /^\d+$/.test(step))))));
-    })
+  const fieldsOf = (entry) => Array.isArray(entry.reply_fields) ? entry.reply_fields.filter((field) => typeof field === 'string') : [];
+  const replyFields = fieldsOf(check);
+  const declared = (paths, field) => {
+    const steps = field.split('.');
+    return steps[0] === 'stdout' && steps[1] === 'json' && paths.some((path) => path.split('.')
+      .every((step, index) => steps[index + 2] === step || (steps[index + 2] === '*' && /^\d+$/.test(step))));
+  };
+  // An identity check on this very reply can disambiguate a ranked row.
+  // Only reuse the same literal selector, never unrelated output fields.
+  const knownIdentity = (entry, field, row) => Number.isInteger(entry.record)
+    && Object.keys(row).some((key) => declared(replyFields, `${field}.*.${key}`))
+    && siblings.some((peer) => record(peer) && peer !== check && peer.evidence === 'reply'
+      && Object.keys(row).every((key) => declared(fieldsOf(peer), `${field}.*.${key}`))
+      && ruleTree(peer.rule).some((leaf) => leaf?.type === 'reply' && leaf.record === entry.record
+        && record(leaf.where?.[field]?.row) && canonical(leaf.where[field].row) === canonical(row)));
+  const fields = new Set();
+  for (const entry of ruleTree(check.rule)) {
+    if (entry?.type !== 'reply' || !record(entry.where)) continue;
+    for (const [field, cond] of Object.entries(entry.where)) {
+      if (!record(cond?.row)) {
+        fields.add(field);
+        continue;
+      }
+      for (const row of [cond.row, cond.before].filter(record)) {
+        if (cond.before && knownIdentity(entry, field, row)) continue;
+        for (const key of Object.keys(row)) fields.add(`${field}.*.${key}`);
+      }
+    }
+  }
+  return [...fields].filter((field) => !['exit_status', 'signal'].includes(field) && !declared(replyFields, field))
     .map((field) => ({ text: `rule_field_unknown: where.${field} is no field the Spec names for its line, which are exit_status, signal${replyFields.length ? ` and ${replyFields.map((path) => `stdout.json.${path}`).join(', ')}` : ' (its EVIDENCE names no field of the reply)'}.`, warning: true }));
 }
 
@@ -4112,6 +4329,11 @@ function validateCase(context, item, fail, warn, issue) {
     issue('expected_results_exposed', entry.message, { path: entry.file, ...(entry.service ? { service: entry.service } : {}), ...(entry.source ? { source: entry.source } : {}) });
   }
   if (!record(checks)) { fail(`tests/checks.json is missing or not a JSON object${item.unreadable ? `: ${item.unreadable}` : '.'}`); return summary; }
+  if (checks.journey_case !== undefined) {
+    const problem = journeyCaseProblem(checks.journey_case);
+    if (problem) fail(problem);
+    else if (read('instruction.md') !== checks.journey_case.instruction.trim() + '\n') fail('instruction.md differs from the shared caller input. Run eval sync.');
+  }
   if (!VERSIONS.includes(checks.schema_version)) fail('schema_version must be "1.0", "1.1" or "1.2".');
   summary.schema_version = checks.schema_version ?? null;
   // A 1.0 package is read under the rules it was written for.
@@ -4320,6 +4542,12 @@ function validateCase(context, item, fail, warn, issue) {
   // or { problem }.
   const standin = standinReader(kit.directory, directory);
   const report = (label, problem) => (problem.warning ? warn(`${item.id}: ${label}: ${problem.text}`) : fail(`${label}: ${problem.text}`));
+  for (const line of manualEntries(checks).filter(record)) {
+    if (line.receipts !== undefined && !receiptSelection(line.receipts)) fail('manual receipts select only explicit body paths such as body.text, without paths, headers, wildcards or whole bodies.');
+    if (line.observation !== undefined) {
+      for (const problem of ruleProblems(line.observation, standin)) report(`manual observation for ${line.then}`, problem);
+    }
+  }
   // The workers' parts: what is wrong with them, and what of them `eval sync`
   // has not merged yet. A recipe that cannot be expanded is told at its check.
   if (partFiles(directory).length) {
@@ -4380,7 +4608,7 @@ function validateCase(context, item, fail, warn, issue) {
     const replyFields = Array.isArray(check.reply_fields) ? check.reply_fields : [];
     if (check.reply_fields !== undefined && (check.evidence !== 'reply' || !replyFields.length || !replyFields.every((field) => typeof field === 'string' && REPLY_FIELD.test(field)))) {
       fail(`${label}: reply_fields lists the paths of the fields of the program's JSON reply the Spec names for its line (dotted, digits for list positions, such as leads.0.author), on a check whose evidence is reply.`);
-    } else if (check.evidence === 'reply' && record(check.rule)) for (const problem of replyFieldProblems(check)) report(label, problem);
+    } else if (check.evidence === 'reply' && record(check.rule)) for (const problem of replyFieldProblems(check, checks.checks)) report(label, problem);
     if (current && check.role === 'gating') {
       // A gating check verifies one line of its own scenario, or a few that can only fail together.
       // In a journey package, a line of a scenario of its intent on the journey.

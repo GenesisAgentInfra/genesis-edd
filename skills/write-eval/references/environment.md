@@ -170,3 +170,13 @@ container and the same seeded state.
 The approach to environments and verifiers here is adapted from the
 MIT-licensed `langchain-eval-engineering` skill,
 https://github.com/langchain-ai/langchain-skills.
+
+## Recording the candidate display
+
+A shared case with `"desktop": true` captures the actual Linux X11 display in one continuous MP4 around the evaluated agent's run. The generated Compose supplies `DISPLAY=:99`. A project-owned Compose file must supply a local DISPLAY. Prepare the kit image once with Xvfb, ffmpeg (X11 input and libx264), ffprobe and the browser the public launch contract uses. Use a headed browser on that display. The recorder attaches to an existing display or starts Xvfb before the adapter's setup. It never navigates, clicks, calls a service or draws a view for the candidate.
+
+Put the reachable source in the simulated world; name a needed stand-in explicitly in the case's `services` when the Spec marks the result human. Preserve the actual links and business identity from discovery to the destination. Use the application's real interface when required. A rendered log, an unrelated website or a fixture recording cannot prove that the candidate acted on the source. `run start --result` returns each completed capture as `trials[].desktop_recording`. If the actual program uses APIs without interacting with the browser, report that finding alongside the service receipts. Fixture proofs and timing runs for package authoring do not record a candidate.
+
+When the adapter sends each nonempty instruction line verbatim as one invocation’s stdin, declare `"stdin_mode": "lines"` in harness.json. Generated fixtures then use those exact inputs and invocation order. Reply and read selectors must identify actual invocations by number or stdin. For an adapter that transforms its inputs, use its own public contract.
+
+A get/list route can return related records from the same service. On a books route, `"related":{"collection":"authors","from":"author_id","key":"id"}` lets an envelope use `"authors":"{related}"`. Set `when` on the route if the client must request expansion. The read verifier checks the primary collection separately from expanded records. A list can project each returned item with `each` and `{item.field}`.

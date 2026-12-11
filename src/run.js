@@ -1830,9 +1830,10 @@ function harborCall(harbor, item, given, options) {
   mkdirSync(logs, { recursive: true });
   const attempts = options.attempts ?? 1;
   const overlay = stopOverlay(directory, target);
-  const modules = [options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
+  const capture = options.desktop === true;
+  const modules = [...(capture ? [path.join(ROOT, 'src/harbor')] : []), options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay, log: path.join(logs, 'harbor.log'),
-    command: [...harbor, 'run', '-p', directory, '-a', options.agent, '-k', String(attempts), '-n', '1',
+    command: [...harbor, 'run', '-p', directory, '-a', capture ? 'genesis_desktop:DesktopAgent' : options.agent, '-k', String(attempts), '-n', '1',
       '-o', logs, '--job-name', 'harbor', '--quiet',
       // Harbor asks before a run whose packages declare host variables, and
       // with no terminal to answer it stops. Every variable the user did not
@@ -1850,7 +1851,7 @@ function harborCall(harbor, item, given, options) {
     // PYTHONPATH carries the modules Harbor loads for the run, and after them
     // the entries the CLI was called with, unless PYTHONPATH is left out:
     // Compose would fill them in wherever a package's file names it.
-    env: { ...options.env, ...harborPath(), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
+    env: { ...options.env, ...harborPath(), ...(capture ? { GENESIS_DESKTOP_AGENT: options.agent, GENESIS_DESKTOP_STEPS: String(packageSteps(directory).length || 1) } : {}), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
       PYTHONPATH: [...modules, ...(process.env.PYTHONPATH && !(options.withheld ?? []).includes('PYTHONPATH') ? [absoluteList(process.env.PYTHONPATH)] : [])].join(path.delimiter) } };
 }
 
@@ -2028,7 +2029,7 @@ function readCase(call, item, checks, result) {
   }
   // Its minutes are those of its attempts.
   const usage = usageOf(entries);
-  return { id: item.id, execution, results, counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
+  return { id: item.id, execution, results, pendingManual: item.journey_case ? manualEntries(item) : [], counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
     summary: { id: item.id, execution, gating: { pass: count('pass'), fail: count('fail'), unknown: count('unknown') }, usage, ...(blocked.length ? { blocked } : {}) } };
 }
 
@@ -2046,9 +2047,13 @@ function caseResult(directory, outcome) {
   let verdict = 'unknown';
   if (gating.fail > 0) verdict = 'fail';
   else if (outcome.execution.status === 'completed' && gating.pass > 0 && gating.unknown === 0) verdict = 'pass';
-  return { ...outcome.summary, business_verdict: verdict, checks: outcome.results,
+  const pending = outcome.pendingManual ?? [];
+  return { ...outcome.summary, business_verdict: verdict === 'pass' && pending.length ? 'unknown' : verdict,
+    ...(pending.length ? { pending_manual: pending } : {}), checks: outcome.results,
     trials: outcome.attempts.map(({ attempt, trial, status, reason, results, blocked, reward, rewards }) => ({
       attempt, status, ...(reason ? { reason } : {}), results, ...(blocked ? { blocked } : {}), reward, ...(rewards ? { rewards } : {}),
+      ...(trial && existsSync(path.join(directory, outcome.id, trial, 'agent', 'desktop.mp4'))
+        ? { desktop_recording: path.join(directory, outcome.id, trial, 'agent', 'desktop.mp4') } : {}),
       trial_result: trial ? path.join(directory, outcome.id, trial, 'result.json') : null,
     })) };
 }
@@ -3895,7 +3900,7 @@ function recordRun(repo, name, options, held, joined = null) {
       progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${running.indexOf(item) + 1}/${running.length}, ${times(perCase[item.id])})`);
       // A baseline on the rebuilt start code builds every image from that folder.
       return harborCall(harborCommand(), item, path.join(directory, item.id),
-        { agent: agentOf(item), model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+        { agent: agentOf(item), desktop: item.journey_case?.desktop === true, model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');

@@ -48,6 +48,13 @@ writes it.
   `journey`: move each branch scenario to `out_of_scope`, delete its checks
   and give each check `evidence`
   ([task-package.md](task-package.md#the-journey-package)).
+  `--case-brief` returns the success lines, launch contract and available services without creating a package.
+  With `--journey --case-file case.json`, bind the exact caller input, world and result at creation. For example:
+  ```json
+  {"instruction":"Find the current status of reservation R7.","world":"R7 is in the reservations service.","expected":"Return the status recorded for R7."}
+  ```
+  Use the kit's public instruction format. Optional fields are `services` (an array of additional stand-in names) and `desktop` (true to capture the candidate display). Reusing the same case is idempotent. All authors share it.
+- `edd eval lint-part <change> --part <number|world>` checks the named draft without touching another author's files. For a shared case with stand-ins, the environment author writes only `parts/world.json`, in the form `{"seed":{"service":{"collection":[records]}}}`. Numbered parts contain assertions and manual judgments. The lead runs sync on the final set before combining review.
 - `edd eval new <change> [--draft] [--trace-input PATH]`, without
   `--journey`, writes one package per scenario that no package names, with
   one gating check per line, a sealed compose file (`main` with

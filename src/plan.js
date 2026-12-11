@@ -11,7 +11,7 @@ import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync,
 import os from 'node:os';
 import path from 'node:path';
 import { stringify } from 'yaml';
-import { ROOT, readJSON } from './project.js';
+import { ROOT, digest, readJSON } from './project.js';
 import {
   TEMPLATE_MARK, eddDirectory, expandRecipe, findScenario, instructionForm, kitDirectory, packageSteps, readCases, requireSpec, reviewFile, sealedCompose, thenKey,
 } from './eval.js';
@@ -24,6 +24,7 @@ const NOTE_MARK = '<!-- written by eval plan: remove this line to keep your own 
 const CLI = `node ${path.join(ROOT, 'bin/genesis-edd.js')}`;
 const ASSETS = path.join(ROOT, 'skills/write-eval/assets');
 const CHECKS_PY = path.join(ASSETS, 'checks.py');
+const AUTHOR_SCRIPTS = path.join(ROOT, 'skills/write-eval/scripts');
 // The shipped stand-in configs, one per service, which eval plan copies into
 // the kit for each service the Spec's EVIDENCE names.
 const LIBRARY = path.join(ASSETS, 'standins');
@@ -93,14 +94,15 @@ function kitStandins(kit, warnings) {
 // config and then the package's seed, its ledger and state on the evidence
 // volume, which main reads only. record.py, when the kit has it, lets the
 // adapter and the fixtures record the program's reply in main.
-function composeText(standins, image, record) {
+function composeText(standins, image, record, desktop = false) {
   const main = { build: { context: '${GENESIS_EDD_REPO}', dockerfile: '.genesis/edd/harness/environment/Dockerfile' },
+    ...(desktop ? { environment: { DISPLAY: ':99' } } : {}),
     ...(record ? { configs: [{ source: 'record', target: '/opt/record.py' }] } : {}) };
   const configs = record ? { record: { file: '${GENESIS_EDD_HARNESS}/environment/record.py' } } : {};
   if (!standins.length) return `${MARK}\n${stringify({ services: { main: { ...main, network_mode: 'none' } }, ...(record ? { configs } : {}) }, { lineWidth: 0 })}`;
   configs.standin = { file: '${GENESIS_EDD_HARNESS}/environment/standin.py' };
   const services = { main: { ...main,
-    environment: Object.fromEntries(standins.flatMap(({ name, url, token }) => [[url, `http://${name}:8080`], [token, `genesis-test-${name}`]])),
+    environment: { ...main.environment, ...Object.fromEntries(standins.flatMap(({ name, url, token }) => [[url, `http://${name}:8080`], [token, `genesis-test-${name}`]])) },
     volumes: ['evidence:/evidence/services:ro'],
     depends_on: Object.fromEntries(standins.map(({ name }) => [name, { condition: 'service_healthy' }])) } };
   for (const { name } of standins) {
@@ -188,7 +190,21 @@ function routeNarrowing(route) {
   return parts.length ? `, by ${parts.join(', ')}` : ', all items';
 }
 
-function standinText(standins, { directory, seeds, full }) {
+// The declared routes and example field names are enough for most authors.
+// Omit example values and headers so a brief never copies credentials.
+function protocolDigest(name, config) {
+  const collections = Object.entries(config.collections ?? {}).map(([collection, items]) => {
+    const example = list(items).find(isRecord);
+    return example ? `${collection}(${Object.keys(example).join(',')})` : collection;
+  });
+  const routes = list(config.routes).filter((route) => isRecord(route) && route.collection).map((route) => {
+    const related = isRecord(route.related) ? ` + ${route.related.collection} on ${route.related.from}=${route.related.key}` : '';
+    return `${route.method ?? 'GET'} ${route.path} → ${route.action} ${route.collection}${related}`;
+  });
+  return `- ${name} records: ${collections.join('; ') || 'none'}.\n  Routes: ${[...new Set(routes)].join('; ') || 'none'}. See .genesis/edd/harness/standins/${name}.json for full recipes or custom projections.`;
+}
+
+function standinText(standins, { directory, seeds, full, compact = false }) {
   const described = standins.map(({ name, config, url, token }) => {
     const merged = mergedConfig(config, readSeed(directory, name));
     const keys = new Map(Object.keys(merged.collections).map((collection) => [collection, new Set()]));
@@ -197,8 +213,13 @@ function standinText(standins, { directory, seeds, full }) {
       keys.get(route.collection).add(route.key ?? 'id');
     }
     const collections = [...keys].map(([collection, fields]) => `${collection} (key ${[...fields].join(', ') || 'id'})`);
+    if (compact && !full.has(name)) return { brief: protocolDigest(name, config) };
     if (!full.has(name)) return { brief: `- ${name}: \`$${url}\`, token \`$${token}\`, config .genesis/edd/harness/standins/${name}.json; collections ${collections.join(', ') || 'none'}.` };
     const operations = isRecord(config.operations) ? Object.entries(config.operations).filter(([, operation]) => isRecord(operation)) : [];
+    if (compact) return { full: [
+      protocolDigest(name, config),
+      `  Operations: ${operations.map(([op, value]) => op + '(' + Object.keys(value.params ?? {}).join(', ') + ')').join(', ') || 'none'}.`,
+    ].join('\n') };
     return { full: [
       `### ${name}`,
       `- Address \`$${url}\` (http://${name}:8080), token \`$${token}\` (genesis-test-${name}). Config .genesis/edd/harness/standins/${name}.json.`,
@@ -216,7 +237,7 @@ function standinText(standins, { directory, seeds, full }) {
   });
   const others = described.filter((entry) => entry.brief).map((entry) => entry.brief);
   return [...described.filter((entry) => entry.full).map((entry) => entry.full),
-    ...(others.length ? [`Other stand-ins, for seed data the GIVEN lines need:\n${others.join('\n')}`] : [])].join('\n\n');
+    ...(others.length ? [`Other stand-ins, for GIVEN data and read receipts (collection and record key):\n${others.join('\n')}`] : [])].join('\n\n');
 }
 
 // The rule types checks.py decides, as it lists them.
@@ -241,10 +262,8 @@ function standinRules(warnings) {
 
 // The forms a correct program may take for the same effect, which a rule
 // accepts (workers) and whose refusal makes a rule stronger (reviewers).
-const FORMS = 'an id with or without dashes or in another case, a select set by name or by id, a message addressed by user or by conversation, details in a message\'s text or in its blocks, a list in any order, a user name with or without @ or u/ (compare handle), a link to an item in any URL form the service serves (it holds the item\'s id), a quoted sentence with other punctuation or spacing (match a telling fragment of it), a total given as a number or as the list of what it counts';
-// What a rule misses most often, each a counterexample when it does.
-const MISSES = 'A line that says nothing reaches someone holds only if no operation of any stand-in reaches them (a DM, a post or reply that names them, an email), so its no_effect rules cover every such operation. A line that a list or a request holds only some items is broken by an entry for another item, which carries what an entry carries (its link with its quote), not by any mention of it: a note naming what was left out is no entry. A total is the exact number the run holds at that step when every earlier line holds (every earlier scenario and every group\'s seed; the journey passes only when all of them do), or the list it counts holds the item. Things a line keeps apart share no id or record in the reply or at a service (one contact for both joins them). A reply field the Spec names but does not shape (a list, an object, a count) takes any shape a correct program may give it: read it whole with mentions, which finds a text at any depth, not item by item (`field.*`) or at one place (`field.0.id`). A request for the user\'s decision differs from a notice by what only a request holds (an action to answer, a question); a record a service keeps is read in the form the service stores it (a typed property inside its type), since the stand-in refuses a value the real service refuses. A seeded item is one a correct program can reach through the stand-in\'s routes and fits the Spec\'s own terms (its product\'s audience).';
-// The journey is one run, so a rule decides its line in the evidence every scenario leaves.
+const FORMS = 'equivalent representations allowed by the contract, extra unrelated records, and any ordering the requirement allows';
+const MISSES = 'Bind the result to the correct entity, value and relationship. Compare structured identities as whole values (resource_url for a web resource independent of its fragment); use explicit equivalents allowed by the contract. For several properties of one record, require them on the same record. A mention can prove that text appears, not which object it identifies, its status, or a completed action.';
 const ONE_RUN = 'The journey is one run: every scenario\'s requests and every group\'s seed share the stand-ins and the reply records. A rule names the line\'s own subject (its items\' ids, its recipient), so what another scenario sends or seeds neither passes nor fails it.';
 
 // The kit's adapter, which starts the program from instruction.md, as its
@@ -265,20 +284,44 @@ function adapterOf(kit, harness) {
 export const MERGED_OPEN = '<!-- merged: eval sync writes this section -->';
 export const MERGED_CLOSE = '<!-- /merged -->';
 
-const PARTS_FORMAT = `    {"rules": {"<check>": RULE or {"recipe": {"op": "<service>.<operation>", "args": {...}}}},
+const LEGACY_PARTS_FORMAT = `    {"rules": {"<check>": RULE or {"recipe": {"op": "<service>.<operation>", "args": {...}}}},
      "manual": [{"check": "<check>", "reason": "why only a person can judge this line"}],
      "seed": {"<service>": {"<collection>": [items]}},
      "instruction": "what the user says to the agent for these scenarios"}`;
 
 // How a part's rules, manual entries, seed and instruction are written: the
 // same for its worker and for the reviewer who amends it.
+function partFormat(group) {
+  if (!group.item.checks.journey_case) return LEGACY_PARTS_FORMAT;
+  return '{"rules": {"<check>": RULE or {"recipe": {...}}}, "manual": [], "seed": {"<service>": {"<collection>": [items]}}}';
+}
+
+function sharedCaseText(group) {
+  const shared = group.item.checks.journey_case;
+  if (!shared) return '';
+  return `## Shared business case
+Caller input, already bound to this package:
+${shared.instruction}
+
+Initial world and entity identities:
+${shared.world}
+
+Expected observable result:
+${shared.expected}
+
+Every group evaluates this same run. Reuse these identities and the application's public entry point. Put discoverable facts in the service the real program reads. Name an unexercised requirement in review.
+`;
+}
+
 function partRules({ group, checks, record }) {
   return `- rules: one entry for each check of this group (${checks.join(', ') || 'none'}): a rule from Rule types, or a recipe, which eval sync turns into the operation's rule with your args. An operation's rule accepts every form the protocol allows for the same effect, so take a recipe wherever an operation states what the line states.
-- manual: instead of a rule, for a check of this group whose line only a person can judge; the user judges it. A line listed as judged by the user has no check and needs no entry (only its seed and instruction). A line observed at a service or in the reply gets a rule or a recipe, on GIVEN data you invent; if you find no field that decides it, write your best rule and say why in your report.
-- seed: the items the GIVEN lines need in a stand-in at start. Give each item every field of the sample item of its collection in Stand-in services, changing only values, so the program finds what it reads. The key of every item you add starts with \`g${group.n}-\`, or, where the protocol's ids have a fixed form (numbers, UUIDs), keeps that form with ${group.n} in it. A time the program must find recent is \`{"$now": "-2d"}\` (see How a stand-in answers), never a fixed date. The sample items are the kit's own and in the stand-in for every group already: copy their fields, never their keys, and never make one a scenario's item. Seed what the GIVEN says in the Spec's own terms (its product, its users), so a correct program does with each item what the line says. A resource the program's environment names (its database, the user who approves) keeps the id the adapter gives it; another group may give the same item, and eval sync keeps one where both are alike. eval sync adds your items after the other groups'.
-- instruction: the user's words to the agent for these scenarios, in their order, in the form the adapter reads (How the program is started), as the user would say them; never mention checks, expected results or scoring. Name the GIVEN items in it, so the program works on them. eval sync joins the groups' words in journey order into instruction.md.
-Edit nothing else. eval sync writes the positive fixture from the rules: a recipe's request, or a request built from the rule, is what a correct program sends. ${record ? 'A reply of the program is recorded by /opt/record.py, one record per start of the program. A reply rule reads exit_status, signal, and stdout.json fields only where its line names them (the Spec fixes them, shown after the check) or the launch contract fixes them; otherwise a reply outcome other than the exit status is manual. It picks its record by what the program was asked, `"record": {"where": {"stdin": {"mentions": "<words only that scenario\'s instruction holds>"}}}`, never by a number, which depends on the other groups.' : 'The kit has no environment/record.py, so no reply of the program is recorded: a line observed only in the reply is manual.'}
+- manual: instead of a rule, for a check of this group whose line only a person can judge; the user judges it. A line listed as judged by the user has no check and needs no entry (only its seed and instruction). A line observed at a service or in the reply gets a rule or a recipe, on the GIVEN data for this case; if you find no field that decides it, write your best rule and say why in your report.
+- seed: the items the GIVEN lines need in a stand-in at start. Use the kit sample as the item shape. For a large sample, copy it programmatically and override its identity, relationships and scenario facts before writing the part. Reuse an existing identity when the journey continues the same entity. ${group.item.checks.journey_case ? 'Use the shared world identifiers on the matching source, reply and destination; create separate records only for distinct people or objects required by this case.' : `The key of each scenario-local item starts with \`g${group.n}-\`, or, where the protocol's ids have a fixed form (numbers, UUIDs), keeps that form with ${group.n} in it.`} A time the program must find recent is \`{"$now": "-2d"}\` (see How a stand-in answers), never a fixed date. The sample items are the kit's own and in the stand-in for every group already: copy their fields, never their keys, and never make one a scenario's item. Seed what the GIVEN says in the Spec's own terms (its product, its users), so a correct program does with each item what the line says. A resource the program's environment names (its database, the user who approves) keeps the id the adapter gives it; another group may give the same item, and eval sync keeps one where both are alike. eval sync adds your items after the other groups'.
+${group.item.checks.journey_case ? '- The lead owns the caller input. Write only the rules, manual judgments and seed for this case.' : `- instruction: the user's words to the agent for these scenarios, in their order, in the form the adapter reads (How the program is started), as the user would say them; never mention checks, expected results or scoring. Give the program only what the caller would know at this step. Keep facts it must obtain, select or compute in the environment; include an identifier in the input when the caller actually supplies it. eval sync joins the groups' words in journey order into instruction.md.`}
+Edit nothing else. eval sync writes the positive fixture from the rules: a recipe's request, or a request built from the rule, is what a correct program sends. ${record ? 'A reply of the program is recorded by /opt/record.py, one record per start of the program. A reply rule reads exit_status, signal, and stdout.json fields only where its line names them (the Spec fixes them, shown after the check) or the launch contract fixes them; otherwise a reply outcome other than the exit status is manual.' + (group.item.checks.journey_case ? ' Pick the actual invocation from the fixed input (record: 1 is the first); for a lookup required during that invocation, use the same record selector on the read. Never invent another caller request.' : ' It picks its record by what the program was asked, `"record": {"where": {"stdin": {"mentions": "<words only that scenario\'s instruction holds>"}}}`, never by a number, which depends on the other groups.') : 'The kit has no environment/record.py, so no reply of the program is recorded: a line observed only in the reply is manual.'}
 - A line about what a record holds afterwards is a \`state\` rule on the final state, which the stand-in stores alike for every form the protocol allows (How a stand-in answers: complete); a line about what is sent is an \`effect\`.
+- When the agent must discover a record in the environment and report it, combine a read of each required source record AND the reply outcome in a single all rule. read.item names identifying fields in the actual service response. For a fresh lookup required by this invocation, set read.record to its reply selector: an earlier call's receipt cannot satisfy it. A successful request with an empty result is insufficient. Caller-supplied data or a pure computation needs only a recorded reply. When your part also seeds services, explain this exception in the part field reply_only, mapping that check id to a verbatim excerpt of the caller data sufficient to produce the result. A request to find data supplies no such facts. For an external action use its service receipt or resulting state, with the relevant actor, target and outcome.
+- A prohibition or unchanged-state assertion needs evidence that its step actually ran. Join it with a positive service observation, or a recorded invocation selected by its own input with the expected exit status AND a contract-defined business acknowledgement. A process can exit zero after reporting an error. When the reply contract has no such acknowledgement, use the service receipt for the triggering step or leave the limitation visible.
 - Common misses: ${MISSES}
 - Accept every form a correct program may take for the same effect (${FORMS}): \`any\`, \`compare\`, \`*\` and \`mentions\` say so; a \`*\` may stand for the list positions the Spec names when the line leaves their order free. Require each condition the line states, with \`all\` where it states several and a list of texts in \`mentions\` where one message must name several things, and nothing it does not.
 - ${ONE_RUN}`;
@@ -294,6 +337,41 @@ function startText({ repo, adapter }) {
   return adapter ? `The kit's adapter, ${relative(repo, adapter.file)}, starts the program from instruction.md${adapter.text.length <= ADAPTER_INLINE ? `. The whole file, with the environment it gives the program, such as the ids of the user's own resources:\n\n\`\`\`python\n${adapter.text.trimEnd()}\n\`\`\`` : adapter.doc ? `. In its own words:\n\n${adapter.doc.split('\n').map((line) => `> ${line}`.trimEnd()).join('\n')}\n\nThe environment it gives the program, such as the ids of the user's own resources, is in that file; read it when a GIVEN line names such a resource.` : '; read that file for the form of instruction.md it reads and the environment it gives the program.'}${adapter.line ? `\n\nEvery non-empty line of your instruction matches \`${adapter.line}\` (harness.json's instruction_line); eval sync refuses one that does not.` : ''}` : 'The kit names no adapter module in harness.json yet; the launch contract says how the program reads its input.';
 }
 
+// Two independent outputs describe a shared journey: the initial environment
+// and the expectations on the candidate. Their authors can start together.
+function fixedBrief({ name, repo, group, standins, rules, answer }) {
+  const folder = relative(repo, group.item.directory);
+  const part = `${folder}/parts/${group.n}.json`;
+  const contracts = standinText(standins, { directory: group.item.directory, full: group.services, compact: true });
+  const common = `${sharedCaseText(group)}
+${scenarioText(group.scenarios)}
+The environment author owns all initial records in ${folder}/parts/world.json. Put all checks for this group in ${part}. Do not change the instruction, world, or the Spec.
+Use one entry per check in {"rules": {"<id>": RULE or {"recipe":{"op":"<service>.<operation>","args":{}}}}, "manual": [{"check":"<id>", "reason":"what a human must observe"}], "reply_only": {}}.
+For discovery, require the service to return the source entity AND the recorded outcome in all. Use the same invocation number for the fresh read and reply. A positive destination action must match the actual subject and destination. For a required write, check its receipt together with the resulting state; data already present before the run cannot prove a write. A prohibition needs evidence of the triggering step; do not require an unrelated success. For a computation on caller input, give a verbatim fact already supplied by that invocation in reply_only[id]. For a single fixed output value explicitly named in the requirement and its THEN with no GIVEN, use a reply equality and {"spec_literal":"that value"} in reply_only[id]. Do not add an unrelated service read to a fixed output. Already-human lines have no check ID: leave them out of parts/manual and record their verdict only in the review answer. To move an existing machine check to manual, use its original check ID and the observable evidence a person should inspect. For array membership or priority, use a reply condition {"row":{"id":"B4","shelf":"north"},"before":{"id":"B2"}} on the array itself. Each required item has its own rule. This accepts other items at any rank and binds all fields to the same row. Include before only for relative priority. Numeric evidence paths identify available fields; only bind an absolute position when the business requirement specifies one. Include only fields the Spec or contract fixes. When several representations can express the same progress or intent, do not require a particular field unless the Spec fixes it. If interpreting content still needs judgment, use a manual entry with "observation":RULE for the objective trigger or effect and "receipts":{"service":["body.field"]} for the content to inspect. The observation is diagnostic and the original line remains a human decision. For prohibitions, bind non-delivery to the actual triggering business action across the declared destinations. For alternatives allow each valid protocol form.
+For repeated patterns, generate the part with a short local Python program. Import once with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import discovered, reply, reply_rows, reply_resources, save_part. For a list identifying linked resources use reply_resources(1, "stdout.json.books.*.url", [first_url, second_url]). It handles fragments and ordering. For a resource with known equivalent addresses, give its list of aliases in place of one URL. Keep literal equality only for a required exact string. For lists of records use reply_rows(1, "stdout.json.books", [{"id":"B4"},{"id":"B3"}], before={"id":"B2"}). Omit before for unordered membership. For relative order involving non-unique labels, reuse each full identity row from another check of the very same array and numbered reply. It must include a field declared for the ranking, and the peer must declare every field of that same literal row. Use reply_rows with those exact identities and a before selector. A single label shared by multiple entities cannot establish their ranks. Leave unrelated fields out. For example discovered(1, [("catalog","books",{"id":"B4"})], reply(1, {"stdout.json.id":"B4"})) emits real same-invocation read + result rules. Reuse source lists and functions across lines. save_part(path, {"rules":rules,"manual":manual,"reply_only":facts}) atomically writes standard JSON. The shipped verifier reads only the JSON.
+Rule grammar:
+${rules}
+Service protocols, operations and wire examples are in the configs; read only the ones needed by your lines:
+${contracts}`;
+  if (!answer) return `# Write group ${group.n}\n${common}
+Keep the assessment in a single part, with one rule per stated check and no extra caller actions. Save ${part} using an atomic replace, run ${CLI} eval lint-part ${name} --part ${group.n} --repo ${repo} once, fix any listed problems, and report. The lead runs the deterministic validation after both outputs exist. Do not wait for seeds or run sync on other authors' work.
+`;
+  return `# Review group ${group.n}\n${common}
+First read the case, Spec and relevant service contracts. Identify the evidence needed for each line while the author writes. Read the published rules, world, join keys and service routes together with python3 ${path.join(AUTHOR_SCRIPTS, 'authoring.py')} --review-part ${part}. It waits for both atomic files. Use that packet to check each line once. Judge the FINAL decision for each line. A manual question has no pass gate. Its observation is evidence for the person. For each manual question where the person must interpret content, use ("not_observable", "what the person must verify and why"). If a machine can fully decide it, repair it or give "weaker" with the exact available fields that would decide the entire line. For an automatic gate, use "faithful" only if both directions hold. Give a counterexample for weaker, stronger, different or vacuous. A receipt selection contains only named request body paths like body.title or body.content. Service, path and status are already recorded. Never select body alone, response data, path, headers or wildcard keys. Consult an individual config only for missing details. Where a program could echo the expected answer, reuse an earlier input or modify a different subject, repair the check once. If different valid encodings or an ambiguous business trigger leave the meaning undecidable, preserve the objective evidence in manual[].observation and manual[].receipts, with the original question for human inspection. Prefer an exact machine rule wherever the outcome is observable. Do not ratify partial evidence as faithful. When the outcome is mechanically countable but its prerequisite can only be recognized by interpreting a message, retain the necessary machine rule as a manual observation and state the prerequisite that remains to judge. A verified forbidden effect is evidence against the requirement. Preserve a weaker or stronger verdict if an objective gap still remains. Do not require a particular representation where the Spec allows several.
+Finish in one short local Python call: sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import submit_review. Call submit_review(${JSON.stringify(part)}, ${JSON.stringify(answer)}, decisions, manual=overrides, note=note). In review-file order, give one explicit verdict per line, either "faithful" or a pair (verdict, explanation). For a partial check use a dictionary entry in overrides, e.g. {"c2":{"reason":"What must the reviewer assess in the actual update?","receipts":{"records":["body.note"]}}}. The helper keeps the existing objective rule as a diagnostic observation and writes the answers. Read the actual rules before judging them. Submit the review and edits together. Avoid repeated rewrites and rereads of the entire part. For a concrete repair, pass repairs={"c2": corrected_rule} to submit_review at the same time, using the original reads and the corrected result. Use reply_resources for linked resources to account for fragments. Re-evaluate the corrected rule before deciding. Report any unresolved mismatch. Report it. The lead runs sync, proof and combine on the final package.
+`;
+}
+
+function worldBrief(repo, name, group, standins) {
+  const folder = relative(repo, group.item.directory);
+  return `# Prepare the initial simulated world
+${sharedCaseText(group)}
+You own only ${folder}/parts/world.json. It has the form {"seed":{"<service>":{"<collection>":[records]}}}. Use the kit's wire protocols and join keys below. Look up only missing nested sample fields or projections. The full configs may be large. For a required recent time, use the service's relative clock, e.g. {"$now":"-2d"} (add unit s or ms for epoch fields). Put linked content and its destination in the correct simulated source. For browser work preserve the listing, working link and original detail from the same subject. Every required choice must be unambiguous using only the public inputs supplied by the caller. Avoid seeding incidental branches or extra choices that require an omitted user input. Leave outputs and actions to the actual program. Read the service configs needed for this starting world:
+${standins.map(({ name, config }) => protocolDigest(name, config)).join('\n')}
+The public launch contract is runtime-contract.md when present. Write the seed in an atomic replace and check it with ${CLI} eval lint-part ${name} --part world --repo ${repo}. Report the sources and destinations prepared. In a short Python program, import with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import sample, save_part. sample(service, collection, *fields) reads only those named defaults from the kit example. Set the new identities, relationships and all case-specific fields explicitly. Reuse one constructor for similar records and save_part(path, {"seed":seed}). Other authors own the checks.
+`;
+}
+
 function workerBrief({ name, repo, spec, group, count, standins, record, contract, rules, updates, adapter, terms }) {
   const at = `.genesis/edd/${name}/evals/${group.item.id}`;
   const checks = groupChecks(group);
@@ -301,10 +379,11 @@ function workerBrief({ name, repo, spec, group, count, standins, record, contrac
 
 Change ${name}, Spec export ${spec}, in the project ${repo}. You write how the checks of the scenarios below decide their THEN lines${count > 1 ? `; ${count - 1} other worker${count === 2 ? ' writes the other group' : 's write the other groups'} at the same time` : ''}.
 
+${sharedCaseText(group)}
 ## What you write
 Only ${at}/parts/${group.n}.json (make its folder), in this form:
 
-${PARTS_FORMAT}
+${partFormat(group)}
 
 ${partRules({ group, checks, record })}
 Read only this brief, the launch contract and, for a field the digest below leaves out, a stand-in config it names: the package's other files (instruction.md, Task.md, task.toml, environment/, tests/) are written by eval sync or hold nothing you need, and checks.py, standin.py, record.py and the CLI are not yours to read. Do not search the project.
@@ -317,15 +396,15 @@ What the whole change is for, in the Spec's words; seed and judge in these terms
 ${terms}
 
 ## How the program is started
-${startText({ repo, adapter })}
+${group.item.checks.journey_case ? 'The shared case fixes the caller input in advance. Consult the kit adapter only for configured resource IDs.' : startText({ repo, adapter })}
 
 ## Stand-in services
-${standins.length ? standinText(standins, { directory: group.item.directory, seeds: `${at}/environment/standins`, full: group.services }) : 'None: the kit has no stand-in configs, and main runs without network access.'}
+${standins.length ? standinText(standins, { directory: group.item.directory, seeds: `${at}/environment/standins`, full: group.services, compact: Boolean(group.item.checks.journey_case) }) : 'None: the kit has no stand-in configs, and main runs without network access.'}
 
 One stand-in config per real service: the program has one address per service, so never add a second config of a service for a scenario (slack-approval beside slack). What differs between scenarios goes in the seed. Field names come from the routes, operations and sample items above: a field none of them holds is reported as rule_field_unknown.
 
 ## How a stand-in answers
-${updates}
+${group.item.checks.journey_case ? 'Use the service config for its precise routes, collection shape, headers and operations. Supply only initial world data as seed. A request used as evidence must be observed in the running environment.' : updates}
 
 ## Rule types
 ${rules}
@@ -347,16 +426,19 @@ function reviewBrief({ name, repo, spec, group, count, standins, record, rules, 
 
 Spec export ${spec}, in the project ${repo}. Judge whether the checks of each line below decide exactly what the line says, no weaker and no stronger, and amend the part of a line you judge otherwise, once: this is the one review-then-improve pass. Read only the files named here; do not run the program, \`eval check\` or \`eval review\`.
 
+${sharedCaseText(group)}
+## Lines to judge
+${scenarioText(group.scenarios)}
+
+For each line, trace the real invocation through the shared environment. For discovery, remove the relevant service reads while keeping a perfect reply; for a write, keep its claimed success but remove the effect. A rule accepting either is weaker. Judge ordinary reply-only computations by their recorded output. Repair the rule or name the remaining gap.
+
 ## What to read
-- What the worker wrote, below: its part and the checks as merged
+- The submitted part and its expanded rules below
 - ${at}/instruction.md: what the user says to the program, scenario after scenario, each start of the program one reply record (How the program is started, below); ${at}/environment/standins/*.json: every group's seed, for what other scenarios leave in the same run
 - The stand-ins below; their full configs (${services.join(', ') || 'none named by these lines'}) only for a field this leaves out
 
 ## Stand-in services
-${standins.length ? standinText(standins, { directory: group.item.directory, seeds: `${at}/environment/standins`, full: group.services }) : 'None.'}
-
-## Lines to judge
-${scenarioText(group.scenarios)}
+${standins.length ? standinText(standins, { directory: group.item.directory, seeds: `${at}/environment/standins`, full: group.services, compact: Boolean(group.item.checks.journey_case) }) : 'None.'}
 
 ## What the worker wrote
 ${MERGED_OPEN}
@@ -368,10 +450,10 @@ What the whole change is for, in the Spec's words; judge the seed in these terms
 ${terms}
 
 ## How the program is started
-${startText({ repo, adapter })}
+${group.item.checks.journey_case ? 'The shared case fixes the caller input in advance. Consult the kit adapter only for configured resource IDs.' : startText({ repo, adapter })}
 
 ## How a stand-in answers
-${updates}
+${group.item.checks.journey_case ? 'Use the service config for its precise routes, collection shape, headers and operations. Supply only initial world data as seed. A request used as evidence must be observed in the running environment.' : updates}
 
 ## Rule types
 ${rules}
@@ -379,7 +461,7 @@ ${rules}
 ## Amend what is not faithful
 For a line you judge other than faithful, change parts/${group.n}.json so its rules decide the line exactly: a rule or a recipe, with the seed or instruction change it needs, or, when what stays undecided is only what free text means (a request or a notice, the channel a draft proposes), the line to its scenario's manual list with the reason. Change only this part. A part has this form:
 
-${PARTS_FORMAT}
+${partFormat(group)}
 
 ${partRules({ group, checks: groupChecks(group), record })}
 
@@ -387,7 +469,7 @@ Then \`${CLI} eval sync ${name} --part ${group.n} --repo ${repo}\` must print \`
 
 ## Your answer
 Write it into ${answer}, which holds one entry per line above with verdict null; the verdict is on the rules as you leave them:
-- verdict: faithful when the rules pass exactly when the line holds; weaker when they pass on evidence where it does not hold; stronger when they fail on evidence where it holds, as when a correct program takes another form the protocol allows for the same effect (${FORMS}); different when they decide another thing; vacuous when they cannot fail; not_observable when no program can judge the line, which is the verdict of a line judged by the user (it has no rule) unless you find a field that decides it (then weaker, naming the field). ${ONE_RUN} Common misses: ${MISSES}
+- verdict: faithful when the rules pass exactly when the line holds; weaker when they pass on evidence where it does not hold; stronger when they fail on evidence where it holds, as when a correct program takes another form the protocol allows for the same effect (${FORMS}); different when they decide another thing; vacuous when they cannot fail; not_observable when no program can judge the line, which is the verdict of a line judged by the user (it has no rule) unless you find a field that decides it (then weaker, naming the field).
 - note: for any verdict but faithful, in at most two sentences, the counterexample the rules as you leave them judge wrongly: the requests, state or reply a program leaves; for a line you amended to faithful, what you changed, in one sentence. The user reads it to decide: no account of your steps. An edge case you can name that the rules judge wrongly is a counterexample, never faithful.
 - Set review.origin to "review", and leave run_digest as it is: \`eval review ${name} --combine\` fills it in.
 `;
@@ -476,8 +558,8 @@ ${[...list(item.checks.out_of_scope).filter(isRecord).map((entry) => `- ${entry.
 // kit configs that hand main the same address variable (errors), or a service
 // no config stands in for (kit_missing), stop it before anything but the
 // library configs is written.
-export function planEval(repo, name, { groupSize = 1 } = {}) {
-  if (!Number.isInteger(groupSize) || groupSize < 1) throw new Error('--group-size is a whole number of 1 or more.');
+export function planEval(repo, name, { groupSize } = {}) {
+  if (groupSize !== undefined && (!Number.isInteger(groupSize) || groupSize < 1)) throw new Error('--group-size is a whole number of 1 or more.');
   const handoff = requireSpec(repo, name);
   const root = eddDirectory(repo, name);
   const warnings = [];
@@ -487,7 +569,10 @@ export function planEval(repo, name, { groupSize = 1 } = {}) {
   if (!laid.length) throw new Error(`No eval package of ${name} has a readable tests/checks.json; \`eval new\` writes them.`);
   const kit = kitDirectory(repo);
   // The kit gets the library's config of each service a line is observed at.
-  const named = [...new Set(laid.flatMap(({ scenarios }) => scenarios.flatMap((scenario) => scenario.lines.map((line) => line.evidence))).filter(isService))].sort();
+  const named = [...new Set(laid.flatMap(({ item, scenarios }) => [
+    ...list(item.checks.journey_case?.services), ...Object.keys(item.checks.journey_case?.receipts ?? {}),
+    ...scenarios.flatMap((scenario) => scenario.lines.map((line) => line.evidence)),
+  ]).filter(isService))].sort();
   const copied = [];
   const missing = [];
   for (const service of named) {
@@ -525,12 +610,12 @@ export function planEval(repo, name, { groupSize = 1 } = {}) {
   } else warnings.push('The kit has no stand-in configs under .genesis/edd/harness/standins/: main runs without network access.');
   if (!existsSync(path.join(kit, 'environment/Dockerfile'))) warnings.push('The kit has no environment/Dockerfile, which the Compose files build main from.');
   const record = existsSync(path.join(kit, 'environment/record.py'));
-  const compose = composeText(standins, image, record);
   const contract = existsSync(path.join(repo, 'runtime-contract.md')) ? path.join(repo, 'runtime-contract.md') : null;
   const notes = [];
   const note = (file, text) => { if (writeNote(file, text)) notes.push(relative(repo, file)); };
   note(path.join(kit, 'PROJECT.md'), projectText({ standins, record, contract, agent: typeof harness?.agent === 'string' ? harness.agent : null }));
   const packages = laid.map(({ item, scenarios }) => {
+    const compose = composeText(standins, image, record, item.checks.journey_case?.desktop === true);
     const written = [];
     const kept = [];
     const write = (file, text) => {
@@ -566,11 +651,12 @@ export function planEval(repo, name, { groupSize = 1 } = {}) {
       warnings.push(`${item.id} is in checks.json ${item.checks.schema_version ?? 'with no schema_version'}: rules and parts belong to checks.json 1.2, so no worker brief is written for it.`);
       continue;
     }
+    const limit = groupSize ?? (item.checks.journey_case ? Infinity : 1);
     const checked = (scenario) => scenario.lines.filter((line) => line.checks.length).length;
     const parts = [];
     for (const scenario of scenarios) {
       const last = parts.at(-1);
-      if (last && (!checked(scenario) || last.reduce((sum, entry) => sum + checked(entry), 0) + checked(scenario) <= groupSize || !last.some(checked))) last.push(scenario);
+      if (last && (!checked(scenario) || last.reduce((sum, entry) => sum + checked(entry), 0) + checked(scenario) <= limit || !last.some(checked))) last.push(scenario);
       else parts.push([scenario]);
     }
     for (const part of parts) {
@@ -602,15 +688,25 @@ export function planEval(repo, name, { groupSize = 1 } = {}) {
     const worker = path.join(briefs, `worker-${group.n}.md`);
     const review = path.join(briefs, `review-${group.n}.md`);
     const answer = path.join(answers, `${group.n}.json`);
-    writeFileSync(worker, workerBrief({ ...facts, group }));
-    writeFileSync(review, reviewBrief({ ...facts, group, answer: relative(repo, answer) }));
+    const fixed = group.item.checks.journey_case && standins.length > 0;
+    writeFileSync(worker, (fixed ? fixedBrief : workerBrief)({ ...facts, group }));
+    writeFileSync(review, (fixed ? fixedBrief : reviewBrief)({ ...facts, group, answer: relative(repo, answer) }));
+    if (fixed && groups.find((other) => other.item.id === group.item.id) === group) {
+      const file = path.join(briefs, `worker-world-${group.item.id}.md`);
+      writeFileSync(file, worldBrief(repo, name, group, standins));
+      files.push(file);
+      workers.push({ role: 'environment', group: group.item.id, brief: relative(repo, file), start: 'now',
+        model: MODELS.reviewer, effort: 'low', prompt: `Read ${file} and follow it: it is your whole task.` });
+    }
     let before = null;
     try { before = readJSON(answer); } catch { /* a new file */ }
     writeFileSync(answer, `${JSON.stringify(answerFile(handoff.id, group, given, before), null, 2)}\n`);
     files.push(worker, review);
     const prompt = (file) => `Read ${file} and follow it: it is your whole task.`;
-    workers.push({ role: 'worker', group: group.n, brief: relative(repo, worker), start: 'now', model: MODELS.worker, effort: EFFORT.worker, prompt: prompt(worker) });
-    reviewers.push({ role: 'reviewer', group: group.n, brief: relative(repo, review), answer: relative(repo, answer), start: 'after_worker', model: MODELS.reviewer, effort: EFFORT.reviewer, prompt: prompt(review) });
+    const lead = fixed && groups.filter((other) => other.item.id === group.item.id).length === 1;
+    workers.push({ role: lead ? 'case_author' : 'worker', group: group.n, brief: relative(repo, worker), start: lead ? 'here' : 'now',
+      model: lead ? MODELS.reviewer : MODELS.worker, effort: lead ? EFFORT.reviewer : EFFORT.worker, prompt: prompt(worker) });
+    reviewers.push({ role: 'reviewer', group: group.n, brief: relative(repo, review), answer: relative(repo, answer), start: lead ? 'now' : 'after_worker', model: MODELS.reviewer, effort: lead ? 'low' : EFFORT.reviewer, prompt: prompt(review) });
   }
   // What an earlier plan wrote for briefs or groups there are no more of.
   for (const file of readdirSync(briefs).filter((entry) => /^(?:worker|review)(?:-[^/]+)?\.md$/.test(entry) && !files.includes(path.join(briefs, entry)))) rmSync(path.join(briefs, file));
@@ -648,6 +744,18 @@ export function combineReview(repo, name, review) {
     try { data = readJSON(path.join(folder, file)); } catch (error) { warnings.push(`${shown} cannot be read (${error.message.split('\n')[0]}) and is left out.`); continue; }
     if (!isRecord(data) || !Array.isArray(data.lines)) { warnings.push(`${shown} holds no lines and is left out.`); continue; }
     if (data.spec !== template.spec) { warnings.push(`${shown} answers for another Spec export and is left out.`); continue; }
+    if (data.review?.inputs !== undefined) {
+      const id = data.lines[0]?.package;
+      const inputs = data.review.inputs;
+      const expected = [file, 'world.json'];
+      const matches = isRecord(inputs) && Object.keys(inputs).length === expected.length
+        && template.lines.some((line) => line.package === id) && data.lines.every((line) => line?.package === id)
+        && expected.every((key) => {
+          const text = readText(path.join(path.dirname(folder), 'evals', id, 'parts', key));
+          return text !== null && inputs[key] === digest(text);
+        });
+      if (!matches) throw new Error(`${shown}: the assertions or the initial world changed after review. Review the current parts before combining.`);
+    }
     origins.push(data.review?.origin ?? null);
     if (typeof data.review?.note === 'string' && data.review.note.trim()) notes.push(`group ${parseInt(file, 10)}: ${data.review.note.trim()}`);
     for (const line of data.lines.filter((entry) => isRecord(entry) && entry.verdict)) {
@@ -809,6 +917,34 @@ function matcherRequest(services, matcher) {
   return { request };
 }
 
+// One possible fixture read. The verifier judges the recorded response independently.
+function readRequest(services, rule) {
+  const service = services.get(rule.service);
+  const routes = (service?.routes ?? []).filter((route) => route.collection === rule.collection && ['get', 'list'].includes(route.action));
+  // A concrete get or an unfiltered list provides a witness; the verifier accepts any valid read route.
+  const seeded = (service?.state[rule.collection] ?? []).find((row) => Object.entries(rule.item ?? {}).every(([key, value]) => row[key] === value));
+  const fields = { ...seeded, ...rule.item };
+  for (const route of routes.sort((a, b) => Number(b.action === 'get') - Number(a.action === 'get'))) {
+    const request = { ...emptyRequest(rule.service), route, method: route.method === '*' ? 'GET' : (route.method ?? 'GET') };
+    const key = route.key ?? 'id';
+    if (route.action === 'get') {
+      if (fields[key] === undefined) continue;
+      setRef(request, route.key_from ?? 'path.' + key, fields[key]);
+    }
+    for (const [field, ref] of Object.entries(route.match ?? {})) {
+      if (fields[field] !== undefined) setRef(request, ref, fields[field]);
+    }
+    for (const [ref, value] of Object.entries(route.when ?? {})) {
+      if (value !== null) setRef(request, ref, value);
+    }
+    const bound = boundPath(route.path, request.params);
+    if (bound.unbound) continue;
+    request.path = bound.path;
+    if (routeFor(service.routes, request) === route) return { request };
+  }
+  return { problem: 'no fixture request could be built for this returned record' };
+}
+
 // The request that leaves a state rule's item as it asks: the route that
 // updates it, that creates it when the state lacks it, or, for absent, that
 // deletes it. The service's state follows the requests made so far.
@@ -904,6 +1040,20 @@ const timesOf = (count) => (Number.isInteger(count) ? count : isRecord(count) ? 
 function replyFields(slot, given, strict = false) {
   const where = isRecord(given) ? given : {};
   for (const [field, condition] of Object.entries(where)) {
+    if (isRecord(condition?.row) && field.startsWith('stdout.json.')) {
+      const keys = field.slice('stdout.json.'.length).split('.');
+      const target = slot.json ??= {};
+      const rows = getPath(target, keys) ?? [];
+      if (!Array.isArray(rows)) return { problem: `${field} is already bound to a non-list` };
+      const matches = (item, selector) => isRecord(item) && Object.entries(selector).every(([key, value]) => Object.hasOwn(item, key) && item[key] === value);
+      const limit = condition.before ? rows.findIndex((item) => matches(item, condition.before)) : -1;
+      if (condition.before && matches(condition.row, condition.before)) return { problem: `${field} cannot rank a row before itself` };
+      if (!(limit < 0 ? rows : rows.slice(0, limit)).some((item) => matches(item, condition.row))) {
+        rows.splice(limit < 0 ? rows.length : limit, 0, { ...condition.row });
+      }
+      setPath(target, keys, rows);
+      continue;
+    }
     const value = wanted(condition);
     if (value === undefined || field === 'signal') continue;
     const [target, path] = field.startsWith('stdout.json.') ? [slot.json ??= {}, field.slice('stdout.json.'.length)]
@@ -950,10 +1100,16 @@ import standin
 job = json.load(open(sys.argv[2], encoding="utf-8"))
 root = job["evidence"]
 services = {name: standin.Service(standin.merge(configs), f"{root}/services/{name}.jsonl", f"{root}/services/{name}.state.json") for name, configs in job["services"].items()}
-for r in job["requests"]:
+def send(r):
     raw = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else b""
     services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
+for r in job["requests"]:
+    send(r)
 for i, record in enumerate(job["replies"], 1):
+    record["started_at"] = standin.now()
+    for r in record.pop("requests", []):
+        send(r)
+    record.setdefault("finished_at", standin.now())
     standin.prepare(f"{root}/replies/{i:04d}.json")
     with open(f"{root}/replies/{i:04d}.json", "w", encoding="utf-8") as out:
         json.dump(record, out)
@@ -993,16 +1149,57 @@ for line in sys.stdin:
         urllib.request.urlopen(request, timeout=10).read()
     except urllib.error.HTTPError as error:
         error.read()`;
+function sendRequests(requests) {
+  if (!requests.length) return [];
+  return [`python3 -c ${quoted(SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS'];
+}
+
 function fixtureScript(requests, replies) {
   const lines = ['#!/bin/sh', FIXTURE_MARK];
-  if (requests.length) lines.push(`python3 -c ${quoted(SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS');
+  lines.push(...sendRequests(requests));
   replies.forEach((reply, index) => {
     const stdin = Object.hasOwn(reply, 'stdin') ? `/tmp/genesis-stdin-${index + 1}` : null;
     if (stdin) lines.push(`printf %s ${quoted(reply.stdin)} > ${stdin}`);
-    lines.push(`python3 /opt/record.py --evidence /evidence/replies${stdin ? ` --stdin ${stdin}` : ''} -- sh -c 'printf %s "$1"; printf %s "$2" >&2; exit "$3"' sh ${quoted(reply.stdout)} ${quoted(reply.stderr)} ${reply.exit_status}`);
+    const body = [...sendRequests(reply.requests ?? []), 'printf %s "$1"; printf %s "$2" >&2; exit "$3"'].join('\n');
+    lines.push(`python3 /opt/record.py --evidence /evidence/replies${stdin ? ` --stdin ${stdin}` : ''} -- sh -c ${quoted(body)} sh ${quoted(reply.stdout)} ${quoted(reply.stderr)} ${reply.exit_status}`);
   });
   lines.push('exit 0', '');
   return lines.join('\n');
+}
+
+// A kit can declare that each nonempty instruction line is one literal stdin.
+// Resolve input selectors with the verifier's own matcher, against the actual
+// caller input, before synthesizing any responses or issuing fixture requests.
+export function fixedInputs(kit, checks, gating) {
+  if (!checks.journey_case || !existsSync(path.join(kit, 'harness.json'))
+      || readJSON(path.join(kit, 'harness.json')).stdin_mode !== 'lines') return null;
+  const inputs = checks.journey_case.instruction.split('\n').filter((line) => line.trim());
+  const selectors = new Map();
+  function visit(rule) {
+    if (!isRecord(rule)) return;
+    if (isRecord(rule.record?.where)) selectors.set(JSON.stringify(rule.record), rule.record);
+    list(rule.rules).forEach(visit);
+  }
+  gating.forEach(({ rule }) => visit(rule));
+  if (!selectors.size) return { inputs, positions: {} };
+  const program = `import json, sys
+sys.path.insert(0, sys.argv[1])
+from checks import Unknown, reply_parts
+inputs, selectors = json.load(sys.stdin)
+positions = {}
+for key, selector in selectors.items():
+    if not all(field == "stdin" or field.startswith("stdin.") for field in selector["where"]):
+        continue
+    try:
+        positions[key] = reply_parts(selector, {"replies": [{"stdin": line} for line in inputs]})[2] + 1
+    except Unknown:
+        positions[key] = 0
+print(json.dumps(positions))`;
+  const bound = spawnSync('python3', ['-B', '-c', program, ASSETS], {
+    encoding: 'utf8', input: JSON.stringify([inputs, Object.fromEntries(selectors)]),
+  });
+  if (bound.status !== 0) throw new Error(`Could not bind the fixture's caller inputs: ${bound.stderr || bound.error}`);
+  return { inputs, positions: JSON.parse(bound.stdout) };
 }
 
 // Writes tests/fixtures/journey.sh and its fixtures entry (origin author,
@@ -1048,6 +1245,16 @@ export function generateFixture(repo, name, directory) {
   const requests = [];
   const slots = new Map();
   const add = (request) => requests.push(sent(services.get(request.service), request));
+  const fixed = fixedInputs(kit, checks, gating);
+  if (fixed) fixed.inputs.forEach((stdin, i) => slots.set(i + 1, { stdin }));
+  function replySlot(record) {
+    if (fixed) {
+      if (record == null || record === 'last') return fixed.inputs.length;
+      if (Number.isInteger(record)) return record > 0 && record <= fixed.inputs.length ? record : 0;
+      return fixed.positions[JSON.stringify(record)] ?? 0;
+    }
+    return Number.isInteger(record) ? record : isRecord(record?.where) ? `where ${JSON.stringify(record.where)}` : 'last';
+  }
   // What happened asks for first, unless a rule sends the same.
   const first = [];
   for (const entry of list(checks.happened)) {
@@ -1081,6 +1288,19 @@ export function generateFixture(repo, name, directory) {
         saved.states.forEach(([key, state]) => { services.get(key).state = state; });
       }
       fail(`no rule of the any rule can be met: ${reasons.join('; ')}`);
+    } else if (rule.type === 'read') {
+      const made = readRequest(services, rule);
+      if (made.problem) fail(made.problem);
+      else if (rule.record !== undefined) {
+        if (!record) { fail('a read scoped to an invocation requires record.py'); return; }
+        const key = replySlot(rule.record);
+        if (!key) { fail("read.record does not select one of the fixed caller inputs"); return; }
+        const slot = slots.get(key) ?? {};
+        const selected = replyFields(slot, fixed ? null : rule.record?.where, strict);
+        if (selected.problem) fail(selected.problem);
+        (slot.requests ??= []).push(sent(services.get(rule.service), made.request));
+        slots.set(key, slot);
+      } else add(made.request);
     } else if (rule.type === 'effect') {
       const recipe = own && isRecord(check.recipe) ? recipeRequest(repo, services, check) : null;
       const made = recipe ? { request: recipe } : matcherRequest(services, rule);
@@ -1100,8 +1320,9 @@ export function generateFixture(repo, name, directory) {
       if (!record) { fail('the kit has no environment/record.py, so no reply is recorded'); return; }
       // A record chosen by what the program was asked has a slot of its own,
       // which holds what that asks too.
-      const chosen = isRecord(rule.record) && isRecord(rule.record.where);
-      const at = Number.isInteger(rule.record) ? rule.record : chosen ? `where ${JSON.stringify(rule.record.where)}` : 'last';
+      const chosen = !fixed && isRecord(rule.record) && isRecord(rule.record.where);
+      const at = replySlot(rule.record);
+      if (!at) { fail("reply.record does not select one of the fixed caller inputs"); return; }
       const slot = slots.get(at) ?? {};
       const merged = replyFields(slot, chosen ? { ...rule.record.where, ...rule.where } : rule.where, strict);
       if (merged.problem) fail(merged.problem);
@@ -1120,11 +1341,12 @@ export function generateFixture(repo, name, directory) {
     ...chosen.map((key) => slots.get(key))];
   if (slots.has('last') && !replies.length) replies.push({});
   if (slots.has('last')) {
-    const problem = replyFields(replies.at(-1), Object.fromEntries(Object.entries(slots.get('last')).filter(([key]) => key !== 'json'))).problem;
+    const problem = replyFields(replies.at(-1), Object.fromEntries(Object.entries(slots.get('last')).filter(([key]) => !['json', 'requests'].includes(key)))).problem;
     if (problem) unsatisfied.push({ check: 'reply', reason: `the last reply: ${problem}` });
+    if (slots.get('last').requests) (replies.at(-1).requests ??= []).push(...slots.get('last').requests);
     if (slots.get('last').json) Object.assign(replies.at(-1).json ??= {}, slots.get('last').json);
   }
-  const records = replies.map((slot) => ({ stdout: slot.json ? JSON.stringify(slot.json) : String(slot.stdout ?? ''), stderr: String(slot.stderr ?? ''),
+  const records = replies.map((slot) => ({ ...(slot.requests ? { requests: slot.requests } : {}), stdout: slot.json ? JSON.stringify(slot.json) : String(slot.stdout ?? ''), stderr: String(slot.stderr ?? ''),
     exit_status: Number.isInteger(slot.exit_status) ? slot.exit_status : 0,
     ...(slot.stdin_json ? { stdin: JSON.stringify(slot.stdin_json) } : Object.hasOwn(slot, 'stdin') ? { stdin: String(slot.stdin) } : {}) }));
   // Tried before they are written: a gating check their evidence does not

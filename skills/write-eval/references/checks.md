@@ -13,6 +13,10 @@ finish
 
 ## Which evidence to rule on
 
+Use a single persistent journey. When a result must come from the environment, combine a successful service read for each required record with the selected reply in one all rule. A read identifies a returned record by its collection and identifying properties. The stand-in supplies the operation, response and timestamp. When every allowed outcome uses the same selected reply, its supporting reads must occur by the time that reply finishes, including outcomes expressed as alternatives. Use a recorded reply alone for caller-supplied data or a pure computation. An assertion that nothing was sent needs a receipt that the triggering step actually ran. A zero exit status alone cannot distinguish a completed operation from a handled business error.
+
+The verifier saves behavior.json next to check-results.json. It indexes service requests by sequence, time, method, path, collection, operation and status, and program invocations by record number, time and exit status. A missing ledger is distinct from an empty one. A receipt describes what happened in this particular fixture or candidate run.
+
 - What the program does to an outside service: `effect`, `no_effect`, `order`, `state`, `unchanged` on the stand-in's records. Their field names are the service's public protocol, so they hold for any correct program.
 - What the program answers: a `reply` rule reads `exit_status`, `signal`, and `stdout.json.<path>` only for the paths the line's `EVIDENCE` names (`reply <path> ...`, the check's `reply_fields`) or paths below them; `eval validate` reports any other reply field. Without named paths, an outcome in the answer other than the exit status is a `judge` line or manual; never guess field names.
 - Rule on the effect the line states (the write, the final state), never on how the program got there: its queries, filters, searches or content type.
@@ -61,12 +65,13 @@ Compare a whole object or list with `{"equals": ...}`: an object without a known
 
 | `type` | Fields | `pass` when |
 |---|---|---|
+| `read` | `service`, `collection`, `item`, optional `record` | A successful get or list returned a record with all the specified properties. Set `record` to a reply selector to require a fresh read during that invocation. A missing ledger yields unknown. |
 | `effect` | matcher, `count`: `1`, `{"min": n}`, `{"max": n}` or both; default `{"min": 1}` | the number of matching requests satisfies `count` |
 | `no_effect` | matcher | no request matches |
 | `order` | `first`, `then`: matchers | some `first` match comes before some `then` match (ledger order; across services, `time`) |
 | `state` | `service`, `collection`, `key`, `key_field` (`id`), `where`, `absent` (`false`) | the item is in the final state and meets `where`; with `absent: true`, no such item |
 | `unchanged` | `service`, `except`: `[{"collection", "key", "key_field", "fields"}]` | the final state equals the initial one outside the exceptions (no `fields`: the whole item; no `key`: the whole collection) |
-| `reply` | `record`: `{"where": W}`, `"last"` (default) or N from 1; `where` | that reply record meets `where`. `{"where": W}` is the last record that meets `W`, such as `{"stdin": {"mentions": "audience"}}`: in a journey, pick a record by what the program was asked, as its number depends on every other scenario |
+| `reply` | `record`: `{"where": W}`, `"last"` (default) or N from 1; `where` | that reply record meets `where`. `{"where": W}` is the last record that meets `W`, such as `{"stdin": {"mentions": "audience"}}`: choose the invocation by its actual caller input or by position in a fixed case |
 | `all` | `rules`: a list of rules | every rule passes: a line with several conditions (one message to A, none to B) |
 | `any` | `rules`: a list of rules | one rule passes: the forms a correct program may take for the same effect (a DM by user or by conversation, a select by name or by id, A then B or B then A) |
 
@@ -169,6 +174,15 @@ Each worker writes its group's `evals/journey/parts/<n>.json`, never `checks.jso
 - `rules`: for each check of the group, a rule or a recipe.
 - `manual`: a check no program can decide; it leaves `checks` and the fixtures' `expect`, and its line moves to `journey[].manual` with the reason and the check id. A part that later gives the check a rule moves it back.
 - `seed`: items by service and collection, ids starting with the group's prefix (`g<n>-`). A collection any part names is written from the parts' items alone, in group order; the seed file's other collections are kept.
-- `instruction`: joined with blank lines in group order into `instruction.md`, which stays as it is when no part gives one.
+- `reply_only` documents an output-only check in a seeded journey. Give a verbatim fact the caller supplied by the selected invocation. A constant fixed by the requirement and its THEN without a GIVEN can use `{"spec_literal":"value"}` when the rule checks that one declared reply field for equality.
+- `instruction`: joined with blank lines in group order for legacy parts. A shared case owns the caller instruction and rejects an instruction in any part.
 
 `eval sync` merges the parts in group order. They stay the source: merging again changes nothing. A bad part (a check unknown or in two parts, two seed items with the same key in one part or two, a seed for a service without a kit config, a bad recipe) is listed in `problems` with its part file and check; `eval sync` then exits 1 and merges nothing of the package.
+
+A shared case may opt in to inspect named business fields in the service ledger, for example `"receipts":{"messaging":["body.channel","body.text"]}`. In behavior.json, each matching request retains those observed values with its sequence, status and timestamp. Select synthetic business fields needed for the human judgment. Headers, whole request bodies and wildcard paths cannot be selected.
+
+A manual entry can retain the observable part of a condition with `observation` (a normal rule) and `receipts` (named request body fields). For example, record the submission receipt for the right recipient and retain its submitted text for someone to judge. The verifier writes matched, not_matched or unknown with its evidence to `behavior.json` under `manual_observations`. Set `"observation":"rule"` in a numbered part to retain its existing rule for that check as the diagnostic. The business condition remains manual.
+
+A reply condition `{"row":{"id":"B4","shelf":"north"},"before":{"id":"B2"}}` on `stdout.json.books` requires all named literal fields on the same item before the first B2, if present. Other items may precede B4. Omit `before` for membership and add a separate check when B2 must appear. These selectors use scalar, top-level fields on array items.
+
+When a label is ambiguous, a relative-order rule can reuse a full literal identity already checked on the same array and numbered invocation. One of its fields must belong to the ordering requirement, and all must be declared together in the other check. For example, rank two editions by repeating their complete title and edition selectors.
