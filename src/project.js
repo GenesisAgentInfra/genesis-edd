@@ -62,7 +62,9 @@ const PREVIOUS_SKILL_HASHES = {
   'write-eval/assets/protocols/google_calendar.py': ['sha256:c32fe77fa5829b2b6463510b1e2123c2c21b1cc39597426b440b91fdd08c0087'],
   'write-eval/assets/standins/google-calendar.json': ['sha256:3364e263019ad1f93ca5feac61768d7ca7f528fa745bc63c011b93b8d5bf1d4e'],
   'write-eval/assets/native.json': ['sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
+  'write-eval/assets/protocols/onedrive.py': ['sha256:72b1c175b9f08f13add108d2c74f08451bdb54c455a6ae1839c5843fedcc093a'],
   'write-eval/assets/hosted.json': [
+    'sha256:6cd2c2f14b8c4f7868ca7ebb4bbcf82de27e90b68f33acde2377735dd81d51db',
     'sha256:ee86ef7b0d7dfede481caf3856ace2bc958fabb54810b447c6e2ce3c831b7b6d',
     'sha256:a9d3dd3bacbcdbfc7c83def46d51452f07e520084e5a01df6dc4fc6c757a8d01',
     'sha256:b9e20ae35b04a4d5ab157819d7940b46a198cd695e08ce244c3c1c51d5c4919d',

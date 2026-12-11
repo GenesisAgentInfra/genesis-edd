@@ -16,7 +16,7 @@ class Twins:
         self.statuses = []
         self.providers = None
 
-    def request(self, method, path, token, raw=None, mime='application/json', retry_digest=None):
+    def request(self, method, path, token, raw=None, mime='application/json', retry_digest=None, workbook_session=None):
         url = urlsplit(os.environ['TWINS_URL'])
         if not (url.scheme == 'http' and url.hostname.endswith('.railway.internal') and not url.path):
             raise ValueError('A private Twins origin is required')
@@ -25,6 +25,8 @@ class Twins:
             outgoing = {'Authorization': 'Bearer '+token, 'Content-Type': mime}
             if retry_digest is not None:
                 outgoing['Idempotency-Key'] = retry_digest
+            if workbook_session is not None:
+                outgoing['Workbook-Session-Id'] = workbook_session
             conn.request(method, path, raw, outgoing)
             response = conn.getresponse()
             body = response.read()
@@ -89,6 +91,10 @@ class Twins:
             # reach the engine as an invalid value for an auditable rejection.
             valid = isinstance(key,str) and 0 < len(key) <= 100 and key.isascii() and key.isprintable()
             options['retry_digest'] = hashlib.sha256(key.encode()).hexdigest() if valid else ''
+        if req['service'] == 'excel' and 'workbook_session' in req:
+            key = req['workbook_session']
+            valid = isinstance(key,str) and re.fullmatch(r'[0-9a-f]{32}',key)
+            options['workbook_session'] = key if valid else 'invalid'
         code, data, headers = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'],**options)
         self.statuses.append([req['service'],req['method'],route.split('?')[0],code])
         return [code,data,headers]

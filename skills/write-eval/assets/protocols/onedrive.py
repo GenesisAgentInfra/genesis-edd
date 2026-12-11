@@ -293,3 +293,6 @@ def respond(service,route,request):
 
 
 respond.seed=seed
+respond.make=make
+respond.content=content
+respond.access=access

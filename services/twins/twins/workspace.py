@@ -13,6 +13,8 @@ EDITORS = {
 
 
 def scope(name):
+    if name in ("onedrive","excel"):
+        return ("onedrive","excel")
     if name=="google-calendar":
         return (name,"google-meet")
     if name == DRIVE:
@@ -54,7 +56,15 @@ def baselines(catalog, names, seed, limit):
     states = {}
     if "microsoft" in names:
         graph = states["microsoft"] = catalog.baseline("microsoft", seed.get("microsoft", {}))
-        identities["onedrive"] = graph["collections"]["identity"][0]["id"]
+        identities["onedrive"] = identities["excel"] = graph["collections"]["identity"][0]["id"]
+    elif "onedrive" in names and "excel" in names:
+        for sibling in ("onedrive","excel"):
+            config = seed.get(sibling,{})
+            if isinstance(config,dict) and config.get("identity"):
+                states[sibling] = catalog.baseline(sibling,config)
+                actor = states[sibling]["collections"]["identity"][0]["id"]
+                identities["onedrive"] = identities["excel"] = actor
+                break
     for name in names:
         if name in states:
             continue
@@ -71,6 +81,10 @@ def baselines(catalog, names, seed, limit):
 
 
 def prepare(catalog, states, limit):
+    if "excel" in states and "onedrive" in states:
+        from .office import initialize
+        initialize(catalog,states)
+        check_size(states,limit)
     if "google-meet" in states:
         try:
             events = states.get("google-calendar",{}).get("collections",{}).get("events",[])
@@ -114,6 +128,12 @@ def prepare(catalog, states, limit):
 def linked_call(catalog, states, name, args, limit):
     updated, event, result = catalog.call(name, states[name], *args)
     changes = {name: updated}
+    if name in ("excel","onedrive") and "excel" in states and "onedrive" in states:
+        from .office import synchronize
+        if result[0]<300 and updated["collections"]!=states[name]["collections"]:
+            synchronize(catalog,states,name,changes)
+            check_size(changes,limit)
+        return changes,event,result
     if name=="google-calendar" and "google-meet" in states and 200<=result[0]<300:
         if updated["collections"]["events"]!=states[name]["collections"]["events"]:
             meet=copy.deepcopy(states["google-meet"])

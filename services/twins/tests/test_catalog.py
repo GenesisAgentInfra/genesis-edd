@@ -240,6 +240,23 @@ class CatalogTest(unittest.TestCase):
         with self.assertRaises(Problem):
             workspace.baselines(self.catalog,names,seed,MAX_STATE_BYTES)
 
+    def test_excel_respects_drive_permissions_and_rejects_conflicting_files(self):
+        names=["onedrive","excel"]
+        file={"id":"budget","name":"Budget.xlsx","owner_id":"owner"}
+        seed={"onedrive":{"files":[dict(file,permissions=[{"user_id":"user-1","roles":["read"]}])]},
+              "excel":{"files":[dict(file,worksheets={"Plan":[["Total",10]]})]}}
+        states=workspace.baselines(self.catalog,names,seed,MAX_STATE_BYTES)
+        path="/v1.0/me/drive/items/budget/workbook/worksheets"
+        _,_,reply=self.catalog.call("excel",states["excel"],"GET",path,"application/json",b"")
+        self.assertEqual(reply[0],403)
+        seed["onedrive"]["files"][0]["permissions"][0]["roles"]=["write"]
+        states=workspace.baselines(self.catalog,names,seed,MAX_STATE_BYTES)
+        _,_,reply=self.catalog.call("excel",states["excel"],"GET",path,"application/json",b"")
+        self.assertEqual(reply[0],200)
+        seed["onedrive"]["files"][0]["name"]="Other.xlsx"
+        with self.assertRaises(Problem):
+            workspace.baselines(self.catalog,names,seed,MAX_STATE_BYTES)
+
     def test_admin_routes_cannot_return_engine_evidence(self):
         with self.assertRaises(Problem):
             self.catalog.call("slack", self.catalog.baseline("slack", {}), "GET", "/__standin/ledger", "", b"")

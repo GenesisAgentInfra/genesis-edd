@@ -130,9 +130,10 @@ async def provider(req):
         raise Problem(400, "invalid request encoding") from exc
     name = params["name"]
     retry_key = req.headers.get("idempotency-key") if name == "loops" else None
+    session = req.headers.get("workbook-session-id") if name == "excel" else None
     def invoke(states):
         return workspace.linked_call(req.app.state.catalog, states, name,
-                                     (req.method, target, mime, raw, retry_key), MAX_STATE_BYTES)
+                                     (req.method, target, mime, raw, retry_key, session), MAX_STATE_BYTES)
     code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token,
                                                  name, invoke, workspace.scope(name))
     safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link"}

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -35,10 +35,12 @@ connect = http.client.HTTPConnection
 assets = root / 'skills/write-eval/assets/standins'
 
 
-def request(service, verb, path, data=None, auth=None, idem=None):
+def request(service, verb, path, data=None, auth=None, idem=None, workbook=None):
     h = {} if auth is None else {'Authorization': auth}
     if idem is not None:
         h["Idempotency-Key"] = idem
+    if workbook is not None:
+        h["Workbook-Session-Id"] = workbook
     raw = data if isinstance(data,bytes) else b'' if data is None else json.dumps(data).encode()
     return bridge.provider(service, {'method':verb, 'path':path, 'headers':h, 'body':base64.b64encode(raw).decode()})
 
@@ -55,6 +57,7 @@ def run():
         assert op == 'call'
         return client.call(kwargs)
     bridge.cloud = cloud
+    bridge.hosted['excel'] = excel_seed()
     client.begin(bridge.hosted)
     try:
         issue_path = '/repos/acme/webapp/issues'
@@ -73,8 +76,8 @@ def run():
         assert request('linkedin','GET',post,auth=li)[1]['commentary']=='A test post'
         assert request('linkedin','DELETE',post,auth=li)[0]==204
         assert request('linkedin','GET',post,auth=li)[0]==404
-        def provider(name, method, path, expected, body, idem=None):
-            status, data, _ = request(name, method, path, body, cfg[name]['headers']['authorization'], idem)
+        def provider(name, method, path, expected, body, idem=None, workbook=None):
+            status, data, _ = request(name, method, path, body, cfg[name]['headers']['authorization'], idem, workbook)
             assert status == expected, (name, method, path, status, data)
             return data
         exercise(provider)
@@ -87,6 +90,7 @@ def run():
         loops(provider)
         microsoft(provider)
         onedrive(provider)
+        excel(provider,linked=True)
         def drive(method, path="", data=None, status=200):
             return provider("google-drive", method, "/drive/v3/files"+path, status, data)
         listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]

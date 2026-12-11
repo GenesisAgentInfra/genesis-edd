@@ -436,3 +436,62 @@ def onedrive(call):
     assert api("GET",target)["name"]=="Renamed.bin"
     api("DELETE","/items/"+moved["id"],code=204)
     api("GET",target,code=404)
+
+
+def excel_seed():
+    return {"files":[{"id":"budget","name":"ZZ budget.xlsx",
+                      "worksheets":{"Plan":[["Item","Qty"],["A",2],["B",3],["Total","=SUM(B2:B3)*2"]]}}]}
+
+
+def excel(call,linked=False):
+    import base64
+    import io
+    import zipfile
+    from xml.etree import ElementTree
+    base="/v1.0/me/drive/items/budget"
+    def book(method,path,body=None,status=200,session=None):
+        return call("excel",method,base+"/workbook/"+path,status,body,workbook=session)
+    def download():
+        raw=call("onedrive","GET",base+"/content",200,None)
+        return base64.b64decode(raw["content_base64"])
+    sheets="worksheets"
+    def area(ref):
+        return "worksheets/Plan/range(address='"+ref+"')"
+    def total(session=None):
+        return book("GET",area("B4"),session=session)["values"][0][0]
+    assert book("GET",sheets)["value"][0]["name"]=="Plan"
+    assert total()==10
+    if linked:
+        initial=download()
+    temp=book("POST","createSession",{"persistChanges":False},201)["id"]
+    book("PATCH",area("B2:B3"),{"values":[[7],[None]]},session=temp)
+    assert total(temp)==20 and total()==10
+    if linked:
+        assert download()==initial
+    book("POST","closeSession",status=204,session=temp)
+    book("GET",area("B4"),status=404,session=temp)
+    session=book("POST","createSession",{"persistChanges":True},201)["id"]
+    book("PATCH",area("B2:B3"),{"values":[[6],[5]]},session=session)
+    assert total()==22
+    book("PATCH",area("B2:B3"),{"values":[[0],[]]},400,session)
+    book("PATCH",area("B2"),{"formulas":[["=B4"]]},400,session)
+    book("PATCH",area("B2"),{"formulas":[["=INVALID(1)"]]},400,session)
+    assert total()==22
+    book("POST","closeSession",status=204,session=session)
+    sheet=book("POST","worksheets/add",{"name":"Next"},201)
+    book("PATCH","worksheets/"+sheet["id"],{"position":0,"name":"Added"})
+    assert book("GET","worksheets/Added")["position"]==0
+    book("DELETE","worksheets/Added",status=204)
+    book("DELETE","worksheets/Plan",status=400)
+    if linked:
+        raw=download()
+        assert raw!=initial
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            xml=ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            cell=xml.find(".//{*}c[@r='B4']")
+            assert cell.find("{*}v").text=="22" and cell.find("{*}f").text=="SUM(B2:B3)*2"
+        call("onedrive","PATCH",base,200,{"name":"New.xlsx"})
+        assert total()==22
+        call("onedrive","PUT",base+"/content",200,b"replacement")
+        book("GET",sheets,status=404)
+        assert download()==b"replacement"

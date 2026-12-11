@@ -4,24 +4,28 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive"):
+for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive", "excel"):
     config = json.loads((assets / (name+".json")).read_bytes())
+    if name=="excel":
+        config["collections"].update(excel_seed())
     services[name] = engine.Service(config)
 
 
-def call(name, method, path, expected, body, idem=None):
+def call(name, method, path, expected, body, idem=None, workbook=None):
     service = services[name]
     raw = body if isinstance(body,bytes) else json.dumps(body).encode() if body is not None else b""
     headers = dict(service.config["headers"])
     if idem is not None:
         headers["Idempotency-Key"] = idem
+    if workbook is not None:
+        headers["Workbook-Session-Id"] = workbook
     status, data, _ = service.handle(method,path,headers,raw)
     assert status == expected, (method,path,status,data)
     return data
@@ -40,6 +44,7 @@ attio(call)
 loops(call)
 microsoft(call)
 onedrive(call)
+excel(call)
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 
