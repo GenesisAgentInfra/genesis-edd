@@ -46,6 +46,8 @@ Provider state and its receipt commit in the same PostgreSQL transaction. Calls 
 | `gmail` | `/gmail/v1` | Messages, threads and drafts. Mail stays in the session. |
 | `notion` | `/v1` | Search, page writes and database queries against seeded schemas. |
 | `slack` | `/` | Web API calls such as `chat.postMessage` and `conversations.history`. |
+| `google-docs` | `/v1/documents` | Text documents on the first tab, UTF-16 ranges, batch edits, revisions, styles and named ranges. No tables, embedded objects or concurrent merges. |
+| `google-sheets` | `/v4/spreadsheets` | A1 ranges, tab changes, typed values, append, clear and value batches. No formula evaluation, charts or formatting. |
 | `google-calendar` | `/calendar/v3` | Seed `calendars` and `events` with a `calendarId` on each event. Supports time windows, pagination, event moves, ACL records and free/busy. Recurrence, push delivery and incremental sync are unavailable. |
 | `discord` | `/api/v10` | Seed `users`, `guilds`, `channels` and `messages` with string IDs. The first bot is the caller. Text messages, threads, pins and reactions share channel state. No gateway or multipart uploads. |
 

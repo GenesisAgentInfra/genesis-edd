@@ -122,3 +122,64 @@ def slack_mcp(call):
     tool("update_canvas",canvas_id=canvas["canvas_id"],content="After")
     assert tool("read_canvas",canvas_id=canvas["canvas_id"])["canvas"]["content"]=="After"
     assert rpc("tools/call",{"name":"slack_send_message","arguments":{"channel_id":"no-such-channel","text":"denied"}})["result"]["isError"]
+
+
+def google_docs(call):
+    def api(method,path,status=200,body=None):
+        return call("google-docs",method,"/v1/documents"+path,status,body)
+    def text(doc):
+        return "".join(x["textRun"]["content"] for p in doc["body"]["content"] if "paragraph" in p for x in p["paragraph"]["elements"])
+    doc=api("POST","",200,{"title":"Notes","text":"ignored on create"})
+    assert text(doc)=="\n"
+    key="/"+doc["documentId"]
+    def update(seq, status=200, rev=None):
+        return api("POST",key+":batchUpdate",status,{"requests":seq, "writeControl":{"requiredRevisionId":rev} if rev else {}})
+    def insert(i,s):
+        return {"insertText":{"location":{"index":i},"text":s}}
+    span={"startIndex":2,"endIndex":4}
+    result=update([insert(1,"中😀文\nReview now"),{"updateTextStyle":{"range":span,"textStyle":{"bold":True},"fields":"bold"}},
+                   {"createNamedRange":{"name":"symbol","range":span}}],rev=doc["revisionId"])
+    saved=api("GET",key)
+    assert saved["revisionId"]==result["writeControl"]["requiredRevisionId"] and text(saved)=="中😀文\nReview now\n"
+    assert saved["body"]["content"][1]["paragraph"]["elements"][1]["textRun"]=={"content":"😀","textStyle":{"bold":True}}
+    update([insert(1,"should roll back"),{"deleteContentRange":{"range":{"startIndex":2,"endIndex":490}}}],400)
+    update([insert(3,"bad surrogate boundary")],400)
+    update([insert(1,"stale")],400,doc["revisionId"])
+    assert api("GET",key)==saved
+    change={"replaceAllText":{"containsText":{"text":"review","matchCase":False},"replaceText":"Read"}}
+    r=update([change,{"replaceNamedRangeContent":{"namedRangeId":result["replies"][2]["createNamedRange"]["namedRangeId"],"text":"好"}}])
+    assert r["replies"][0]["replaceAllText"]["occurrencesChanged"]==1
+    assert text(api("GET",key))=="中好文\nRead now\n"
+    assert "tabs" in api("GET",key+"?includeTabsContent=true")
+    api("GET","/missing",404)
+
+
+def google_sheets(call):
+    def api(method,path,status=200,body=None):
+        return call("google-sheets",method,"/v4/spreadsheets"+path,status,body)
+    doc=api("POST","",200,{"properties":{"title":"Review"},"sheets":[{"properties":{"title":"My Data"}}]})
+    key="/"+doc["spreadsheetId"]
+    base=key+"/values/%27My%20Data%27%21"
+    start=base+"A1"
+    r=api("PUT",start+"?valueInputOption=RAW",200,{"values":[["owner","count"],["A",2]]})
+    assert r["updatedCells"]==4
+    result=api("POST",base+"A:B:append?valueInputOption=USER_ENTERED",200,{"values":[["B","3"]]})
+    assert result["updates"]["updatedRange"]=="'My Data'!A3:B3"
+    assert api("GET",base+"A1:B3?majorDimension=COLUMNS&valueRenderOption=UNFORMATTED_VALUE")["values"]==[["owner","A","B"],["count",2,3]]
+    assert api("GET",key+"/values:batchGet?ranges=A1&ranges=B2")["valueRanges"][1]["values"]==[["2"]]
+    edits={"valueInputOption":"RAW","data":[{"range":"A1","values":[["Updated"]]},{"range":"Z99999","values":[[43]]}]}
+    api("POST",key+"/values:batchUpdate",400,edits)
+    assert api("GET",start)["values"]==[["owner"]]
+    edits["data"][1]["range"]="B2"
+    assert api("POST",key+"/values:batchUpdate",200,edits)["totalUpdatedCells"]==2
+    api("POST",base+"B2:clear",200,{})
+    assert not api("GET",base+"B2").get("values")
+    api("POST",key+"/values:batchClear",200,{"ranges":["A2","A3"]})
+    api("PUT",start+"?valueInputOption=USER_ENTERED",400,{"values":[["=NOW()"]]})
+    add={"addSheet":{"properties":{"title":"Next"}}}
+    api("POST",key+":batchUpdate",400,{"requests":[add,add]})
+    assert len(api("GET",key)["sheets"])==1
+    new=api("POST",key+":batchUpdate",200,{"requests":[add]})["replies"][0]["addSheet"]["properties"]
+    assert new["index"]==1
+    api("POST",key+":batchUpdate",200,{"requests":[{"deleteSheet":{"sheetId":new["sheetId"]}}]})
+    assert api("GET",key+"?includeGridData=true")["sheets"][0]["data"][0]["rowData"][0]["values"][0]["effectiveValue"]=={"stringValue":"Updated"}

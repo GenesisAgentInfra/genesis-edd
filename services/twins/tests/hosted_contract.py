@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -76,6 +76,8 @@ def run():
             assert status == expected, (name, method, path, status, data)
             return data
         exercise(provider)
+        google_docs(provider)
+        google_sheets(provider)
         slack_mcp(provider)
         evidence = client.finish()
         assert len(evidence['events'])==len(client.statuses) and len(client.statuses)>45
