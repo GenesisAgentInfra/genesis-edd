@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from http.client import IncompleteRead
 
 ROOT = Path.cwd()
 TASK = ROOT/'task'
@@ -27,10 +29,30 @@ CONTROL = {}
 
 
 def cloud(op, **data):
-    request = Request(CONTROL['url'], json.dumps(dict(op=op,**data)).encode(),
-                      {'Authorization':'Bearer '+CONTROL['token'],'Content-Type':'application/json'})
-    with urlopen(request,timeout=28) as response:
-        return json.load(response)
+    # Caller holds the bus lock (or is the single startup path). Retries
+    # always carry the identical byte sequence and cannot create a new call.
+    seq=CONTROL.get('sequence',0)+1
+    raw=json.dumps(dict(op=op,sequence=seq,**data)).encode()
+    deadline=time.monotonic()+(20 if op=='call' else 28)
+    for attempt in range(3):
+        request=Request(CONTROL['url'],raw,
+                        {'Authorization':'Bearer '+CONTROL['token'],'Content-Type':'application/json'})
+        left=deadline-time.monotonic()
+        if left<=0:
+            raise TimeoutError('Broker response deadline exceeded')
+        try:
+            with urlopen(request,timeout=left) as response:
+                result=json.load(response)
+            CONTROL['sequence']=seq
+            return result
+        except HTTPError as exc:
+            exc.close()
+            if exc.code not in (502,503,504) or attempt==2:
+                raise
+        except (ConnectionError,TimeoutError,URLError,IncompleteRead):
+            if attempt==2:
+                raise
+        time.sleep(.1*(attempt+1))
 
 
 def write(path, item):
@@ -149,8 +171,9 @@ def prepare(services, required):
         started=time.monotonic()
         subprocess.run(['venv/bin/python','-I',worker,'prepare'],check=True,timeout=timeout)
         return round(time.monotonic()-started,3)
-    workers={'supabase':('native_db.py',155),'unstructured':('native_document.py',185)}
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    workers={'supabase':('native_db.py',155),'unstructured':('native_document.py',185),
+             'documenso':('native_documenso.py',190)}
+    with ThreadPoolExecutor(max_workers=3) as pool:
         jobs={n:pool.submit(initialize,*spec) for n,spec in workers.items() if n in hosted}
         for name,job in jobs.items():
             receipt[name+'_prepare_seconds']=job.result()

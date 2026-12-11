@@ -86,3 +86,11 @@ A minimal seed for the provider's collections is
 ```json
 {"sources":[{"name":"Docs","type":"s3","config":{"bucket":"docs"}}],"destinations":[{"name":"Index","type":"pinecone","config":{}}],"workflows":[{"name":"Ingest","source_name":"Docs","destination_name":"Index"}]}
 ```
+
+## Isolated Documenso drafts
+
+Hosted jobs selecting `documenso` run the official Documenso 2.22.0 application with its own PostgreSQL 17 database. Both images are pinned by digest. The containers share a loopback interface with no external network or published port. No Documenso account is needed. The VM initializes an empty development organization with the application's free plan defaults. A 10-minute API credential stays inside the VM. The agent uses `DOCUMENSO_API_URL` and the synthetic `DOCUMENSO_API_KEY` through the same restricted proxy as other services.
+
+Use the [v2 envelope API](https://docs.documenso.com/docs/developers/api/migrate-to-envelopes) to list, create, edit and delete folders and draft documents or templates. The proxy accepts a multipart JSON `payload` plus one PDF under `files` (32 KiB maximum). It also permits adding, editing and removing recipients and fields. Recipient domains must be example.test or a subdomain of invalid. An unassigned template role may have an empty email. Delivery, signing, webhooks, direct links and UI access are unavailable. Offline Docker returns 501 for this provider.
+
+Seed up to five entries in total across `folders`, `envelopes`, `documents` and `templates`. Supply parent folders before their children. The runner resolves fixture IDs to native folder IDs and attaches a one-page blank PDF to each seeded draft. Snapshots use an independent database read, with documents and templates together under `envelopes`. They include signing order, field coordinates and recipient links. Request evidence records file name, size and SHA-256 and omits uploaded file bytes. Keep the scenario within 80 calls, 50 folders, 20 envelopes and 60,000 bytes per result or snapshot. An unverifiable snapshot or cleanup fails the run. The runner removes both containers and checks their absence before releasing the VM.

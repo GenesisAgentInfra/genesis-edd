@@ -4,11 +4,13 @@ import secrets
 import native_stripe
 import native_supabase
 import native_unstructured
+import native_documenso
 from twins import Twins
 
 NATIVE = {'stripe': (native_stripe.metadata, native_stripe.Stripe),
           'supabase': (native_supabase.metadata, native_supabase.Supabase),
-          'unstructured': (native_unstructured.metadata, native_unstructured.Unstructured)}
+          'unstructured': (native_unstructured.metadata, native_unstructured.Unstructured),
+          'documenso': (native_documenso.metadata, native_documenso.Documenso)}
 
 
 class Session:
@@ -21,6 +23,7 @@ class Session:
         self.cleanup = {}
         self.database = None
         self.document = None
+        self.documenso = None
 
     def catalog(self):
         return {**self.twins.catalog(), **{name:describe() for name,(describe, _) in NATIVE.items()}}
@@ -37,6 +40,8 @@ class Session:
                 instance.rpc = self.database
             if name=='unstructured':
                 instance.rpc = self.document
+            if name=='documenso':
+                instance.rpc = self.documenso
             self.adapters[name] = instance
             instance.begin(seed[name])
         return session

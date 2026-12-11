@@ -116,6 +116,86 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(describe()['routes'],len(spec['routes']))
             self.assertNotIn(key,json.loads((base/'hosted.json').read_bytes()))
 
+    def test_disconnected_response_replays_result_without_repeating_write(self):
+        from vm import vm
+        from http.client import RemoteDisconnected
+        job=server.Job('owner')
+        seen=[]
+        def respond(request,timeout):
+            seen.append(request.data)
+            answer=job.exchange(request.data)
+            if len(seen)==1:
+                raise RemoteDisconnected()
+            return io.BytesIO(json.dumps(answer).encode())
+        with patch.object(job.twins,'call',return_value=[201,{'id':'created'},{}]) as write, \
+                patch.object(vm,'CONTROL',dict(url='https://test.invalid/',token='synthetic')), \
+                patch.object(vm,'urlopen',side_effect=respond):
+            self.assertEqual(vm.cloud('call',service='store',method='POST')[0],201)
+            self.assertEqual(seen[0],seen[1])
+            write.assert_called_once()
+            self.assertEqual(job.audit['replayed_responses'],1)
+            with self.assertRaises(ValueError):
+                job.exchange(seen[0].replace(b'POST',b'GET'))
+            vm.cloud('call',service='store',method='POST')
+            self.assertEqual(write.call_count,2)
+            with self.assertRaises(ValueError):
+                job.exchange(seen[0])
+
+    def test_uncertain_provider_operation_cannot_be_reexecuted(self):
+        job=server.Job('owner')
+        with patch.object(job,'dispatch',side_effect=RuntimeError('lost outcome')) as provider:
+            with self.assertRaises(RuntimeError):
+                job.exchange(b'{"sequence":1}')
+            for raw in [b'{"sequence":1}',b'{"sequence":2}',b'{}',b'{"sequence":true}']:
+                with self.assertRaises(ValueError): job.exchange(raw)
+            provider.assert_called_once()
+
+    def test_documenso_draft_boundaries_and_evidence(self):
+        from native_documenso import Documenso, draft, pdf
+        from unittest.mock import Mock
+        doc=Documenso()
+        doc.rpc=Mock(return_value={'status':200,'data':{'id':'envelope_1'}})
+        def send(path,data=None,mime='application/json',method='POST'):
+            raw=data if isinstance(data,bytes) else json.dumps(data).encode() if data is not None else b''
+            return doc.call(dict(method=method,path='/api/v2/'+path,mime=mime,
+                                 body=base64.b64encode(raw).decode()))[0]
+        for path in ('envelope/distribute','envelope/duplicate','envelope/../webhook','//external','folder/delete?x=2'):
+            self.assertEqual(send(path,{}),422)
+        self.assertEqual(send('folder?type=A&type=B',method='GET'),422)
+        self.assertEqual(send('folder/create',b'{"name":"a","name":"b"}'),422)
+        self.assertEqual(send('envelope/recipient/update-many',dict(envelopeId='e',data=[dict(id=1,email='user@example.com')])),422)
+        payload=dict(title='Contract',type='DOCUMENT')
+        for raw,mime in (draft(dict(payload,recipients=[dict(role='SIGNER',email='user@example.com')])),
+                         draft(payload,b'%PDF-1.7'+b'a'*32768),draft(payload,b'bad'),draft(payload,filename='../x.pdf')):
+            self.assertEqual(send('envelope/create',raw,mime),422)
+        doc.rpc.assert_not_called()
+        self.assertEqual(send('envelope/create',*draft(payload)),200)
+        entry=doc.events[-1]['entry']
+        self.assertEqual(entry['body']['files'][0]['sha256'],hashlib.sha256(pdf()).hexdigest())
+        self.assertNotIn('JVBER',json.dumps(entry))
+        self.assertNotIn('%PDF-',json.dumps(entry))
+        doc.rpc.return_value={'removed':False}
+        with self.assertRaises(RuntimeError): doc.destroy()
+        doc.rpc.return_value={'removed':True}
+        self.assertTrue(doc.destroy()['removed'])
+
+    def test_documenso_data_only_seeds_use_assigned_folder_ids(self):
+        from native_documenso import Documenso, upload
+        from unittest.mock import Mock
+        doc=Documenso()
+        rows={'folders':[{'name':'Test','id':'folder_ref'}],
+              'templates':[{'title':'T','folderId':'folder_ref','recipients':[{'name':'Client','role':'SIGNER','email':''}]}]}
+        doc.rpc=Mock(side_effect=[dict(status=200,data=dict(id='official_id')),dict(status=200,data=dict(id='env')),
+                                  dict(folders=[],envelopes=[])])
+        doc.begin(rows)
+        data=doc.rpc.call_args_list[1].args[0]
+        parsed,_=upload(data['mime'],base64.b64decode(data['body']))
+        self.assertEqual(parsed['payload']['folderId'],'official_id')
+        self.assertEqual(parsed['payload']['type'],'TEMPLATE')
+        self.assertEqual(rows['templates'][0]['folderId'],'folder_ref')
+        for bad in ({'webhooks':[]},{'folders':[{}]*6},{'documents':[{'status':'COMPLETED'}]}):
+            with self.assertRaises(ValueError): doc.begin(bad)
+
     def test_native_document_lifecycle_and_default_sdk_fields(self):
         from native_unstructured import Unstructured, VERSION
         from unittest.mock import Mock
