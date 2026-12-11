@@ -74,7 +74,7 @@ def provider(name, data):
     if name=='slack' and path.startswith('/api/'):
         path = path[4:]
     extra = {}
-    if 'idempotency-key' in headers and name in ('stripe', 'loops'):
+    if 'idempotency-key' in headers and name in ('stripe', 'loops', 'resend'):
         extra['idempotency'] = headers['idempotency-key']
     if name == 'dropbox' and 'dropbox-api-arg' in headers:
         extra['dropbox_arg'] = headers['dropbox-api-arg']

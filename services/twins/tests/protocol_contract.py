@@ -586,3 +586,38 @@ def linear(call):
     query('query { issueUpdate(id:"ENG-2",input:{priority:1}){success} }',fail=True)
     query('{ issue(id:"ENG-2") { ...Loop } } fragment Loop on Issue { ...Loop }',fail=True)
     assert query('{issue(id:"ENG-2"){priority}}')["issue"]["priority"]==3
+
+
+def resend(call):
+    def api(verb,path,data=None,status=200,key=None):
+        return call("resend",verb,path,status,data,idem=key)
+    payload={"from":"Example <onboarding@resend.dev>","to":"delivered@resend.dev","text":"Hello","subject":"Example"}
+    msg=api("POST","/emails",payload,key="synthetic")
+    assert api("POST","/emails",payload,key="synthetic")==msg
+    assert api("POST","/emails",dict(payload,subject="changed"),409,"synthetic")["name"]=="invalid_idempotent_request"
+    assert api("GET","/emails/"+msg["id"])["last_event"]=="delivered"
+    api("POST","/emails/batch",[payload,dict(payload,to="invalid")],422)
+    assert len(api("GET","/emails")["data"])==1
+    batch=api("POST","/emails/batch",[dict(payload,to="bounced+1@resend.dev"),dict(payload,to="complained@resend.dev")])
+    assert [api("GET","/emails/"+v["id"])["last_event"] for v in batch["data"]]==["bounced","complained"]
+    first=api("GET","/emails?limit=2")
+    assert first["has_more"] and api("GET","/emails?after="+first["data"][-1]["id"])["data"][0]["id"]==msg["id"]
+    domain=api("POST","/domains",{"name":"example.test","status":"verified"})["id"]
+    api("POST","/domains/"+domain+"/verify",{})
+    assert api("GET","/domains/"+domain)["status"]=="pending"
+    api("POST","/emails",{**payload,"from":"test@example.test"},403)
+    api("POST","/emails",dict(payload,attachments=[{"path":"https://invalid.test"}]),422)
+    seg=api("POST","/segments",{"name":"Demo"})["id"]
+    topic=api("POST","/topics",{"name":"Changes","default_subscription":"opt_in"})["id"]
+    api("POST","/contact-properties",{"key":"seats","type":"number"})
+    person=api("POST","/contacts",{"email":"reader@example.test","properties":{"seats":2}})["id"]
+    api("PATCH","/contacts/"+person,{"properties":{"seats":"two"}},422)
+    assert api("GET","/contacts/reader%40example.test")["properties"]=={"seats":{"value":2,"type":"number"}}
+    api("POST","/contacts/"+person+"/segments/"+seg,{})
+    assert api("GET","/segments/"+seg+"/contacts")["data"][0]["id"]==person
+    api("PATCH","/contacts/"+person+"/topics",[{"id":topic,"subscription":"opt_out"}])
+    assert api("GET","/contacts/"+person+"/topics")["data"][0]["subscription"]=="opt_out"
+    api("DELETE","/contacts/"+person+"/segments/"+seg)
+    assert api("GET","/segments/"+seg+"/contacts")["data"]==[]
+    api("DELETE","/contacts/"+person)
+    api("GET","/contacts/"+person,status=404)

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox, linear, linear_seed
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox, linear, linear_seed, resend
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -96,6 +96,7 @@ def run():
         excel(provider,linked=True)
         dropbox(provider)
         linear(provider)
+        resend(provider)
         def drive(method, path="", data=None, status=200):
             return provider("google-drive", method, "/drive/v3/files"+path, status, data)
         listed = drive("GET", "?fields=files(id,mimeType,name)")["files"]

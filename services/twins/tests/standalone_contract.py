@@ -4,14 +4,14 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox, linear, linear_seed
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox, linear, linear_seed, resend
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive", "excel", "dropbox", "linear"):
+for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive", "excel", "dropbox", "linear", "resend"):
     config = json.loads((assets / (name+".json")).read_bytes())
     if name=="linear":
         config["collections"].update(linear_seed())
@@ -51,6 +51,8 @@ onedrive(call)
 excel(call)
 dropbox(call)
 linear(call)
+resend(call)
+assert all(not item["headers"] for item in services["resend"].ledger)
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 

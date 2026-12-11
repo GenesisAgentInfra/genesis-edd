@@ -129,7 +129,7 @@ async def provider(req):
     except (UnicodeError, ValueError) as exc:
         raise Problem(400, "invalid request encoding") from exc
     name = params["name"]
-    retry_key = req.headers.get("idempotency-key") if name == "loops" else None
+    retry_key = req.headers.get("idempotency-key") if name in ("loops","resend") else None
     session = req.headers.get("workbook-session-id") if name == "excel" else None
     dropbox_arg = req.headers.get("dropbox-api-arg") if name == "dropbox" else None
     def invoke(states):

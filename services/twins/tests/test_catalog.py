@@ -23,6 +23,33 @@ class CatalogTest(unittest.TestCase):
         self.assertNotIn("headers", event)
         self.assertEqual(new["collections"]["messages"][0]["text"], "first")
 
+    def test_mail_suppression_and_opt_out_are_independent_of_transactional_retries(self):
+        seed={"segments":[{"id":"s","name":"Demo"}],"topics":[{"id":"t","name":"News"}],
+              "contacts":[{"email":"a@example.test","segments":["s"]},
+                          {"email":"b@example.test","segments":["s"],"unsubscribed":True},
+                          {"email":"c@example.test","segments":["s"],"topics":[{"id":"t","subscription":"opt_out"}]}],
+              "suppressions":[{"email":"blocked@example.test"}],
+              "webhooks":[{"endpoint":"https://example.test/mail","events":["email.delivered","email.suppressed"]}]}
+        original=self.catalog.baseline("resend",seed)
+        state=original
+        def post(path,body,key=None,expected=200):
+            nonlocal state
+            state,event,(code,result,_) = self.catalog.call("resend",state,"POST",path,"application/json",
+                                                          json.dumps(body).encode(),retry_key=key)
+            self.assertEqual(code,expected,result)
+            return result,event["operation"]
+        mail={"from":"onboarding@resend.dev","subject":"Hello","text":"News"}
+        broadcast,_=post("/broadcasts",dict(mail,segment_id="s",topic_id="t"))
+        post("/broadcasts/"+broadcast["id"]+"/send",{})
+        self.assertEqual([m["to"] for m in state["collections"]["emails"]],[["a@example.test"]])
+        response,_=post("/emails",dict(mail,to="blocked@example.test"),"one")
+        self.assertEqual(post("/emails",dict(mail,to="blocked@example.test"),"one"),(response,None))
+        post("/emails",dict(mail,to="other@example.test"),"one",409)
+        self.assertEqual([e["type"] for e in state["collections"]["notifications"]],["email.delivered","email.suppressed"])
+        self.assertTrue(all(not e["delivered"] for e in state["collections"]["notifications"]))
+        self.assertEqual(original["collections"]["emails"],[])
+        self.assertEqual(len(state["collections"]["emails"]),2)
+
     def test_prepared_presentation_is_initial_state_and_not_an_agent_write(self):
         request = {"createSlide":{"objectId":"start","slideLayoutReference":{"predefinedLayout":"TITLE_AND_BODY"}}}
         seed = {"presentations":[{"title":"Example","requests":[request]}]}

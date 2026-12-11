@@ -67,6 +67,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
   'write-eval/assets/protocols/onedrive.py': ['sha256:72b1c175b9f08f13add108d2c74f08451bdb54c455a6ae1839c5843fedcc093a'],
   'write-eval/assets/hosted.json': [
+    'sha256:64764305ff6a7525af6402c961c7ab4f464de4cbffde337018b361e27dddbc3f',
     'sha256:f687c7bdcfa49ab19269e65054cc095de8fef6eb8f3f24502d60fdabd8663714',
     'sha256:47b9b076d9754d0a832fad4d7828afeb44f3cafa842b686cd00475160985d04d',
     'sha256:6cd2c2f14b8c4f7868ca7ebb4bbcf82de27e90b68f33acde2377735dd81d51db',

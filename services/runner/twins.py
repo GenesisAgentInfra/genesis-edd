@@ -87,11 +87,11 @@ class Twins:
             raise ValueError('Body exceeds 64 KiB')
         path = self.record['services'][req['service']]['base_path']+route
         options = {}
-        if req['service'] == 'loops' and 'idempotency' in req:
+        if req['service'] in ('loops','resend') and 'idempotency' in req:
             key = req['idempotency']
             # Never forward the caller's raw header. An invalid key must still
             # reach the engine as an invalid value for an auditable rejection.
-            valid = isinstance(key,str) and 0 < len(key) <= 100 and key.isascii() and key.isprintable()
+            valid = isinstance(key,str) and 0 < len(key) <= (256 if req['service']=='resend' else 100) and key.isascii() and key.isprintable()
             options['retry_digest'] = hashlib.sha256(key.encode()).hexdigest() if valid else ''
         if req['service'] == 'excel' and 'workbook_session' in req:
             key = req['workbook_session']

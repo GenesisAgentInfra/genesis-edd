@@ -358,7 +358,7 @@ class RunnerTests(unittest.TestCase):
         second.destroy.assert_called_once()
         cleanup.assert_called_once()
 
-    def test_only_loops_receives_a_digest_not_the_original_header(self):
+    def test_retryable_services_receive_only_the_idempotency_digest(self):
         twins = Twins()
         twins.record = {'services':{'loops':{'base_path':'/loops'},'slack':{'base_path':'/slack'}},'agent_token':'agent'}
         req = dict(service='loops',path='/api/v1/events/send',method='POST',body='e30=',mime='application/json',
@@ -367,6 +367,11 @@ class RunnerTests(unittest.TestCase):
             twins.call(req)
             self.assertEqual(send.call_args.kwargs, {'retry_digest':hashlib.sha256(b'private-value').hexdigest()})
             self.assertNotIn('private-value',str(send.call_args))
+            twins.record['services']['resend']={'base_path':'/resend'}
+            twins.call(dict(req,service='resend',path='/emails',idempotency='a'*256))
+            self.assertEqual(send.call_args.kwargs,{'retry_digest':hashlib.sha256(b'a'*256).hexdigest()})
+            twins.call(dict(req,service='resend',path='/emails',idempotency='a'*257))
+            self.assertEqual(send.call_args.kwargs,{'retry_digest':''})
             twins.call(dict(req,service='slack'))
             self.assertFalse(send.call_args.kwargs)
 

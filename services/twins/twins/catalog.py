@@ -83,7 +83,7 @@ class Catalog:
         # A provider may accept several SDK-specific spellings of its credential.
         headers = {k: v[0] if isinstance(v, list) else v for k, v in definition.get("headers", {}).items()}
         headers["content-type"] = content_type
-        if name == "loops" and retry_key is not None:
+        if name in ("loops","resend") and retry_key is not None:
             headers["idempotency-key"] = retry_key
         if name == "excel" and workbook_session is not None:
             headers["workbook-session-id"] = workbook_session
