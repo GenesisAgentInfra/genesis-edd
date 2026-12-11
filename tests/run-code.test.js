@@ -65,7 +65,7 @@ test('a head run in a new project with only an unavailable baseline records that
   assert.equal(base.status, 0, base.stderr);
   setResults(repo, AFTER);
   commit(repo, 'Add a first implementation');
-  const head = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const head = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(head.status, 0, head.stderr);
   assert.deepEqual(baseRuns(head.json.directory), { run: base.json.run_id, compare: base.json.run_id, baseline: null, compareBaseline: null });
 });
@@ -214,7 +214,7 @@ test('while a loop runs, a baseline that executes on changed code is refused wit
   setResults(repo, AFTER);
   assert.throws(() => startRun(repo, CHANGE, { baseline: true }), refusedWith('baseline_after_change'));
   assert.throws(() => startRun(repo, CHANGE, { baseline: true, expect }), refusedWith('baseline_after_change'));
-  const uncommitted = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  const uncommitted = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline']);
   assert.equal(uncommitted.status, 1, uncommitted.stdout);
   assert.equal(uncommitted.json.code, 'RUN_INPUT_BLOCKED');
   assert.ok(uncommitted.json.gaps.some((gap) => gap.code === 'baseline_after_change'), JSON.stringify(uncommitted.json));
@@ -222,7 +222,7 @@ test('while a loop runs, a baseline that executes on changed code is refused wit
   // The same change, committed.
   commit(repo);
   assert.throws(() => startRun(repo, CHANGE, { baseline: true }), refusedWith('baseline_after_change'));
-  const committed = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline', '--expect', expect]);
+  const committed = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline', '--expect', expect]);
   assert.equal(committed.status, 1, committed.stdout);
   assert.equal(committed.json.code, 'RUN_INPUT_BLOCKED');
   assert.ok(committed.json.gaps.some((gap) => gap.code === 'baseline_after_change'), JSON.stringify(committed.json));
@@ -261,7 +261,7 @@ test('while a loop runs, a baseline on the starting code is allowed and warns th
 
   // Right after loop start; an --expect file under .genesis/ is not a code change.
   const expect = writeExpectations(repo, { [`${FAILURE}/c1`]: 'fail', [`${SUCCESS}/c1`]: 'pass', [`${SUCCESS}/c2`]: 'pass' });
-  const again = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline', '--expect', expect]);
+  const again = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline', '--expect', expect]);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(again.json.is_baseline, true);
   assert.ok(keepsBaselineWarning(again.json.warnings), JSON.stringify(again.json.warnings));
@@ -309,7 +309,7 @@ test('once the loop baseline folder is gone the loop has ended, and head runs ar
     assertGapShape(error.gaps[0], { owner: 'user', layer: 'loop', reason: 'baseline_missing' });
     return true;
   });
-  const refusal = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const refusal = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(refusal.status, 1, refusal.stdout);
   assert.equal(refusal.json.code, 'RUN_INPUT_BLOCKED');
   assert.ok(refusal.json.gaps.some((gap) => gap.code === 'change_locked' && gap.reason === 'baseline_missing'), JSON.stringify(refusal.json));
@@ -334,7 +334,7 @@ test('a baseline that runs records an expectation for every declared check, incl
   assert.equal(typeof byKey[`${SUCCESS}/c1`].reason, 'string');
 
   // Without --expect every declared check is expected 'any'.
-  const plain = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  const plain = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline']);
   assert.equal(plain.status, 0, plain.stderr);
   assert.deepEqual(expectationRows(readRecord(plain.json.directory).run), [[FAILURE, 'c1', 'any'], [SUCCESS, 'c1', 'any'], [SUCCESS, 'c2', 'any']]);
 
@@ -577,7 +577,7 @@ test('code edited while a run executes makes it neither a baseline nor a pass, a
 
   setResults(repo, AFTER);
   harborThen(t, EDIT_DURING_RUN);
-  const head = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const head = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(head.status, 0, head.stderr);
   assert.equal(head.json.execution_status, 'completed');
   assert.deepEqual(head.json.compare, tally({ holds: 3 }));
@@ -788,7 +788,7 @@ test('a head run with no ready package is refused with no_runnable_case, which w
     assert.match(error.message, /^No package is ready to run\. Waiting: submit-failure-s1 \(/);
     return true;
   });
-  const refusal = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const refusal = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(refusal.status, 1);
   assert.deepEqual(refusal.json.gaps.map((gap) => gap.code), ['no_runnable_case']);
   assertNoRoutes(refusal.json, 'refusal');
@@ -830,7 +830,7 @@ test('a trial result.json that cannot be read is an execution error with its rea
     const file = path.join(logs, 'harbor', 'trial-1', 'result.json');
     writeFileSync(file, readFileSync(file, 'utf8').slice(0, 20));
   }`);
-  const run = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const run = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(run.status, 1, run.stderr);
   assert.equal(run.json.execution_status, 'error');
   assert.equal(run.json.verdict, 'unverified');

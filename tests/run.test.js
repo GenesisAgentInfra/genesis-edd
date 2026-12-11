@@ -30,7 +30,7 @@ test('a head run is refused until a baseline is recorded, and workflow status pr
   assert.deepEqual(runIds(runs), []);
   assert.equal(tools.runs().length, calls);
 
-  const refusal = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const refusal = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(refusal.status, 1);
   assert.equal(refusal.json.code, 'RUN_INPUT_BLOCKED');
   assert.deepEqual(refusal.json.gaps.map((gap) => gap.code), ['baseline_missing']);
@@ -50,7 +50,7 @@ test('a head run is refused until a baseline is recorded, and workflow status pr
 
 test('a baseline attempt that errored does not count: head runs are still refused, the gap says why, and a baseline is still wanted', (t) => {
   const { repo, runs } = readyProject(t, { results: { ...BEFORE, [SUCCESS]: 'error' } });
-  const attempt = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  const attempt = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline']);
   assert.equal(attempt.status, 1, attempt.stderr);
   assert.equal(attempt.json.execution_status, 'error');
   assert.equal(attempt.json.is_baseline, false);
@@ -69,7 +69,7 @@ test('a baseline attempt that errored does not count: head runs are still refuse
     assert.ok(gap.message.includes(`the last base attempt, ${attempt.json.run_id}, gives none because it did not complete (error)`), gap.message);
     return true;
   });
-  const head = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const head = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(head.status, 1);
   assert.deepEqual(head.json.gaps.map((gap) => gap.code), ['baseline_missing']);
   assert.deepEqual(runIds(runs), [attempt.json.run_id]);
@@ -85,7 +85,7 @@ test('a baseline attempt that errored does not count: head runs are still refuse
 test('a baseline with no runnable package is blocked, executes nothing and does not count', (t) => {
   const { repo, tools } = readyProject(t, { unconnected: [FAILURE, SUCCESS] });
   assert.deepEqual(tools.calls(), []);
-  const base = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  const base = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline']);
   assert.equal(base.status, 1, base.stderr);
   assert.equal(base.json.execution_status, 'blocked');
   assert.equal(base.json.is_baseline, false);
@@ -218,7 +218,7 @@ test('--expect is refused unless it names declared checks with pass, fail or any
   assert.throws(() => startRun(repo, CHANGE, { baseline: true, expect: object }), /--expect needs a JSON array/);
 
   const expect = writeExpectations(repo, { [`${FAILURE}/c9`]: 'fail' });
-  const refusal = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline', '--expect', expect]);
+  const refusal = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline', '--expect', expect]);
   assert.equal(refusal.status, 1);
   assert.match(refusal.json.error, /--expect needs a JSON array/);
   assert.deepEqual(runIds(runs), []);
@@ -240,7 +240,7 @@ test('--expect, --unavailable, --trial and --all-packages are refused on the wro
   assert.throws(() => startRun(repo, CHANGE, { baseline: true, allPackages: true }), /--all-packages belongs to a head run/);
 
   for (const args of [['--expect', expect], ['--unavailable', 'no_implementation'], ['--baseline', '--all-packages']]) {
-    const result = cli(['run', 'start', CHANGE, '--repo', repo, ...args]);
+    const result = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, ...args]);
     assert.equal(result.status, 1, args.join(' '));
     assert.match(result.json.error, /belongs to/);
   }
@@ -320,7 +320,7 @@ test('a failing head check is violated and fails the run whatever reward the ver
   startRun(repo, CHANGE, { baseline: true });
   // The verifier claims reward 1 although its gating check failed.
   setResults(repo, { [FAILURE]: { c1: 'fail', $reward: 1 }, [SUCCESS]: { c1: 'pass', c2: 'missing' } });
-  const run = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const run = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.json.execution_status, 'completed');
   assert.equal(run.json.verdict, 'fail');
@@ -495,12 +495,12 @@ test('--case runs only the named packages, lists the others as not_selected and 
 
   // A partial run can still prove a failure.
   setResults(repo, BEFORE);
-  const failing = cli(['run', 'start', CHANGE, '--repo', repo, '--case', FAILURE]);
+  const failing = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--case', FAILURE]);
   assert.equal(failing.status, 0, failing.stderr);
   assert.equal(failing.json.scope, 'partial');
   assert.equal(failing.json.verdict, 'fail');
 
-  const unknown = cli(['run', 'start', CHANGE, '--repo', repo, '--case', 'no-such-package']);
+  const unknown = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--case', 'no-such-package']);
   assert.equal(unknown.status, 1);
   assert.match(unknown.json.error, /No package named no-such-package/);
 });
@@ -576,7 +576,7 @@ test('the baseline\'s --attempts runs each package with a live dependency N time
 test('run start --result returns the evidence and raw Harbor artifact for each case in the same trial', (t) => {
   const { repo, tools, runs } = readyProject(t);
   const before = tools.runs().length;
-  const response = cli(['run', 'start', CHANGE, '--trial', '--result', '--repo', repo]);
+  const response = cli(['run', 'start', CHANGE, '--env', 'docker', '--trial', '--result', '--repo', repo]);
   assert.equal(response.status, 0, response.stderr);
   const run = response.json;
   assert.equal(run.side, 'trial');
@@ -612,7 +612,7 @@ test('an attempt without a trial result is an execution error and the CLI exits 
   assert.deepEqual(runIds(runs), []);
   startRun(repo, CHANGE, { baseline: true, attempts: 2 });
   setResults(repo, { [FAILURE]: [{ c1: 'pass' }, 'error'] });
-  const run = cli(['run', 'start', CHANGE, '--repo', repo, '--attempts', '2', '--result']);
+  const run = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--attempts', '2', '--result']);
   assert.equal(run.status, 1, run.stderr);
   const incomplete = run.json.cases.find((item) => item.id === FAILURE);
   assert.equal(incomplete.business_verdict, 'unknown');
@@ -632,7 +632,7 @@ test('an attempt without a trial result is an execution error and the CLI exits 
   for (const attempts of [0, -1, 1.5]) {
     assert.throws(() => startRun(repo, CHANGE, { attempts }), /--attempts is a whole number of 1 or more/, String(attempts));
   }
-  const words = cli(['run', 'start', CHANGE, '--repo', repo, '--attempts', 'two']);
+  const words = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--attempts', 'two']);
   assert.equal(words.status, 1);
   assert.match(words.json.error, /--attempts is a whole number/);
   assert.deepEqual(runIds(runs), before);
@@ -655,7 +655,7 @@ test('an exception in a trial is an execution error, not a business failure', (t
   const { repo } = readyProject(t, { live: [FAILURE], attempts: 2 });
   startRun(repo, CHANGE, { baseline: true, attempts: 2 });
   setResults(repo, { ...AFTER, [FAILURE]: 'exception' });
-  const run = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const run = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(run.status, 1, run.stderr);
   assert.equal(run.json.execution_status, 'error');
   assert.equal(run.json.verdict, 'unverified');
@@ -820,7 +820,7 @@ test('Docker not running or Harbor missing blocks a run with the matching gaps a
   assert.notDeepEqual(status.suggestion?.command?.slice(0, 2), ['run', 'start'], JSON.stringify(status.suggestion));
 
   tools.harbor(false);
-  const both = cli(['run', 'start', CHANGE, '--repo', repo, '--baseline']);
+  const both = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--baseline']);
   assert.equal(both.status, 1);
   assert.equal(both.json.code, 'RUN_INPUT_BLOCKED');
   assert.deepEqual(both.json.gaps.map((gap) => gap.code), ['harbor_missing', 'docker_unavailable']);
@@ -840,7 +840,7 @@ test('Docker not running or Harbor missing blocks a run with the matching gaps a
   tools.docker(false);
   setResults(repo, AFTER);
   assert.throws(() => startRun(repo, CHANGE), refused('docker_unavailable'));
-  const head = cli(['run', 'start', CHANGE, '--repo', repo]);
+  const head = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo]);
   assert.equal(head.status, 1);
   assert.deepEqual(head.json.gaps.map((gap) => gap.code), ['docker_unavailable']);
   assert.deepEqual(runIds(runs), [base.run_id]);

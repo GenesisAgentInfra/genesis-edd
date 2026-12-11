@@ -558,6 +558,9 @@ test('eval confirm on the command line exits 1 with its gaps, and a .gitignore r
   writeReview(repo, (answers) => { answers.lines[0].verdict = 'faithful'; });
   const done = cli(['eval', 'confirm', CHANGE, '--repo', repo, '--verdicts', reviewFile(repo, CHANGE), '--by', 'Dana', '--ref', 'thread 1', '--max-iterations', '3', '--max-minutes', '20']);
   assert.equal(done.status, 0, done.stderr);
+  assert.equal(done.json.next_run.by, 'user');
+  assert.deepEqual(done.json.next_run.options.map(({ env }) => env), ['docker', 'instabox']);
+  assert.equal(refused.json.next_run, undefined);
   // --max-minutes counts run minutes: the Docker time of the runs.
   assert.deepEqual(done.json.summary.run_plan.budget, { iterations: 3, minutes: null, run_minutes: 20 });
   assertNoRoutes(refused.json.gaps, 'gaps');

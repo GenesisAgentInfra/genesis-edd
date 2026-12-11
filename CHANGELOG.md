@@ -3,6 +3,10 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.16.0
+
+After write-eval, choose where to run the sealed package: local Docker or the hosted InstaBox runner. For unattended commands pass `--env docker` or `--env instabox` explicitly. A run without a selection exits 2 with both options and starts nothing. Fixture proofs still run locally.
+
 ## 0.15.0
 
 Local Docker remains the default for evals. Select `--env instabox` to run in an isolated hosted machine and collect evidence from the run-scoped Twins service. Hosted runs collect results before releasing their machines.

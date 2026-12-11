@@ -162,7 +162,7 @@ EDD authoring workspace with the same frozen change, its parallel start
 record and the toolchain. When a role
 finishes, the host copies only its outputs into the orchestration checkout and
 submits its receipt. Reuse the dispatch digest for both receipts. When either
-receipt returns `ready_to_run`, let B run the sealed eval on that candidate.
+receipt returns `ready_to_run`, the host shows the two `next_run` options and waits for the user to choose local Docker or cloud InstaBox. Reuse an explicit selection for this run. Give B the selected command to run the sealed eval on that candidate.
 The CLI records state. The host launches and resumes the workers.
 
 - Only `spec confirm` records a confirmation: it writes `state: confirmed`

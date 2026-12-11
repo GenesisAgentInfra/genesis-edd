@@ -105,7 +105,7 @@ test('a trial that calls a model before any checks confirmation needs the user\'
   assert.equal(tools.runs().length, calls);
   assert.deepEqual(runIds(runs), []);
 
-  const trial = cli(['run', 'start', CHANGE, '--repo', repo, '--trial', ...APPROVAL_FLAGS]);
+  const trial = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--trial', ...APPROVAL_FLAGS]);
   assert.equal(trial.status, 0, trial.stderr);
   assert.deepEqual([trial.json.cost_approval.by, trial.json.cost_approval.ref], [USER, REF]);
   const recorded = readRecord(trial.json.directory).run;
@@ -340,7 +340,7 @@ test('a baseline on the code the user accepted for this export is refused with c
   const clone = scratch(t, 'genesis-edd-fresh-clone-');
   git(clone, ['clone', '-q', repo, '.']);
   assert.ok(!existsSync(path.join(clone, '.genesis/edd', CHANGE, 'runs')) && !existsSync(path.join(clone, '.genesis/edd', CHANGE, 'loop.json')));
-  const refusal = cli(['run', 'start', CHANGE, '--repo', clone, '--baseline']);
+  const refusal = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', clone, '--baseline']);
   assert.equal(refusal.status, 1, refusal.stdout);
   assert.deepEqual(refusal.json.gaps.map((gap) => gap.code), ['code_holds_accepted_change']);
   assertNoRoutes(refusal.json, 'refusal');

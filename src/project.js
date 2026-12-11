@@ -52,6 +52,7 @@ const RUNTIME = 'scripts/runtime.json';
 const PREVIOUS_SCHEMA_HASHES = [LEGACY_SCHEMA_HASH, 'sha256:196585c6747f342958a2ebf70b2e29b312664302c0d79e6b15f658b549a2371b',
   'sha256:2ca194edb19cc4fc87b9d6ef6c58b31f9b75ce49bdde17b970697182d70f89fc', 'sha256:49dafa3760a7df72b9ea34ae9f5eb2479b1f04d7b807146799f2cf35da07743d'];
 const PREVIOUS_SKILL_HASHES = {
+  'write-eval/scripts/finish.mjs': ['sha256:bae03c4f9d7f58043e9b0acf9487bc8c5c48004f4b30c2f4c985164015cbea3a'],
   'run-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'write-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'loop-and-implement/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
@@ -64,6 +65,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:db32e2fbf9bf90d3db79da9fd5cdabfa5f540b4c9f71a8a1e97e6b75739d91fd',
   ],
   'agent-spec/SKILL.md': [
+    'sha256:a3d9d703879b13f1bd5ef04f31eb61c78dd5b053317d2760f54564424e4ae845',
     'sha256:b75bf1927a605b1f31206c889ce5ac651375a08af33a833b70994be24ab3735e',
     'sha256:d80af66e6a393e4673743a7b19754d5da6464dfd0c6e18ce3aab0749ba108175',
     'sha256:8835e97b8ea4ba4e0598f2c29ee1f3a4d147a64d44b5b61ef010bd26c8891836',
@@ -104,6 +106,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:fccef6050736924d6b808227c427b79d11ee725dcaa55e4a65885963ee0e5697',
   ],
   'write-eval/SKILL.md': [
+    'sha256:1f6e2695f4eebfe730b153f6145c162479f941b3b707346af333337bc2c6a90c',
     'sha256:586ab2f926787018e9239a3ab2d2b2bd1f7c68d72c12a3f290d8a7ce77b592bb',
     'sha256:1d9f5775a02ba0f60a924b4386e9c45c5e0bf90606740d538b1f567446d41e43',
     'sha256:18f6c16b6b3bf6c0dcf62f2430d1be879cffd54a087d006a3a52c2ea7a139e07',
@@ -136,6 +139,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:bc571913cb181720cbd34a344ba6228072740c3f59aff181c2f95e3bbb81b5e4',
   ],
   'run-eval/references/runs.md': [
+    'sha256:8231eed9c096d397fc01c782d9e41e0f284b81f7419de13c1c7afe13113d58cf',
     'sha256:6613a9e8b45086195bdaa8a9b9fb6e2a1a26b76f80355f3a2aba7de1f903ec85',
     'sha256:f69c5b67e0aa50584a8d500a48fe27d86015b6023fb8845f0edeb869f3071238',
     'sha256:929d6a115845eafc094f3fe9c2622bfd7a45da22d80005d95a10b22d6cfa9a0f',
@@ -145,6 +149,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:bbdeb88a8ed9b5e54fb25aaff3c8fcb6970f80625c2442e1621a3e0fb10e51ed',
   ],
   'run-eval/SKILL.md': [
+    'sha256:8fddec75515f022b89f80a6554ea3478ce3edd2e4060fee05aeb5979f169a526',
     'sha256:54ca5a6953b8928c332358907406c73be79ffd94f6965b4980d8833496678dba',
     'sha256:2b5c57e6e90a58a57912b5dbe5d8cd7ae60720308906674334b8f3347104e310',
     'sha256:cdaaaf6693a96c53e057a077829c8ef6f99b29ba61b36eadf5a3df9121835951',
@@ -226,6 +231,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:36f276b1f48e7688a87b0d1b22206cbf14442e4b3b1473cf4a39ce15b170e5cf',
   ],
   'loop-and-implement/SKILL.md': [
+    'sha256:edfdebe6731a36f54715d8505c0f6340b9e879ddf723d8182b1f0bdab5e7dbb5',
     'sha256:23ac13c23c3ac1e97410de89b3bd32db8b2e317c34372baa480c93919f7f79a1',
     'sha256:e084307e3e17c1dfd7c2a6c79c81de39232d28dd81ec4633f963300c92534490',
     'sha256:f6d465429f1ba6b352a61a3b26bd35be1e5ee9f2203dd207f24b2a89a4fe69dc',

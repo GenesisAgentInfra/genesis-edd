@@ -66,7 +66,9 @@ test('workflow status gives the facts and every allowed action: loop start waits
   assert.equal(actionOf(running, 'loop', 'start'), undefined);
   assert.equal(actionOf(running, 'run', 'start', '--baseline'), undefined);
   assert.deepEqual([headRunAction(running).allowed, headRunAction(running).in_loop, headRunAction(running).spends], [true, true, 'loop_budget']);
-  assert.deepEqual(running.suggestion.command, runCommand(repo));
+  assert.equal(running.suggestion.decision, 'run_environment');
+  assert.deepEqual(running.suggestion.options.map(({ command }) => command),
+    ['docker', 'instabox'].map((env) => [...runCommand(repo), '--env', env]));
   assert.deepEqual(allowedActions(running), allowedActions(readStatus(['workflow', 'status', CHANGE, '--repo', repo])));
 });
 

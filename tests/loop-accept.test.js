@@ -381,8 +381,12 @@ test('workflow status offers the baseline with --expect and baseline-expectation
   assert.deepEqual(base.command, ['run', 'start', CHANGE, '--repo', repo, '--baseline', '--expect', EXPECTATIONS]);
   assert.equal(status.layers.baseline.expectations_file, true);
   assert.deepEqual(status.suggestion.command, base.command);
-  // From the project folder, the command works as given.
-  const ran = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), ...base.command], { cwd: repo, encoding: 'utf8', env: process.env });
+  // The host offers this same baseline with a concrete backend selected.
+  const offered = cli(['workflow', 'status', CHANGE, '--repo', repo]).json.suggestion;
+  assert.equal(offered.decision, 'run_environment');
+  const local = offered.options.find((item) => item.env === 'docker').command;
+  assert.deepEqual(local, [...base.command, '--env', 'docker']);
+  const ran = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), ...local], { cwd: repo, encoding: 'utf8', env: process.env });
   assert.equal(ran.status, 0, ran.stderr);
   assert.deepEqual(JSON.parse(ran.stdout).baseline_mismatch, []);
 });
@@ -390,7 +394,7 @@ test('workflow status offers the baseline with --expect and baseline-expectation
 test('the baseline command workflow status offers works from any working directory', (t) => {
   const { repo, tools } = readyProject(t);
   writeExpectations(repo, EXPECT);
-  const { command } = baselineAction(workflowStatus(repo, CHANGE));
+  const { command } = cli(['workflow', 'status', CHANGE, '--repo', repo, '--env', 'docker']).json.suggestion;
   const ran = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), ...command], { cwd: tools.directory, encoding: 'utf8', env: process.env });
   assert.equal(ran.status, 0, ran.stderr);
   assert.deepEqual(JSON.parse(ran.stdout).baseline_mismatch, []);

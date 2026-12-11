@@ -507,7 +507,7 @@ test('eval check runs the calls of a package with a live dependency alone unless
 test('the CLI takes --jobs for run start and eval check, and reports each package of a wave as it starts and ends', (t) => {
   const { repo, tools } = readyProject(t, { spec: 'three' });
   tools.progress(true);
-  const run = cli(['run', 'start', CHANGE, '--repo', repo, '--trial', '--jobs', '2']);
+  const run = cli(['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--trial', '--jobs', '2']);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.json.jobs, 2);
   const lines = run.stderr.split('\n').filter((line) => line.startsWith('genesis-edd: run '));
@@ -527,7 +527,7 @@ test('the CLI takes --jobs for run start and eval check, and reports each packag
   assert.deepEqual(check.stderr.split('\n').filter((line) => line.startsWith('genesis-edd: eval check ')).map((line) => line.split(':')[2].trim()),
     [`started (1/1, ${checkCalls(path.join(repo, '.genesis/edd', CHANGE), FAILURE).length - 1} fixtures to run)`, 'finished, proved']);
   tools.progress(false);
-  for (const args of [['run', 'start', CHANGE, '--repo', repo, '--trial', '--jobs', '0'], ['eval', 'check', CHANGE, '--repo', repo, '--jobs', 'many']]) {
+  for (const args of [['run', 'start', CHANGE, '--env', 'docker', '--repo', repo, '--trial', '--jobs', '0'], ['eval', 'check', CHANGE, '--repo', repo, '--jobs', 'many']]) {
     const refused = cli(args);
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /--jobs is a whole number of 1 or more\./);
