@@ -1,0 +1,94 @@
+"""Test the shipped VM bridge and controller against the real two-process HTTP service."""
+import base64
+import http.client
+import json
+import os
+from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote, urlsplit
+
+import contract
+
+# The runner has a standalone module named twins. Load by path instead of
+# shadowing the API's package on sys.path.
+from importlib.util import module_from_spec, spec_from_file_location
+
+root = Path(__file__).resolve().parents[3]
+runner = root / 'services/runner'
+
+
+def load(name, file):
+    spec = spec_from_file_location(name, file)
+    mod = module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bridge = load('vm_bridge', runner / 'vm/vm.py')
+broker = load('broker', runner / 'twins.py')
+client = broker.Twins()
+base = urlsplit(contract.BASE)
+assert base.hostname == '127.0.0.1'
+connect = http.client.HTTPConnection
+assets = root / 'skills/write-eval/assets/standins'
+
+
+def request(service, verb, path, data=None, auth=None):
+    h = {} if auth is None else {'Authorization': auth}
+    raw = b'' if data is None else json.dumps(data).encode()
+    return bridge.provider(service, {'method':verb, 'path':path, 'headers':h, 'body':base64.b64encode(raw).decode()})
+
+
+def run():
+    catalog = client.catalog()
+    assert sorted(catalog) == sorted(json.loads((assets.parent/'hosted.json').read_bytes()))
+    cfg = {n: json.loads((assets/(n+'.json')).read_bytes()) for n in catalog}
+    bridge.hosted = {n: bridge.hosted_seed(n, cfg[n], {}, catalog[n]) for n in catalog}
+    assert all(not item for item in bridge.hosted.values())
+    bridge.auth = {n: d.get('headers', {}) for n,d in cfg.items()}
+    bridge.local = {}
+    def cloud(op, **kwargs):
+        assert op == 'call'
+        return client.call(kwargs)
+    bridge.cloud = cloud
+    client.begin(bridge.hosted)
+    try:
+        issue_path = '/repos/acme/webapp/issues'
+        assert request('github', 'GET', issue_path, auth='wrong')[0] == 401
+        status, issue, _ = request('github','POST',issue_path,{'title':'Review staging'},'token genesis-test-github')
+        assert status == 201
+        target = issue_path+'/'+str(issue['number'])
+        status, read, _ = request('github','GET',target,auth='Bearer genesis-test-github')
+        assert status == 200 and read['title']=='Review staging'
+        status, closed, _ = request('github','PATCH',target,{'state':'closed'},'bearer genesis-test-github')
+        assert status == 200 and closed['state']=='closed'
+        li = 'Bearer genesis-test-linkedin'
+        code, text, info = request('linkedin','POST','/rest/posts',{'author':'urn:li:person:9','commentary':'A test post'},li)
+        assert code==201 and text=='' and 'x-restli-id' in info
+        post = '/rest/posts/'+quote(info['x-restli-id'],safe='')
+        assert request('linkedin','GET',post,auth=li)[1]['commentary']=='A test post'
+        assert request('linkedin','DELETE',post,auth=li)[0]==204
+        assert request('linkedin','GET',post,auth=li)[0]==404
+        evidence = client.finish()
+        assert len(evidence['events'])==7
+        assert len(evidence['final']['github']['issues']) == len(evidence['initial']['github']['issues']) + 1
+        assert evidence['final']['linkedin']==evidence['initial']['linkedin']
+        assert 'genesis-test-' not in json.dumps(evidence['events'])
+        assert evidence['events'][1]['entry']['response']['state']=='open'
+        contract.call(client.root+'/reset', client.record['owner_token'], 'POST')
+        assert client.inspect('/state')['services']==evidence['initial']
+    finally:
+        assert client.destroy()['read_after_delete']==404
+    print('PASS: VM -> controller -> HTTP -> Postgres, provider writes, headers, evidence, reset and destruction')
+
+
+if __name__=='__main__':
+    # The only substitution is DNS for the test deployment. Request parsing,
+    # bearer checks, JSON/empty replies and the database are the real ones.
+    os.environ['TWINS_URL']='http://twins-api.railway.internal:8080'
+    def local(host, port, **kwargs):
+        assert host=='twins-api.railway.internal' and port==8080
+        return connect(base.hostname, base.port, **kwargs)
+    with patch.object(broker, 'http', SimpleNamespace(client=SimpleNamespace(HTTPConnection=local))):
+        run()

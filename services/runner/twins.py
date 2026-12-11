@@ -13,6 +13,7 @@ class Twins:
         self.initial = None
         self.sealed = False
         self.statuses = []
+        self.providers = None
 
     def request(self, method, path, token, raw=None, mime='application/json'):
         url = urlsplit(os.environ['TWINS_URL'])
@@ -23,6 +24,13 @@ class Twins:
             conn.request(method, path, raw, {'Authorization': 'Bearer '+token, 'Content-Type': mime})
             response = conn.getresponse()
             body = response.read()
+            if '/services/' in path:
+                headers = {k.lower(): v for k, v in response.getheaders()
+                           if k.lower() in ('content-type', 'retry-after', 'x-restli-id', 'etag', 'link')
+                           and v.isascii() and v.isprintable() and len(v) < 4096}
+                text = headers.get('content-type', '').split(';')[0] == 'text/plain'
+                answer = body.decode('utf-8') if text else json.loads(body) if body else None
+                return response.status, answer, headers
             return response.status, json.loads(body) if body else None
         finally:
             conn.close()
@@ -33,8 +41,17 @@ class Twins:
             raise RuntimeError('Twins inspection failed')
         return data
 
+    def catalog(self):
+        if self.providers is None:
+            code, data = self.request('GET', '/v1/catalog', '')
+            services = data.get('services') if code == 200 and isinstance(data, dict) else None
+            if not isinstance(services, dict) or not services:
+                raise RuntimeError('Private provider catalog unavailable')
+            self.providers = services
+        return self.providers
+
     def begin(self, seed):
-        if self.record or not isinstance(seed, dict) or not seed or not set(seed) <= {'slack','gmail','notion'}:
+        if self.record or not isinstance(seed, dict) or not seed or not set(seed) <= self.catalog().keys():
             raise ValueError('Invalid service selection')
         data = json.dumps({'services': list(seed), 'seed': seed, 'ttl_seconds': 900}).encode()
         if len(data) > 65536:
@@ -58,9 +75,9 @@ class Twins:
         if len(raw) > 65536:
             raise ValueError('Body exceeds 64 KiB')
         path = self.record['services'][req['service']]['base_path']+route
-        code, data = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'])
+        code, data, headers = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'])
         self.statuses.append([req['service'],req['method'],route.split('?')[0],code])
-        return [code,data,{}]
+        return [code,data,headers]
 
     def finish(self):
         if not self.record or self.sealed:

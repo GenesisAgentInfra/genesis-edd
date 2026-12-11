@@ -122,6 +122,8 @@ class Job:
 
     def dispatch(self, data):
         op = data.get('op')
+        if op=='catalog':
+            return self.twins.catalog()
         if op=='begin':
             return self.twins.begin(data['seed'])
         if op=='call':

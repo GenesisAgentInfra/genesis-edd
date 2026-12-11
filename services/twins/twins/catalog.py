@@ -1,5 +1,6 @@
 """The hosted transport shares Genesis EDD's shipped service engine and definitions."""
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,7 +9,17 @@ from pathlib import Path
 
 from .errors import Problem
 
-NAMES = ("slack", "gmail", "notion")
+
+def provider_names(root):
+    names = json.loads((root / "hosted.json").read_bytes())
+    if not names or len(names) != len(set(names)) or any(not name.isidentifier() or not name.isascii() for name in names):
+        raise ValueError("Invalid provider manifest")
+    return names
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
 MAX_STATE_BYTES = 512 * 1024
 
 
@@ -19,10 +30,14 @@ class Catalog:
         spec = importlib.util.spec_from_file_location("genesis_standin", root / "standin.py")
         self.engine = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.engine)
-        self.definitions = {n: json.loads((root / "standins" / (n + ".json")).read_text()) for n in NAMES}
+        self.definitions = {n: json.loads((root / "standins" / (n + ".json")).read_text()) for n in provider_names(root)}
 
     def describe(self):
-        return {n: {k: d[k] for k in ("url_env", "token_env")} for n, d in self.definitions.items()}
+        return {name: {"url_env": d["url_env"], "token_env": d.get("token_env"),
+                       "routes_sha256": fingerprint(d.get("routes", [])),
+                       "defaults_sha256": fingerprint(d["collections"]),
+                       "routes": len(d.get("routes", []))}
+                for name, d in self.definitions.items()}
 
     def baseline(self, name, seed):
         definition = self.definitions[name]
@@ -45,7 +60,9 @@ class Catalog:
         service.state = copy.deepcopy(snapshot["collections"])
         service.counters = dict(snapshot["counters"])
         service.served = {int(k): v for k, v in snapshot["served"].items()}
-        headers = {"content-type": content_type, **definition.get("headers", {})}
+        # A provider may accept several SDK-specific spellings of its credential.
+        headers = {k: v[0] if isinstance(v, list) else v for k, v in definition.get("headers", {}).items()}
+        headers["content-type"] = content_type
         code, response, extra = service.handle(method, target, headers, body)
         if not service.ledger:
             raise Problem(404, "unknown provider route")

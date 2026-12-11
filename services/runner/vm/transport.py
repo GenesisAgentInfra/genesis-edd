@@ -22,6 +22,8 @@ class Proxy(BaseHTTPRequestHandler):
             code,answer,headers = json.loads(conn.makefile('rb').readline())
         mime = next((v for k,v in headers.items() if k.lower()=='content-type'),'application/json')
         body = (answer if isinstance(answer,str) and 'json' not in mime else json.dumps(answer,ensure_ascii=False)).encode()
+        if code in (204, 304):
+            body = b''
         self.send_response(code)
         for k,v in headers.items():
             if k.lower() not in ('content-type','content-length','connection','transfer-encoding'):

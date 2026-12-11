@@ -40,8 +40,9 @@ broker deletes retrieved results on client acknowledgement and expires
 unclaimed results after five minutes. A job in progress may outlive the
 client's timeout. Inspect the attempt receipt before retrying.
 
-Generated stand-ins use one main container with an internal network. Slack,
-Gmail and Notion requests go to the private hosted catalog. Other stand-ins
+Generated stand-ins use one main container with an internal network. The runner
+checks the private `/v1/catalog` and routes registered services there.
+Mismatched routes or a missing required service stop the run. Other stand-ins
 retain the package definitions in an isolated process on the VM. No user
 package is executed in the controller. The hosted catalog accepts collection
 seeds only. Verify any custom provider routes against it before migrating.

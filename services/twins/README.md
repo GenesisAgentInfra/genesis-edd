@@ -1,6 +1,6 @@
 # Genesis Twins
 
-Start a short-lived, isolated copy of the shipped Slack, Gmail and Notion HTTP fixtures. Each run starts from its own seed. Reads and writes go through the same Genesis service definitions used in local EDD packages. These fixtures implement a subset of each provider's API. They do not send real messages or provide a browser UI.
+Start a short-lived, isolated copy of the shipped HTTP fixtures listed by `GET /v1/catalog`. Each run starts from its own seed. Reads and writes go through the same Genesis service definitions used in local EDD packages. These fixtures implement a subset of each provider's API. They do not send real messages or provide a browser UI.
 
 ## Use the CLI
 
@@ -52,7 +52,7 @@ Use `TWINS_URL=http://127.0.0.1:8080` for the CLI. The service applies schema mi
 ## Deploy on Railway
 
 1. Create an API service and PostgreSQL in one Railway project environment. Reference the private Postgres `DATABASE_URL` on the API service. Configure the generated secret as `TWINS_CREATE_KEY`, set `PORT=8080`, and set the deployment health check path to `/healthz`.
-2. From this directory, run `python3 stage.py /path/to/new/build-context`. It selects only application code, pinned dependencies and the three provider definitions plus their shared engine. No credentials or evaluation data should be in the build context.
+2. From this directory, run `python3 stage.py /path/to/new/build-context`. It selects only application code, pinned dependencies and the registered provider definitions plus their shared engine. No credentials or evaluation data should be in the build context.
 3. Deploy that directory as the build root using `railway up /path/to/new/build-context --path-as-root --project PROJECT --environment ENV --service twins-api`. Railway builds the Dockerfile. Keep the database private. Same-environment clients can call `http://twins-api.railway.internal:8080`. Clients outside Railway need separately configured connectivity and TLS.
 
-The Docker build uses `requirements.lock` with hashes. After a dependency change, run `uv lock` and `uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file requirements.lock`. To extend the HTTP catalog, add and test a fixture in `skills/write-eval/assets/standins`, then register it in `twins/catalog.py`. Future adapters for other protocols can use the same run and evidence store.
+The Docker build uses `requirements.lock` with hashes. After a dependency change, run `uv lock` and `uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file requirements.lock`. To extend the HTTP catalog, add and test a fixture in `skills/write-eval/assets/standins`, then add its name to `skills/write-eval/assets/hosted.json` and run the integration suite. Future adapters for other protocols can use the same run and evidence store.

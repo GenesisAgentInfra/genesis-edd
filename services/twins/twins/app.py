@@ -67,7 +67,8 @@ async def create(req):
         raise Problem(422, "invalid seed or TTL (60 to 86400 seconds)")
     baselines = {n: catalog.baseline(n, seed.get(n, {})) for n in names}
     run = await run_in_threadpool(req.app.state.store.create, baselines, ttl)
-    run["services"] = {n: {"base_path": f"/v1/runs/{run['id']}/services/{n}", **catalog.describe()[n]} for n in names}
+    metadata = catalog.describe()
+    run["services"] = {n: {"base_path": f"/v1/runs/{run['id']}/services/{n}", **metadata[n]} for n in names}
     return JSONResponse(run, status_code=201, headers={"Cache-Control": "no-store"})
 
 
@@ -126,8 +127,13 @@ async def provider(req):
     def invoke(snapshot):
         return req.app.state.catalog.call(params["name"], snapshot, req.method, target, mime, raw)
     code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token, params["name"], invoke)
-    safe = {k: v for k, v in extra.items() if k.lower() in {"retry-after"}}
-    return Response(status_code=code, headers=safe) if code == 204 else JSONResponse(answer, status_code=code, headers=safe)
+    safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link"}
+            and v.isascii() and v.isprintable() and len(v) < 4096}
+    if code in (204, 304):
+        return Response(status_code=code, headers=safe)
+    if isinstance(answer, str) and any(k.lower() == "content-type" and v == "text/plain" for k, v in extra.items()):
+        return Response(answer, status_code=code, headers=safe, media_type="text/plain")
+    return JSONResponse(answer, status_code=code, headers=safe)
 
 
 async def health(req):

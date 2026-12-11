@@ -4,6 +4,8 @@ import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import { ROOT } from './project.js';
 
+const hosted = new Set(JSON.parse(readFileSync(path.join(ROOT, 'skills/write-eval/assets/hosted.json'), 'utf8')));
+
 function access() {
   const url = process.env.GENESIS_EDD_RUNNER_URL;
   const ticket = process.env.GENESIS_EDD_RUNNER_TOKEN;
@@ -49,7 +51,7 @@ export function stageInstaBox(task) {
         doc.configs?.[name+'-seed']?.file !== './standins/'+name+'.json') {
       throw new Error('Unsupported custom service '+name+'. Use the standard stand-in kit.');
     }
-    if (['slack', 'notion', 'gmail'].includes(name)) {
+    if (hosted.has(name)) {
       const seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
       if (Object.keys(seed).some((key) => key !== 'collections')) throw new Error('Hosted seeds must contain collections only.');
     }
@@ -73,7 +75,8 @@ export function stageInstaBox(task) {
 
 export function hostedCall(item, target, logs, options, steps) {
   const attempts = options.attempts ?? 1;
-  const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts };
+  const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
+    hosted_required: Object.keys(item.hosts).filter((name) => hosted.has(name)) };
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,
     command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args)],

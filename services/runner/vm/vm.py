@@ -1,5 +1,6 @@
 """Only runs in a disposable InstaBox VM. The user package never executes on the broker."""
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -21,8 +22,7 @@ ENV = TASK/'environment'
 BUS = ENV/'.edd-bus'
 EVIDENCE = ENV/'.edd-receipts'
 LOGS = ROOT/'logs'
-CONTROL = json.loads(Path('control.json').read_bytes())
-Path('control.json').unlink()
+CONTROL = {}
 
 
 def cloud(op, **data):
@@ -45,7 +45,7 @@ def provider(name, data):
         return local[name].handle(data['method'],path,headers,base64.b64decode(data['body']))
     if name not in hosted:
         return [404,{},{}]
-    if any(headers.get(k.lower())!=v for k,v in auth[name].items()):
+    if any(headers.get(k.lower()) not in (v if isinstance(v, list) else [v]) for k,v in auth[name].items()):
         return [401,{'error':'invalid provider credential'},{}]
     # Slack SDK base URLs can include /api. The hosted catalog is relative to that base.
     if name=='slack' and path.startswith('/api/'):
@@ -98,7 +98,23 @@ def background(server):
     threading.Thread(target=server.serve_forever,daemon=True).start()
 
 
-def prepare(services):
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def hosted_seed(name, cfg, seed, entry):
+    if set(seed)-{'collections'}:
+        raise ValueError('The hosted service requires a data-only seed')
+    if entry.get('routes_sha256') != fingerprint(cfg.get('routes', [])):
+        raise ValueError('Different hosted routes for '+name+'. Sync the service definition before running.')
+    defaults = cfg.get('collections', {})
+    # Send only overrides for stock definitions. A custom starting world must
+    # survive transport even when many providers share the request size limit.
+    base = {} if entry.get('defaults_sha256') == fingerprint(defaults) else defaults
+    return {**base, **seed.get('collections', {})}
+
+
+def prepare(services, required):
     BUS.mkdir()
     EVIDENCE.mkdir()
     shutil.copy2('transport.py',BUS/'transport.py')
@@ -106,13 +122,14 @@ def prepare(services):
     spec = importlib.util.spec_from_file_location('standin',ENV/'.edd-kit/environment/standin.py')
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
+    catalog = cloud('catalog')
+    if not set(required) <= catalog.keys():
+        raise RuntimeError('The hosted catalog is missing a requested provider')
     for name in services:
         cfg = json.loads((ENV/'.edd-kit/standins'/(name+'.json')).read_bytes())
         seed = json.loads((ENV/'standins'/(name+'.json')).read_bytes())
-        if name in ('slack','gmail','notion'):
-            if set(seed)-{'collections'}:
-                raise ValueError('The hosted service requires a data-only seed')
-            hosted[name] = {**cfg.get('collections',{}),**seed.get('collections',{})}
+        if name in catalog:
+            hosted[name] = hosted_seed(name, cfg, seed, catalog[name])
             auth[name] = cfg.get('headers',{})
         else:
             local[name] = engine.Service(engine.merge([cfg,seed]),str(EVIDENCE/(name+'.jsonl')),str(EVIDENCE/(name+'.state.json')))
@@ -145,7 +162,7 @@ def run():
     subprocess.run(['uv','pip','install','--python','venv/bin/python','--quiet','harbor==0.27.0'],check=True)
     receipt['setup_seconds'] = round(time.monotonic()-tic,3)
     if cfg['services']:
-        env.update(EDD_ADAPTER=agent,EDD_SEAL_URL=prepare(cfg['services']),EDD_SEAL=seal_token)
+        env.update(EDD_ADAPTER=agent,EDD_SEAL_URL=prepare(cfg['services'], cfg.get('hosted_required', [])),EDD_SEAL=seal_token)
         agent = 'edd_hosted:HostedAgent'
     cmd = ['venv/bin/harbor','run','-p',str(TASK),'-a',agent,'-k','1','-n','1','-o',str(LOGS),'--job-name','harbor','--quiet','--yes']
     if cfg.get('model'):
@@ -161,6 +178,8 @@ def run():
 
 
 if __name__=='__main__':
+    CONTROL = json.loads(Path('control.json').read_bytes())
+    Path('control.json').unlink()
     lock, broken, frozen = threading.Lock(),threading.Event(),threading.Event()
     local,hosted,auth,receipt = {},{},{},{}
     seal_token = secrets.token_hex(32)

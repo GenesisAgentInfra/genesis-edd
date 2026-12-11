@@ -35,7 +35,7 @@ class RunnerTests(unittest.TestCase):
         for bad in [dict(service='gmail'),dict(path='//host'),dict(path='/../owner'),dict(path='/%2e%2e/manage'),dict(path='/__standin/state')]:
             with self.assertRaises(ValueError):
                 twins.call({**request,**bad})
-        with patch.object(twins,'request',return_value=(200,{})) as send:
+        with patch.object(twins,'request',return_value=(200,{},{})) as send:
             twins.call(request)
             send.assert_called_once_with('POST','/slack/chat.postMessage','agent',b'{}','application/json')
         twins.sealed = True
