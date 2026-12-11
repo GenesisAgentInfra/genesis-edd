@@ -180,6 +180,7 @@ The guide has [the full list](guide/how-it-works.md#your-decisions).
 | [How it works](guide/how-it-works.md) | The two paths and the two tiers in detail, one small change step by step, and every decision point |
 | [Setup](guide/setup.md) | Docker and Harbor options, using it with [Genesis Map](https://github.com/GenesisAgentInfra/genesis), installing from a checkout, and updating |
 | [Reference](guide/reference.md) | Every command, and every file it writes in your project |
+| [Simulation services](services/twins/README.md) | Run isolated HTTP fixtures, seed data, inspect evidence and reset a session |
 | [Changelog](CHANGELOG.md) | What changed in each version. Some versions change a file format, so read it before you update a project with work in progress |
 
 To update, run `/plugin marketplace update genesis-edd` in Claude Code or
