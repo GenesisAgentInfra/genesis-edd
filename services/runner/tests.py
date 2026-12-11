@@ -290,6 +290,20 @@ class RunnerTests(unittest.TestCase):
             twins.call(dict(req,service='slack'))
             self.assertFalse(send.call_args.kwargs)
 
+    def test_only_dropbox_accepts_printable_file_arguments(self):
+        twins=Twins()
+        twins.record={'services':{'dropbox':{'base_path':'/dropbox'},'slack':{'base_path':'/slack'}},'agent_token':'agent'}
+        req=dict(service='dropbox',method='POST',path='/2/files/upload',body='AAH/',mime='application/octet-stream',
+                 dropbox_arg=json.dumps({'path':'/Document.bin'}))
+        with patch.object(twins,'request',return_value=(200,{},{})) as send:
+            twins.call(req)
+            self.assertEqual(send.call_args.kwargs,{'dropbox_arg':req['dropbox_arg']})
+            twins.call(dict(req,service='slack'))
+            self.assertFalse(send.call_args.kwargs)
+            for bad in ['file\r\nInjected: yes','x'*4096,None]:
+                twins.call(dict(req,dropbox_arg=bad))
+                self.assertEqual(send.call_args.kwargs,{'dropbox_arg':'invalid'})
+
     def test_no_admin_or_cross_service(self):
         twins = Twins()
         twins.record = {'services':{'slack':{'base_path':'/slack'}},'agent_token':'agent'}

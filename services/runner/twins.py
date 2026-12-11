@@ -16,7 +16,7 @@ class Twins:
         self.statuses = []
         self.providers = None
 
-    def request(self, method, path, token, raw=None, mime='application/json', retry_digest=None, workbook_session=None):
+    def request(self, method, path, token, raw=None, mime='application/json', retry_digest=None, workbook_session=None, dropbox_arg=None):
         url = urlsplit(os.environ['TWINS_URL'])
         if not (url.scheme == 'http' and url.hostname.endswith('.railway.internal') and not url.path):
             raise ValueError('A private Twins origin is required')
@@ -27,12 +27,14 @@ class Twins:
                 outgoing['Idempotency-Key'] = retry_digest
             if workbook_session is not None:
                 outgoing['Workbook-Session-Id'] = workbook_session
+            if dropbox_arg is not None:
+                outgoing['Dropbox-API-Arg'] = dropbox_arg
             conn.request(method, path, raw, outgoing)
             response = conn.getresponse()
             body = response.read()
             if '/services/' in path:
                 headers = {k.lower(): v for k, v in response.getheaders()
-                           if k.lower() in ('content-type', 'retry-after', 'x-restli-id', 'etag', 'link')
+                           if k.lower() in ('content-type', 'retry-after', 'x-restli-id', 'etag', 'link', 'dropbox-api-result')
                            and v.isascii() and v.isprintable() and len(v) < 4096}
                 kind = headers.get('content-type', '').split(';')[0]
                 if kind == 'application/octet-stream':
@@ -95,6 +97,10 @@ class Twins:
             key = req['workbook_session']
             valid = isinstance(key,str) and re.fullmatch(r'[0-9a-f]{32}',key)
             options['workbook_session'] = key if valid else 'invalid'
+        if req['service']=='dropbox' and 'dropbox_arg' in req:
+            value=req['dropbox_arg']
+            valid=isinstance(value,str) and value.isascii() and value.isprintable() and len(value)<4096
+            options['dropbox_arg']=value if valid else 'invalid'
         code, data, headers = self.request(req['method'],path,self.record['agent_token'],raw,req['mime'],**options)
         self.statuses.append([req['service'],req['method'],route.split('?')[0],code])
         return [code,data,headers]

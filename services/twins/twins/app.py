@@ -131,12 +131,13 @@ async def provider(req):
     name = params["name"]
     retry_key = req.headers.get("idempotency-key") if name == "loops" else None
     session = req.headers.get("workbook-session-id") if name == "excel" else None
+    dropbox_arg = req.headers.get("dropbox-api-arg") if name == "dropbox" else None
     def invoke(states):
         return workspace.linked_call(req.app.state.catalog, states, name,
-                                     (req.method, target, mime, raw, retry_key, session), MAX_STATE_BYTES)
+                                     (req.method, target, mime, raw, retry_key, session, dropbox_arg), MAX_STATE_BYTES)
     code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token,
                                                  name, invoke, workspace.scope(name))
-    safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link"}
+    safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link", "dropbox-api-result"}
             and v.isascii() and v.isprintable() and len(v) < 4096}
     if code in (204, 304) or (code == 202 and answer is None):
         return Response(status_code=code, headers=safe)

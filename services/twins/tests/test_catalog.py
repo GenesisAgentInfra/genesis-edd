@@ -266,6 +266,27 @@ class CatalogTest(unittest.TestCase):
             with self.subTest(seed=seed), self.assertRaises(Problem):
                 self.catalog.baseline("slack", seed)
 
+    def test_dropbox_seed_binary_and_private_header(self):
+        opts={"folders":[{"path":"/Folder","files":[{"name":"资料.bin","content_base64":"AAH/"}]}]}
+        state=self.catalog.baseline("dropbox",opts)
+        def download(data):
+            return self.catalog.call("dropbox",state,"POST","/2/files/download","",b"",dropbox_arg=data)
+        original=json.dumps({"path":"/folder/资料.bin"})
+        _, event, (status, data, headers)=download(original)
+        self.assertEqual(status,200)
+        self.assertEqual(data["content_base64"],"AAH/")
+        self.assertEqual(json.loads(headers["dropbox-api-result"])["name"],"资料.bin")
+        self.assertEqual(event["provider_args"],json.loads(original))
+        self.assertNotIn("headers",event)
+        for bad in [json.dumps({"path":"/file","authorization":"private"}),json.dumps({"path":"/a\x00"}),
+                    "X"*4096,json.dumps({"path":"/a","mode":{"unknown":"invalid"}})]:
+            after, entry, (status, _, _)=download(bad)
+            self.assertEqual(status,400)
+            self.assertNotIn("provider_args",entry)
+            self.assertEqual(after["collections"],state["collections"])
+        with self.assertRaises(Problem):
+            self.catalog.baseline("dropbox",{"folders":[{"path":"/Dir","files":[{}]}]})
+
     def test_unknown_operation_is_a_failed_receipt(self):
         _, event, (status, _, _) = self.catalog.call("notion", self.catalog.baseline("notion", {}),
                                                    "GET", "/unsupported", "", b"")

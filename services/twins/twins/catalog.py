@@ -71,7 +71,7 @@ class Catalog:
             raise Problem(422, "invalid seed value") from exc
         return {"collections": state, "counters": {}, "served": {}}
 
-    def call(self, name, snapshot, method, target, content_type, body, retry_key=None, workbook_session=None):
+    def call(self, name, snapshot, method, target, content_type, body, retry_key=None, workbook_session=None, dropbox_arg=None):
         definition = self.definitions[name]
         # Runtime authentication has already succeeded. Only synthetic provider headers
         # enter the engine. No bearer token, cookie or proxy header goes in the ledger.
@@ -87,6 +87,8 @@ class Catalog:
             headers["idempotency-key"] = retry_key
         if name == "excel" and workbook_session is not None:
             headers["workbook-session-id"] = workbook_session
+        if name == "dropbox" and dropbox_arg is not None:
+            headers["dropbox-api-arg"] = dropbox_arg
         code, response, extra = service.handle(method, target, headers, body)
         if not service.ledger:
             raise Problem(404, "unknown provider route")

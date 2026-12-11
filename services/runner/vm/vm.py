@@ -54,6 +54,8 @@ def provider(name, data):
     extra = {}
     if 'idempotency-key' in headers and name in ('stripe', 'loops'):
         extra['idempotency'] = headers['idempotency-key']
+    if name == 'dropbox' and 'dropbox-api-arg' in headers:
+        extra['dropbox_arg'] = headers['dropbox-api-arg']
     if name == 'excel' and 'workbook-session-id' in headers:
         extra['workbook_session'] = headers['workbook-session-id']
     return cloud('call',service=name,**extra,method=data['method'],path=path,body=data['body'],

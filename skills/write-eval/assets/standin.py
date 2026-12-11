@@ -780,6 +780,8 @@ class Service:
                      "body": body, "route": index, "status": status, "response": answer,
                      "operation": route.get("action") if route and "sequence" not in route else None,
                      "collection": (route or {}).get("collection")}
+            if "provider_args" in request:
+                entry["provider_args"] = request["provider_args"]
             if "mcp_related" in request:
                 entry["related_rows"] = request["mcp_related"]
             if "projected_rows" in request:

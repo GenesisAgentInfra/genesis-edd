@@ -4,26 +4,28 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed
+from protocol_contract import exercise, slack_mcp, google_docs, google_sheets, google_slides, google_drive, directory, attio, loops, microsoft, onedrive, excel, excel_seed, dropbox
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive", "excel"):
+for name in ("google-calendar", "discord", "slack", "google-docs", "google-sheets", "google-slides", "google-drive", "google-workspace", "attio", "loops", "microsoft", "onedrive", "excel", "dropbox"):
     config = json.loads((assets / (name+".json")).read_bytes())
     if name=="excel":
         config["collections"].update(excel_seed())
     services[name] = engine.Service(config)
 
 
-def call(name, method, path, expected, body, idem=None, workbook=None):
+def call(name, method, path, expected, body, idem=None, workbook=None, dbx=None):
     service = services[name]
     raw = body if isinstance(body,bytes) else json.dumps(body).encode() if body is not None else b""
     headers = dict(service.config["headers"])
     if idem is not None:
         headers["Idempotency-Key"] = idem
+    if dbx is not None:
+        headers["Dropbox-API-Arg"] = json.dumps(dbx)
     if workbook is not None:
         headers["Workbook-Session-Id"] = workbook
     status, data, _ = service.handle(method,path,headers,raw)
@@ -45,6 +47,7 @@ loops(call)
 microsoft(call)
 onedrive(call)
 excel(call)
+dropbox(call)
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 

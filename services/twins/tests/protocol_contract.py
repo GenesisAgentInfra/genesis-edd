@@ -495,3 +495,44 @@ def excel(call,linked=False):
         call("onedrive","PUT",base+"/content",200,b"replacement")
         book("GET",sheets,status=404)
         assert download()==b"replacement"
+
+
+def dropbox(call):
+    import base64
+    import hashlib
+    def api(action, body=None, status=200, arg=None):
+        return call("dropbox","POST","/2/files/"+action,status,body,dbx=arg)
+    path="/Reports/Final.bin"
+    data=b"\xff\x00\xfe\x04"
+    api("create_folder_v2",{"path":"/Reports"})
+    first=api("upload",data,arg={"path":path})
+    assert first["content_hash"]==hashlib.sha256(hashlib.sha256(data).digest()).hexdigest()
+    page=api("list_folder",{"path":"","recursive":True,"limit":1})
+    assert page["has_more"] and page["entries"][0][".tag"]=="folder"
+    following=api("list_folder/continue",{"cursor":page["cursor"]})
+    assert following["entries"]==[first] and not following["has_more"]
+    api("list_folder/continue",{"cursor":"foreign"},409)
+    api("upload",b"wrong",409,{"path":path,"content_hash":"0"*64})
+    api("upload",b"wrong",400,{"path":path,"unknown":"invalid"})
+    api("upload",b"wrong",400,{"path":"/../outside"})
+    arg={"path":path.lower(),"mode":{".tag":"update","update":first["rev"]}}
+    second=api("upload",b"changed",arg=arg)
+    assert second["id"]==first["id"] and second["rev"]!=first["rev"]
+    assert api("upload",b"stale",409,arg)["error"]["reason"][".tag"]=="conflict"
+    assert api("get_metadata",{"path":first["id"]})==second
+    assert api("list_revisions",{"path":path})["entries"]==[second,first]
+    api("restore",{"path":path,"rev":first["rev"]})
+    assert base64.b64decode(api("download",arg={"path":first["id"]})["content_base64"])==data
+    copy=api("copy_v2",{"from_path":"/Reports","to_path":"/Copy"})["metadata"]
+    api("move_v2",{"from_path":copy["id"],"to_path":"/Copy/Nested"},409)
+    api("move_v2",{"from_path":copy["id"],"to_path":"/Archive"})
+    search=api("search_v2",{"query":"Final","options":{"max_results":1}})
+    assert search["has_more"]
+    assert api("search/continue_v2",{"cursor":search["cursor"]})["matches"][0]["metadata"]["metadata"]["path_lower"]=="/archive/final.bin"
+    api("delete_v2",{"path":"/Reports"})
+    api("get_metadata",{"path":path},409)
+    delta=api("list_folder/continue",{"cursor":following["cursor"]})
+    while delta["has_more"]:
+        delta=api("list_folder/continue",{"cursor":delta["cursor"]})
+    assert delta["entries"][0][".tag"]=="deleted"
+    assert base64.b64decode(api("download",arg={"path":"/Archive/Final.bin"})["content_base64"])==data
