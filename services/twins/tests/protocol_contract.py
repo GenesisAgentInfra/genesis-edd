@@ -78,3 +78,47 @@ def exercise(call):
     discord("GET",resource,404)
     discord("DELETE","/channels/"+channel)
     discord("GET","/channels/"+thread["id"],404)
+
+
+def slack_mcp(call):
+    def rpc(method, params=None, seq=1):
+        envelope={"jsonrpc":"2.0","method":method,"params":params or {}}
+        if seq is not None:
+            envelope["id"]=seq
+        return call("slack","POST","/mcp",202 if seq is None else 200,envelope)
+    def tool(name,**args):
+        result=rpc("tools/call",{"name":"slack_"+name,"arguments":args})["result"]
+        assert not result["isError"],result
+        return result["structuredContent"]
+    assert rpc("initialize",{"protocolVersion":"2025-11-25"})["result"]["protocolVersion"]=="2025-11-25"
+    assert rpc("notifications/initialized",seq=None) is None
+    assert len(rpc("tools/list")["result"]["tools"])==19
+    assert rpc("tools/call",{"name":"missing"})["error"]["code"]==-32602
+    assert rpc("not-a-method")["error"]["code"]==-32601
+    channel=tool("list_channels")["channels"][0]
+    cid=channel["id"]
+    assert tool("search_channels",query=channel["name"])["channels"][0]["id"]==cid
+    page=tool("list_users",limit=1)
+    another=tool("list_users",cursor=page["response_metadata"]["next_cursor"],limit=1)
+    user=page["users"][0]
+    assert another["users"][0]["id"]!=user["id"]
+    assert tool("get_user",user_id=user["id"])["user"]["name"]==user["name"]
+    assert tool("read_user_profile",user_id=user["id"])["profile"]==user["profile"]
+    assert tool("search_users",query=user["name"])["users"]
+    root=tool("send_message",channel_id=cid,text="Synthetic memo")
+    via_http=call("slack","GET","/conversations.history?channel="+cid,200,None)
+    assert any(m["ts"]==root["ts"] for m in via_http["messages"])
+    reply=call("slack","POST","/chat.postMessage",200,{"channel":cid,"thread_ts":root["ts"],"text":"HTTP reply"})
+    assert [r["ts"] for r in tool("read_thread",channel_id=cid,thread_ts=root["ts"])["messages"]]==[root["ts"],reply["ts"]]
+    assert tool("read_channel",channel_id=cid)["messages"][0]["ts"]==root["ts"]
+    for op in ("search_messages","search_messages_and_files","search_public","search_public_and_private"):
+        matches=tool(op,query='in:launch "HTTP reply"')["messages"]
+        assert len(matches)==1 and matches[0]["ts"]==reply["ts"]
+    assert tool("search_files",query="nonexistent")["files"]==[]
+    tool("send_message_draft",channel_id=cid,text="Draft only")
+    tool("schedule_message",channel_id=cid,text="Later only",post_at=2051222400)
+    assert not tool("search_messages",query="only")["messages"]
+    canvas=tool("create_canvas",title="Plan",content="Before")
+    tool("update_canvas",canvas_id=canvas["canvas_id"],content="After")
+    assert tool("read_canvas",canvas_id=canvas["canvas_id"])["canvas"]["content"]=="After"
+    assert rpc("tools/call",{"name":"slack_send_message","arguments":{"channel_id":"no-such-channel","text":"denied"}})["result"]["isError"]

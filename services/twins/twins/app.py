@@ -129,7 +129,7 @@ async def provider(req):
     code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token, params["name"], invoke)
     safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link"}
             and v.isascii() and v.isprintable() and len(v) < 4096}
-    if code in (204, 304):
+    if code in (204, 304) or (code == 202 and answer is None):
         return Response(status_code=code, headers=safe)
     if isinstance(answer, str) and any(k.lower() == "content-type" and v == "text/plain" for k, v in extra.items()):
         return Response(answer, status_code=code, headers=safe, media_type="text/plain")

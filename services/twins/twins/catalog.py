@@ -36,10 +36,13 @@ class Catalog:
         self.definitions = {n: json.loads((root / "standins" / (n + ".json")).read_text()) for n in provider_names(root)}
 
         for name, definition in self.definitions.items():
+            if "mcp" in definition and (definition["mcp"] != name or name not in self.engine.PROTOCOLS):
+                raise ValueError("Missing or mismatched MCP handler for " + name)
             for route in definition["routes"]:
                 if "protocol" in route and (route["protocol"] != name or name not in self.engine.PROTOCOLS):
                     raise ValueError("Missing or mismatched service handler for " + name)
         self.metadata = {name: {"url_env": d["url_env"], "token_env": d.get("token_env"),
+                       **({"mcp": "/mcp"} if d.get("mcp") else {}),
                        "routes_sha256": fingerprint(d.get("routes", [])),
                        "defaults_sha256": fingerprint(d["collections"]),
                        "routes": len(d.get("routes", []))}

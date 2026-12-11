@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { standinServer } from '../src/standin.js';
 
-test('the generated local Docker kit runs Calendar and Discord with no adjacent modules', () => {
+test('the standalone Docker kit shares Calendar, Discord, offline Stripe and Slack MCP behavior', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'edd-protocols-'));
   try {
     const script = fileURLToPath(new URL('../services/twins/tests/standalone_contract.py', import.meta.url));

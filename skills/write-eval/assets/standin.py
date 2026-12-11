@@ -529,6 +529,8 @@ def merge(configs):
     """Configs in order: later collections replace by name, later routes are tried first, headers merge."""
     merged = {"collections": {}, "headers": {}, "routes": []}
     for config in configs:
+        if "mcp" in config:
+            merged["mcp"] = config["mcp"]
         merged["collections"].update(config.get("collections", {}))
         merged["headers"].update(config.get("headers", {}))
         merged["routes"] = config.get("routes", []) + merged["routes"]
@@ -744,13 +746,21 @@ class Service:
         request = {"method": method, "path": parts.path, "query": parse_qs(parts.query, keep_blank_values=True),
                    "headers": {k.lower(): v for k, v in headers.items()}, "body": body}
         with self.lock:
-            index, route = self.route_for(request)
+            if parts.path == "/mcp" and self.config.get("mcp"):
+                # Individual tools select their evidence collection at runtime.
+                # Each call gets an independent route descriptor.
+                index, route = None, {"protocol": self.config["mcp"]}
+                request["path_params"] = {}
+            else:
+                index, route = self.route_for(request)
             status, answer, extra = (404, {"error": "no stand-in route"}, {}) if route is None else self.answer(index, route, request)
             entry = {"seq": len(self.ledger) + 1, "time": now(), "method": method, "path": parts.path,
                      "query": {k: v if len(v) > 1 else v[0] for k, v in request["query"].items()}, "headers": request["headers"],
                      "body": body, "route": index, "status": status, "response": answer,
                      "operation": route.get("action") if route and "sequence" not in route else None,
                      "collection": (route or {}).get("collection")}
+            if "mcp_related" in request:
+                entry["related_rows"] = request["mcp_related"]
             if "projected_rows" in request:
                 entry["projected_rows"] = request["projected_rows"]
             related = request.get("related")
@@ -776,7 +786,7 @@ def server(service, port):
             raw_text = isinstance(answer, str) and "json" not in kind
             data = (answer if raw_text else json.dumps(answer, ensure_ascii=False)).encode("utf-8")
             extra = {name: value for name, value in extra.items() if name.lower() != "content-type"}
-            if status in (204, 304):
+            if status in (204, 304) or (status == 202 and answer is None):
                 data = b""
             self.send_response(status)
             self.send_header("Content-Type", kind)

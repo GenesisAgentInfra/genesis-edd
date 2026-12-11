@@ -108,6 +108,8 @@ def fingerprint(value):
 def hosted_seed(name, cfg, seed, entry):
     if set(seed)-{'collections'}:
         raise ValueError('The hosted service requires a data-only seed')
+    if cfg.get('mcp') and entry.get('mcp') != '/mcp':
+        raise ValueError('Requested MCP transport unavailable for '+name)
     if entry.get('routes_sha256') != fingerprint(cfg.get('routes', [])):
         raise ValueError('Different hosted routes for '+name+'. Sync the service definition before running.')
     defaults = cfg.get('collections', {})

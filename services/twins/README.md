@@ -51,6 +51,10 @@ Provider state and its receipt commit in the same PostgreSQL transaction. Calls 
 
 The hosted API authenticates the run token. Within an EDD package, pass the supplied synthetic SDK token with the provider's normal scheme, such as `Bot` for Discord. Local Docker runs include the same protocol handlers in the generated `standin.py`. Use `eval sync` to refresh a kit.
 
+### Slack over MCP
+
+Connect a Streamable HTTP client to the Slack provider base plus `/mcp` using the same bearer token. In the isolated container use `$SLACK_URL/mcp`. The endpoint supports the 2025-11-25 handshake and JSON replies. Use `tools/list` to inspect arguments. The 19 tools cover workspace search, conversations, messages, threads, users, drafts and canvases. Search sees the session's seeded files. Sending a message through MCP changes the same collection as `chat.postMessage`. Scheduling stores a record without delivering it. Drafts stay separate. The endpoint does not offer an OAuth login or server-initiated events.
+
 ## Run locally
 
 Start a disposable PostgreSQL database and set `DATABASE_URL`. Use a randomly generated provisioning secret with at least 32 characters. Run these commands from this directory.

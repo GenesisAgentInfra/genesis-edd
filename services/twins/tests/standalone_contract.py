@@ -4,14 +4,14 @@ import json
 import sys
 from pathlib import Path
 
-from protocol_contract import exercise
+from protocol_contract import exercise, slack_mcp
 
 spec = importlib.util.spec_from_file_location("sealed_service", sys.argv[1])
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
 assets = Path(__file__).resolve().parents[3] / "skills/write-eval/assets/standins"
 services = {}
-for name in ("google-calendar", "discord"):
+for name in ("google-calendar", "discord", "slack"):
     config = json.loads((assets / (name+".json")).read_bytes())
     services[name] = engine.Service(config)
 
@@ -25,8 +25,11 @@ def call(name, method, path, expected, body):
 
 
 exercise(call)
-for service in services.values():
+for service in (services["google-calendar"], services["discord"]):
     assert service.ledger and all(e["operation"] for e in service.ledger)
+
+slack_mcp(call)
+assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 
 # Native Stripe is reserved for hosted jobs. Offline kits can replay a
 # customer request and preserve the original reply after a later update.
