@@ -104,15 +104,16 @@ The agent recommends one of two paths, and you pick.
 | | Direct path | Eval path |
 | --- | --- | --- |
 | Good for | Small, deterministic changes a reviewer can read: rules, formats, error handling | Behavior that depends on an outside environment or a model, and long-lived code many people change |
-| Checked by | Your project's own tests, run by the CLI | One eval per scenario against the candidate, with before-and-after comparison for an existing change |
-| You need | Git, and a test command that writes a JUnit XML report | Git, Docker and [Harbor](https://docs.harborframework.com) |
+| Checked by | Your project's own tests, run by the CLI | One happy path against the candidate, with before-and-after comparison for an existing change |
+| You need | Git, and a test command that writes a JUnit XML report | Git, plus Docker and [Harbor](https://docs.harborframework.com) for local runs or a Genesis run ticket for hosted runs |
 
 On the direct path, the agent implements the change, the CLI runs the tests
 named in the plan, and you accept or decline. The tests run on your machine
 with no container or network isolation.
 
-On the eval path, start Docker and install Harbor with
-`uv tool install harbor==0.27.0`.
+**Local runs are the default.** Start Docker and install Harbor with `uv tool install harbor==0.27.0`. A local run needs no Genesis ticket or cloud account.
+
+To run a sealed package in the cloud, add `--env instabox` to `run start`. The [hosted runner](skills/run-eval/references/runs.md#instabox) accepts a Genesis run ticket, runs the package on a disposable VM and returns the evidence. You can switch back to local Docker by omitting the flag or passing `--env docker`.
 
 **New project.** Once you confirm the Spec, your coding-agent host can start
 two separate sessions together. One implements the candidate. The other
@@ -146,7 +147,7 @@ Genesis EDD can also
 | Skill | What it does |
 | --- | --- |
 | [agent-spec](skills/agent-spec/SKILL.md) | Writes the spec: each requirement with its source, plus the acceptance scenarios. |
-| [write-eval](skills/write-eval/SKILL.md) | Turns each scenario into a Harbor task, and proves that its checks reject wrong results. |
+| [write-eval](skills/write-eval/SKILL.md) | Writes one end-to-end happy path and proves that its checks can reject wrong results. |
 | [run-eval](skills/run-eval/SKILL.md) | Runs a joined first candidate, trials or baseline comparisons and records the evidence. |
 | [loop-and-implement](skills/loop-and-implement/SKILL.md) | Implements the change, or judges code already written, with a report for each full run. |
 
