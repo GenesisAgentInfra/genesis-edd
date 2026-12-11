@@ -3,6 +3,10 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.15.0
+
+Local Docker remains the default for evals. Select `--env instabox` to run in an isolated hosted machine and collect evidence from the run-scoped Twins service. Hosted runs collect results before releasing their machines.
+
 ## 0.14.0
 
 **The Spec says the path and the evidence; workers write the eval in
@@ -129,7 +133,7 @@ shorter and names the condition for reading it. Earlier packages keep
 working unchanged; to use the journey in an existing project, set
 `standin_image` in the kit's `harness.json`.
 
-## 0.12.0
+### Eval authoring and observed evidence
 
 **Faster, sounder eval authoring.** In a new project the work is split:
 the lead reads only the references the kit needs and writes what everything
@@ -163,7 +167,7 @@ contract of a parallel dispatch names where each required effect is observed
 and the identifier it carries. The shipped `record.py` takes `--stdin FILE`
 and records the input.
 
-## 0.11.0
+### Parallel implementation and eval authoring
 
 New projects on the Eval path can run implementation and eval authoring
 concurrently. `parallel start` returns the two worker assignments for a
@@ -173,6 +177,51 @@ first candidate without an empty baseline. A complete passing run can go
 straight to review and human acceptance. A business failure can start a
 repair loop from the recorded run. Existing changes can resume their
 baseline-based workflow.
+
+## 0.12.0
+
+**Continue unfinished development before ending a turn:** workflow command
+suggestions now follow the current continuation. An unfinished eval package
+is authoring work, even if a later checks confirmation is allowed. Current
+continuation appears first in status output.
+
+The plugin adds session and Stop hooks, with `workflow follow` and
+`workflow pause` for an explicitly scoped development request. The Stop hook
+can request continuation up to three times per user prompt. New user prompts
+disarm the binding until the agent reconciles the scope; compaction preserves
+it. Decisions, stopped loops and acceptance are not overridden. Codex also
+disarms on its Interrupt event. The guard never runs a command for the agent,
+grants consent, or restarts a disconnected host. It needs enabled, trusted
+hooks; a checkout's skills alone do not provide the guard.
+
+Recovery guidance requires checking actual files and tool results, correcting
+invocation errors, and distinguishing a future approval from a current
+decision. External pauses need a concrete failure, bounded recovery and no
+independent work remaining. Such evidence remains agent-reported. Existing
+EDD records, run budgets and acceptance rules are unchanged.
+
+## 0.11.0
+
+**Continue development across skills:** the four skills keep the user's
+development scope across handoffs, progress questions and interrupted host
+tasks. Run-eval distinguishes a standalone run from iterations already
+authorized in an implementation loop. Started checks and runs are awaited;
+checks confirmation with `--start-loop` proceeds without a second start
+question. Spec and eval guidance separates application behavior from
+developer instructions and deployment evidence, and checks that success is
+observable before expanding packages.
+
+`workflow status` adds read-only `continuation` guidance: `continue`,
+`inspect`, `decision`, `blocked`, `stopped` or `complete`. Missing suggestions
+are not completion. The latest unfinished run is flagged for inspection of
+its host task, without assuming it is still alive. `eval review` adds
+`delivery`, checked against the same schema, identity and coverage rules as
+confirmation; a template or a finished reviewer task is not a delivered
+review. Review delivery and favorable verdicts remain separate.
+
+Existing records, command gates, budgets and user acceptance rules stay
+valid. This adds no background scheduler; a disconnected coding agent
+continues from its recorded evidence when its host becomes available.
 
 ## 0.10.0
 

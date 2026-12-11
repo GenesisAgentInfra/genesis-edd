@@ -14,4 +14,3 @@ if __name__ == '__main__':
     body = str(int(time.time())+hours*3600)+'.'+secrets.token_hex(16)
     signature = hmac.new(os.environ['RUNNER_SIGNING_KEY'].encode(),body.encode(),hashlib.sha256).hexdigest()
     print(json.dumps(dict(url=os.environ['RUNNER_ORIGIN'],ticket=body+'.'+signature)))
-

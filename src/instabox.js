@@ -79,4 +79,3 @@ export function hostedCall(item, target, logs, options, steps) {
     command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args)],
     env: {}, unset: options.withheld ?? [] };
 }
-

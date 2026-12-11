@@ -5,6 +5,14 @@ description: Implement the first candidate from a frozen Spec in a new project's
 
 # Loop and Implement
 
+Carry the user's development request through preparation, implementation and
+review until completion or a real stopping condition. Follow the
+[continuation contract](references/continuation.md) at skill handoffs and
+after interruptions. A status question gets a progress answer, then the
+authorized task continues; it does not end the loop.
+Read that contract on entry and bind the development task when host hook
+context is available; use the actual host session ID.
+
 A loop changes the application, or judges code already changed, against a
 target that does not move: the current Spec export, the eval packages and
 project kit the user confirmed, a baseline on the start code, and the
@@ -19,8 +27,8 @@ own tests, run by the CLI, then the user's acceptance), follow
 [references/direct.md](references/direct.md) instead of the main path below.
 
 Below, `edd` is this skill's CLI launcher; [The CLI](#the-cli) says how to
-start it, how it prints, and how to wait for a run (in one go, never by
-polling). What you read of this skill and its references in this session
+start it, how it prints, and how to wait for a run through its host task.
+What you read of this skill and its references in this session
 you need not read again; after the context is compacted, reread only the
 section of the step you are on. Read [references/causes.md](references/causes.md)
 before you classify a check that does not hold.
@@ -80,6 +88,9 @@ For a baseline-based loop:
 5. **Repeat** steps 2 to 4 until the run is `acceptable`, or the loop stops
    or ends. Record a run of the project's own tests with `edd loop tests
    <change> --command <text> --exit-code <n> [--summary <text>]`.
+   The CLI records and gates the loop; it does not schedule these iterations.
+   Execute them within the existing authorization and budget. Do not end the
+   task after one iteration or while a run or required review is still active.
 6. **Final review.** `loop status` gives `review`: the run to review, its
    `flips`, the questions and the reviewer kinds. A reviewer in a fresh
    context answers into a file, recorded with `edd loop review <change>
@@ -143,9 +154,10 @@ warnings; `--full` prints the whole result. The JSON is on one line unless
 stdout is a terminal.
 
 `run start` prints only its final JSON on stdout; progress goes to stderr. A
-run can take minutes, so wait for it in one go: give it the longest timeout
-your shell tool allows, or redirect its stdout to a file and read that file
-once the command has exited. Do not poll it while it runs. A suggested run
+run can take minutes. Keep its host task handle and wait for it to exit,
+using the host's wait operation if the command yields. Give progress updates
+while waiting; do not launch repeated status commands or duplicate runs.
+Redirected output is complete only after the process exits. A suggested run
 never carries `--allow-env`, `--without-env` or `--yes`: add only the names
 the user allowed, on every run that should pass them. A run in which a
 package with a live dependency would go without a credential it needs is

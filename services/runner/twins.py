@@ -84,4 +84,3 @@ class Twins:
         if status not in (204,404) or check != 404:
             raise RuntimeError('Twins cleanup could not be verified')
         return dict(id=self.record['id'], deleted=True, read_after_delete=check)
-

@@ -5,17 +5,37 @@ description: Turn an exported Genesis EDD Spec, or a valid draft, into one end-t
 
 # Write Eval
 
+For a development request, package authoring hands off to proof, baseline,
+confirmation and implementation within the same task. Follow the shared
+[continuation contract](../loop-and-implement/references/continuation.md).
+Wait for started checks and verify reviewer deliverables before handing off.
+Read that contract on entry and bind the development task when host hook
+context is available. Future checks confirmation does not block writing the
+inputs, adapter, environment, verifier and evidence needed for that decision.
+
+The Spec and the requirements it explicitly incorporates define acceptance.
+The CLI binds each scenario and its THEN/AND lines to the package. Use those
+bindings. Consult the project to find evidence, field meanings and a real
+entry point. If an ambiguity or an omitted requirement changes what passes,
+report the gap to the Spec owner and keep that expectation draft.
 The Spec defines acceptance. `edd` is `node <absolute path of this skill>/scripts/run.mjs`; use it for every command, with `--repo <app>`: written out in full, or, in a command that runs it more than once, as a function defined first, `edd() { node <that path> "$@"; }; edd …` (never a variable: zsh runs one holding it as one word), never a CLI on PATH or in the project. Apply a sibling `LOCAL.md` (step 1 prints it). Look up a refusal's gap codes in [commands.md](references/commands.md#gaps). When a result's `must_show` has `map_tool`, tell the user its `message`; no command here needs Genesis Map.
 
 One persistent run of the real candidate. Judge environment-dependent work from the stand-in's own reads, writes or state plus the required result. A recorded reply suffices for output-only work. Fixture proof and candidate behavior are reported separately; actual trials retain behavior.json in the verifier output.
 
 One package, `evals/journey`, exercises one caller goal from discovery through its result. Start the actual program through its normal end-to-end entry point. The lead owns the caller input shared by all check authors; branch scenarios are `out_of_scope`, not tested. It is configuration, never verifier code: rules for the shipped `checks.py`, seed data, one positive fixture. The kit (`.genesis/edd/harness/`) is reused and only grows. Run each command once.
 
+For each bound expectation, record what establishes success, what contradicts it, and when evidence is insufficient to judge it.
+
 ## Roles
 
 - Lead, you: the host's main model. Read only this file, command output and a reference a step links.
 - Workers: the host's small model (Claude Code: Agent tool, `model: "haiku"`; Codex: luna, now gpt-6-luna).
 - Reviewers: the host's main model (Claude Code: the session model), fresh context. Each judges its group's lines and amends the part of a line it judges not faithful: the one review-then-improve pass.
+
+In a broader development task, perform those handoffs now. Use the run-eval
+skill for the baseline and confirmation, then loop-and-implement when the
+checks, baseline and start authorization hold. A missing command suggestion
+does not finish package authoring or the development task.
 
 Workers and reviewers read only their briefs; the CLI writes everything they need. Escalate a worker to a stronger model only after two failed fixes.
 

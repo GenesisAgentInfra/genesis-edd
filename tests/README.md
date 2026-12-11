@@ -1,5 +1,16 @@
 # Tests
 
+`continuation.test.js` covers preparation and implementation handoffs,
+review artifact delivery, recorded start consent, unfinished run recovery,
+budget stops and completion only after user acceptance. It uses the same fake
+Docker and Harbor helpers as the loop tests; it makes no model calls.
+
+`continuation-session.test.js` exercises plugin hook input/output, explicit
+session binding, prompt changes and interruption, bounded stop corrections,
+decision and budget exits, failure evidence, and the hook executable against
+a real synthetic EDD project. It does not claim that a model autonomously
+completes a real application or that a host has trusted the plugin.
+
 `npm test` (`node --test`) runs every `*.test.js` file. Node runs the files in
 parallel, one process each, and the tests of one file one after another, since
 they share `process.env` through `useFakeTools`.

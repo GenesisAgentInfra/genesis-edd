@@ -58,4 +58,3 @@ test('generated stand-ins become loopback providers with separate evidence in on
 test('runner credentials, evidence sealing, cleanup and untrusted archive boundaries', () => {
   execFileSync('python3',['-B','services/runner/tests.py'],{stdio:'pipe'});
 });
-

@@ -22,7 +22,10 @@ for (const order of [['candidate', 'eval'], ['eval', 'candidate']]) {
     const { spec } = plan;
     assert.deepEqual(plan.dispatch.map((entry) => entry.role), ['A', 'B']);
     assert.ok(plan.dispatch.every((entry) => entry.spec === spec));
-    assert.equal(workflowStatus(repo, name).suggestion.parallel.length, 2);
+    const status = workflowStatus(repo, name);
+    assert.equal(status.suggestion.parallel.length, 2);
+    assert.equal(status.continuation.state, 'continue');
+    assert.equal(status.continuation.reason, 'parallel_authoring');
     const first = submitParallel(repo, name, order[0], { spec });
     assert.equal(first.state, 'authoring');
     assert.equal(first[order[1]].state, 'pending');
@@ -33,7 +36,12 @@ for (const order of [['candidate', 'eval'], ['eval', 'candidate']]) {
     assert.equal(joined.state, 'ready_to_run');
     assert.equal(parallelRunInputs(repo, name).join, joined.join);
     assert.equal(submitParallel(repo, name, order[1], { spec }).join, joined.join);
-    assert.deepEqual(workflowStatus(repo, name).suggestion.command.slice(0, 2), ['run', 'start']);
+    const localRun = workflowStatus(repo, name);
+    assert.deepEqual(localRun.suggestion.command.slice(0, 2), ['run', 'start']);
+    assert.ok(!localRun.suggestion.command.includes('--env'));
+    const hostedRun = workflowStatus(repo, name, 'instabox');
+    assert.deepEqual(hostedRun.suggestion.command.slice(-2), ['--env', 'instabox']);
+    assert.equal(hostedRun.continuation.state, 'continue');
     assert.throws(() => submitParallel(repo, name, 'candidate', { spec: 'sha256:' + '0'.repeat(64) }), { code: 'parallel_spec_changed' });
     const file = path.join(repo, 'app', 'results.json');
     writeFileSync(file, readFileSync(file, 'utf8') + '\n');

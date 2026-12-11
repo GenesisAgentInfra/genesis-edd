@@ -17,6 +17,29 @@ For a line that needs a counterexample fixture, the reviewer writes it from
 code, `Task.md`, `checks/`, `runs/`, `review.json`); a reviewer who has read
 those writes only verdicts. Rules in `checks.json` are given from the start.
 
+## Verify delivery
+
+A reviewer task ending is not proof that it reviewed anything. Give a scoped
+brief with the change, assigned lines, allowed files and required output
+paths. If it reports that the payload was omitted or files are unavailable,
+deliver a small readable brief or file containing only `reviewer_brief` and
+its allowed context, and retry within the authorized task. Do not send the
+whole development transcript or reveal withheld material to repair delivery.
+
+Wait for the actual artifacts. Check that counterexamples exist and are
+proved before sending the verdict-phase material. Then inspect `review.json`
+and rerun `eval review`: `delivery.state` must be `ready` for the current
+Spec, package digests and every required answer. `missing`, `invalid` and
+`stale` name unfinished work. A ready delivery can still contain an adverse
+verdict; the confirmation gates continue to enforce that verdict.
+
+If independent review remains unavailable after bounded recovery, disclose
+that limitation. If completing a separate self-review, mark it `self-review`
+and show that fact to the user. Never convert a missing independent review
+to `review`, fill in verdicts on a reviewer's behalf, or claim that a task's
+completion status establishes delivery. Final code review follows the same
+artifact rule: record actual answers for the code being accepted.
+
 ## Which lines need a counterexample
 
 - A line whose every gating check has a `rule`: none. The generated near

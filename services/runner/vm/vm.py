@@ -179,4 +179,3 @@ if __name__=='__main__':
         for file in LOGS.rglob('*'):
             if file.is_file() and not file.is_symlink() and file.stat().st_size < 32<<20:
                 tar.add(file,arcname=str(file.relative_to(LOGS)),recursive=False)
-

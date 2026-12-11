@@ -15,6 +15,7 @@ import { readDecisions } from './records.js';
 import { directFacts } from './direct.js';
 import { parallelActive, parallelStatus, previouslyParallel } from './parallel.js';
 import { mapFacts as mapToolFacts } from './maptool.js';
+import { continuationSuggestion, workflowContinuation } from './continuation.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
 // its own; these names only say which one an action is about.
@@ -79,7 +80,8 @@ export function workflowStatus(repo, name, backend = 'docker') {
     action(['init', '--repo', repo, '--mode', '<new|existing>'], { satisfies: [], needs: ['the project mode: new or existing'] });
     return { schema: 'genesis-edd.workflow-status/1', change: name,
       layers: { spec: null, packages: null, confirmation: null, baseline: null, loop: null, ledger: null, direct: null, machine: { project: null, map, gaps: machineGaps } },
-      gaps: machineGaps, must_show: {}, actions, suggestion: { command: actions[0].command, why: 'Genesis EDD is not initialized in this project.' } };
+      gaps: machineGaps, must_show: {}, actions, continuation: { state: 'continue', reason: 'project_setup', message: 'Initialize the project using the user’s requested scope.' },
+      suggestion: { command: actions[0].command, why: 'Genesis EDD is not initialized in this project.' } };
   }
 
   // Spec: the change folder, its current export by digest, and, when the
@@ -255,7 +257,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
     current: Boolean(confirmations?.current),
     changed_since: confirmations?.match && !confirmations.match.matches ? confirmations.match.packages.map((entry) => entry.id) : [],
     review: review ? { must_decide: review.must_decide.map((item) => item.code), shown: review.shown, confirm: review.confirm, run_plan_tier: review.run_plan?.tier ?? null,
-      gaps: codes(review.gaps) } : null,
+      delivery: review.delivery, gaps: codes(review.gaps) } : null,
     gaps: confirmationGaps,
   } : null;
 
@@ -307,6 +309,9 @@ export function workflowStatus(repo, name, backend = 'docker') {
   }
   const sides = (side) => runs.filter((run) => (side === 'trial' ? isTrial(run) : run.side === side)).length;
   const ledger = !ledgerRead ? { gaps: ledgerGaps } : {
+    latest: runs.length ? { run_id: runs.at(-1).run_id, side: runs.at(-1).side,
+      of_current_export: runs.at(-1).spec_snapshot?.sha256 === handoff?.id,
+      unfinished: ledgerRead.interrupted.some((entry) => entry.run_id === runs.at(-1).run_id) } : null,
     runs: { base: sides('base'), head: sides('head'), trial: sides('trial'), lost: runs.filter(isLost).map((run) => run.run_id),
       interrupted: runs.filter((run) => !usableRun(run) && !isLost(run)).map((run) => run.run_id) },
     index_exists: ledgerRead.index_exists, index_missing: ledgerRead.index_missing, unindexed: ledgerRead.unindexed, altered: ledgerRead.altered,
@@ -473,7 +478,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
       by: 'user', satisfies: ['baseline_on_start_code', 'packages_fixed_in_loop', 'budget_stops_loop'],
       needs: [viaConfirmation ? `user consent: recorded by checks confirmation ${covering.id}` : 'user consent: starting a loop, recorded with --by and --ref',
         'user consent with --by and --ref for a budget above the confirmed one'],
-      blocked_by: startGaps, start_code: pin ? 'pinned' : 'baseline', needed: !(ofExport && phase === 'done') });
+      blocked_by: startGaps, start_code: pin ? 'pinned' : 'baseline', consent_recorded: viaConfirmation, needed: !(ofExport && phase === 'done') });
   }
   if (status) {
     const loopCmd = (...words) => cmd('loop', ...words);
@@ -650,12 +655,21 @@ export function workflowStatus(repo, name, backend = 'docker') {
       }
       const parallelActions = branches.map((item) => ({ ...item, by: item.command.includes('--approved-by') || (item.command[0] === 'loop' && ['start', 'accept'].includes(item.command[1])) ? 'user' : 'agent',
         allowed: true, blocked_by: [], satisfies: [], needs: [], effect: null }));
-      return { schema: 'genesis-edd.workflow-status/1', change: name, layers: { ...layers, baseline: null }, gaps: gaps.filter((gap) => gap.layer !== 'baseline'),
+      const state = parallel.state === 'accepted' ? 'complete' : parallel.state === 'blocked' ? 'blocked'
+        : ['interrupted', 'lost'].includes(parallel.state) ? 'inspect'
+        : parallelActions.length && parallelActions.every((entry) => entry.by === 'user') ? 'decision' : 'continue';
+      const message = parallel.state === 'accepted' ? 'The user accepted the evaluated candidate.'
+        : branches.map((branch) => branch.why).join(' ') || 'Inspect the current parallel run.';
+      const continuation = { state, reason: 'parallel_' + parallel.state, message };
+      return { continuation, schema: 'genesis-edd.workflow-status/1', change: name, layers: { ...layers, baseline: null }, gaps: gaps.filter((gap) => gap.layer !== 'baseline'),
         must_show: mustShow, actions: parallelActions, rules: RULES,
         suggestion: branches.length > 1 ? { parallel: branches, why: 'Each worker can proceed now.' } : branches[0] ?? null };
     }
   }
-  return { schema: 'genesis-edd.workflow-status/1', change: name, layers, gaps, must_show: mustShow, actions, rules: RULES, suggestion };
+  const continuation = workflowContinuation({ layers, gaps, actions, suggestion });
+  return { schema: 'genesis-edd.workflow-status/1', change: name, continuation,
+    suggestion: continuationSuggestion(continuation, actions, suggestion),
+    layers, gaps, must_show: mustShow, actions, rules: RULES };
 }
 
 // The earlier stage-by-stage check, kept as a name for workflowStatus: the

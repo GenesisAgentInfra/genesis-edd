@@ -45,4 +45,3 @@ Gmail and Notion requests go to the private hosted catalog. Other stand-ins
 retain the package definitions in an isolated process on the VM. No user
 package is executed in the controller. The hosted catalog accepts collection
 seeds only. Verify any custom provider routes against it before migrating.
-

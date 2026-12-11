@@ -34,4 +34,3 @@ else: raise RuntimeError("provider proxy timed out")'"""
                 if r.status != 204:
                     raise RuntimeError('Failed to seal evidence')
         return result
-

@@ -131,9 +131,10 @@ CLI builds the image of every package it could run, to record each package's
 build identity ([build-identity.md](build-identity.md)); Harbor's own build then finds the layers
 built, and the builds count in the run's minutes. Progress goes to stderr
 (`GENESIS_EDD_PROGRESS=0` silences it), and stdout holds only the final JSON.
-Wait for `run start` in one go: give it the longest timeout your shell
-allows, or redirect its stdout to a file and read that file once the command
-has exited. Do not poll it while it runs.
+Keep the host task handle for `run start` and wait for it to exit, using the
+host's wait operation across tool yields. Give progress updates while
+waiting; do not launch repeated status commands or duplicate runs. Read
+redirected output as complete only after the process exits.
 `--timeout MIN` is the time each attempt of a package may take (default 30).
 A local run that is stopped midway can leave Harbor's containers behind:
 `edd run cleanup <change> --run <id>` removes the containers, networks and

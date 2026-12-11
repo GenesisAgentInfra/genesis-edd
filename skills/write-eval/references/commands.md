@@ -204,12 +204,17 @@ writes it.
   `package`, `then` and `why`); `suggestion` gives
   `eval confirm` once every line is answered.
 
-`eval check` prints only its final JSON on stdout. Run it once, in the
-background with stdout redirected to a file, and read the file once it
-exits; never poll. After a stop, run it again: proofs are kept. A stopped
-check can leave containers: `docker compose ls --all`, then
-`docker compose -p <project> down` (project names start with the package
-id).
+Each Harbor call of `eval check` adds a few seconds to what its fixture
+takes, and calls run at the same time. An image that has to build first can
+take minutes. `eval check` prints only its final JSON on stdout, and
+progress on stderr. Keep its host task handle and wait for completion,
+including across tool yields; give progress updates without starting
+duplicate checks. Read redirected output only after the process exits.
+After an interruption, inspect the original task before retrying: proved packages are
+kept. A stopped check can leave Harbor's containers running. Their compose
+project names start with the package id, cut to 32 characters.
+`docker compose ls --all` lists them, and
+`docker compose -p <project> down` removes one.
 
 `run start --trial` shows how a package behaves with the real adapter. It is
 recorded and never a proof or baseline; one before the first baseline is

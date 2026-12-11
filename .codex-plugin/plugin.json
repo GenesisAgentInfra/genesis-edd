@@ -1,6 +1,6 @@
 {
   "name": "genesis-edd",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Turn a feature request into a testable spec, build and evaluate a candidate, and use recorded evidence to review or repair it",
   "author": {
     "name": "Genesis Agent Infra",
@@ -11,6 +11,7 @@
   "license": "Apache-2.0",
   "keywords": ["evals", "eval-driven-development", "specs", "harbor", "agents"],
   "skills": "./skills/",
+  "hooks": "./hooks/codex.json",
   "interface": {
     "displayName": "Genesis EDD",
     "shortDescription": "Build and evaluate from a shared spec",

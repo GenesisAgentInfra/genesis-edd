@@ -1121,6 +1121,19 @@ export function reviewEval(repo, name) {
   const lines = reviewLines(state, answers);
   const mustDecide = mustDecideOf(state, lines);
   const proposed = template(state);
+  // Delivery is separate from agreement with the verdicts. A finished
+  // reviewer task or an answer template is not a review of these packages.
+  const deliveryProblem = unreadableReview(state.answers);
+  const staleAnswers = deliveryProblem ? [] : staleReview(state, state.answers);
+  const delivery = { state: !existsSync(reviewFile(repo, name)) ? 'missing'
+    : deliveryProblem ? 'invalid' : staleAnswers.length ? 'stale' : 'ready',
+    problems: deliveryProblem ? [deliveryProblem] : staleAnswers };
+  const repair = delivery.state !== 'ready' ? [] : state.lines.flatMap((row) => {
+    const answer = answers.lines.find((entry) => lineKey(entry.package, entry.then) === lineKey(row.case, row.then));
+    const acceptable = row.status === 'gating' || judgeHeld(row, state.judgeGating)
+      ? ['faithful', ...ACCEPTABLE].includes(answer.verdict) : row.status === 'manual' && answer.verdict === 'not_observable';
+    return acceptable ? [] : [{ package: row.case, then: row.then, verdict: answer.verdict }];
+  });
   const open = (row) => proposed.lines.find((entry) => entry.package === row.case && thenKey(entry.then) === thenKey(row.then))?.verdict === null;
   // A judged line the latest confirmation made gating is asked about as a
   // line its judge check verifies.
@@ -1273,7 +1286,7 @@ export function reviewEval(repo, name) {
     change: name, spec: state.spec,
     confirmation: latest ? { id: latest.id, at: latest.confirmed?.at ?? null, by: latest.confirmed?.by ?? null, kind: latest.confirmed?.kind ?? null } : null,
     current: Boolean(match?.matches),
-    lines, must_decide: mustDecide, must_show: mustShow, shown: digest(JSON.stringify(mustShow)), questions, reviewer_brief: brief, review_template: proposed, run_plan: plan,
+    lines, must_decide: mustDecide, must_show: mustShow, shown: digest(JSON.stringify(mustShow)), questions, reviewer_brief: brief, review_template: proposed, delivery: { ...delivery, repair }, run_plan: plan,
     spec_diff: specDiff(state),
     gaps: [...evalGaps(state), ...(unbound ? [unbound] : []), ...(state.read.gap ? [clean(state.read.gap)] : []),
       ...(drafts ? [drafts] : []), ...shared],
@@ -1312,6 +1325,30 @@ function unreadableReview(answers) {
     }
   }
   return null;
+}
+
+// The same identity and coverage checks for a delivered review and for the
+// user's confirmation. Call only after unreadableReview has accepted it.
+function staleReview(state, answers) {
+  const wanted = new Map(state.lines.map((row) => [lineKey(row.case, row.then), row]));
+  const given = new Set();
+  const stale = [];
+  if (answers.spec !== state.spec) stale.push(`it answers for another Spec export (${answers.spec.slice(7, 19)})`);
+  for (const line of answers.lines) {
+    const key = lineKey(line.package, line.then);
+    const row = wanted.get(key);
+    if (!row) stale.push(`"${line.then}" (${line.package}) is no line of these packages`);
+    else if (given.has(key)) stale.push(`"${line.then}" (${line.package}) is answered twice`);
+    else if (!answersPackage(line, state, row.case)) stale.push(`"${line.then}" (${line.package}) was answered for another version of the package`);
+    given.add(key);
+  }
+  for (const [key, row] of wanted) if (!given.has(key)) stale.push(`"${row.then}" (${row.case}) has no answer`);
+  for (const entry of revisedPackages(state)) {
+    const answer = (answers.packages ?? []).find((item) => item.package === entry.id);
+    if (!answer) stale.push(`${entry.id} changed since the checks were confirmed, and no answer says whether its diff loosens a THEN line`);
+    else if (!answersPackage(answer, state, entry.id)) stale.push(`the answer for the diff of ${entry.id} was written for another version of the package`);
+  }
+  return stale;
 }
 
 // The decision a confirmation gives on a must_decide item: the one its flags
@@ -1412,23 +1449,8 @@ export function confirmEval(repo, name, options = {}) {
     gaps.push(gap('review_unreadable', `${shownFile} cannot be read as a review: ${why}. It is written from \`eval review\`'s review_template, which \`eval review --template FILE\` writes to FILE.`));
   } else {
     const wanted = new Map(state.lines.map((row) => [lineKey(row.case, row.then), row]));
-    const given = new Map();
-    const stale = [];
-    if (answers.spec !== spec) stale.push(`it answers for another Spec export (${answers.spec.slice(7, 19)})`);
-    for (const line of answers.lines) {
-      const key = lineKey(line.package, line.then);
-      const row = wanted.get(key);
-      if (!row) stale.push(`"${line.then}" (${line.package}) is no line of these packages`);
-      else if (given.has(key)) stale.push(`"${line.then}" (${line.package}) is answered twice`);
-      else if (!answersPackage(line, state, row.case)) stale.push(`"${line.then}" (${line.package}) was answered for another version of the package`);
-      given.set(key, line);
-    }
-    for (const [key, row] of wanted) if (!given.has(key)) stale.push(`"${row.then}" (${row.case}) has no answer`);
-    for (const entry of revisedPackages(state)) {
-      const answer = (answers.packages ?? []).find((item) => item.package === entry.id);
-      if (!answer) stale.push(`${entry.id} changed since the checks were confirmed, and no answer says whether its diff loosens a THEN line`);
-      else if (!answersPackage(answer, state, entry.id)) stale.push(`the answer for the diff of ${entry.id} was written for another version of the package`);
-    }
+    const given = new Map(answers.lines.map((line) => [lineKey(line.package, line.then), line]));
+    const stale = staleReview(state, answers);
     if (stale.length) {
       gaps.push(gap('review_stale', `${shownFile} was written for other packages: ${stale.join('; ')}. Any edit to what a package runs changes its run_digest; a fixture added or changed, such as a counterexample, does not. The review_template of \`eval review\`, which \`--template FILE\` writes to FILE, answers for the packages as they are now.`));
     } else {

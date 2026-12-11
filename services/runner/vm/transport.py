@@ -44,4 +44,3 @@ if __name__=='__main__':
         threading.Thread(target=server.serve_forever,daemon=True).start()
     Path('/tmp/edd-proxy.ready').touch()
     threading.Event().wait()
-
