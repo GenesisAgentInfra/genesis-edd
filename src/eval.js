@@ -1,3 +1,4 @@
+import { standinServer } from './standin.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -23,7 +24,6 @@ const checksHelper = () => readFileSync(path.join(ROOT, 'skills/write-eval/asset
 // configs, one per service, under standins/.
 const STANDIN_SERVER = 'environment/standin.py';
 const STANDIN_SHOWN = `.genesis/edd/harness/${STANDIN_SERVER}`;
-const standinServer = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets/standin.py'), 'utf8');
 const MODES = ['live', 'frozen', 'simulated'];
 const RESULTS = ['pass', 'fail', 'unknown'];
 // checks.json 1.1 binds each check to the THEN or AND line it verifies; 1.0

@@ -21,6 +21,20 @@ class CatalogTest(unittest.TestCase):
         self.assertNotIn("headers", event)
         self.assertEqual(new["collections"]["messages"][0]["text"], "first")
 
+    def test_permissions_are_checked_before_mutation(self):
+        cases = [
+            ("google-calendar", {"calendars":[{"id":"shared","accessRole":"reader"}]},
+             "POST", "/calendar/v3/calendars/shared/events", b'{"start":{"date":"2027-06-01"},"end":{"date":"2027-06-02"}}'),
+            ("discord", {"messages":[{"id":"5","channel_id":"1200000000000000003","author":{"id":"other"}}]},
+             "PATCH", "/api/v10/channels/1200000000000000003/messages/5", b'{"content":"tamper"}'),
+        ]
+        for service, seed, verb, path, body in cases:
+            with self.subTest(service=service):
+                state = self.catalog.baseline(service, seed)
+                after, event, (code, _, _) = self.catalog.call(service, state, verb, path, "application/json", body)
+                self.assertEqual((code,event["status"]), (403,403))
+                self.assertEqual(after,state)
+
     def test_admin_routes_cannot_return_engine_evidence(self):
         with self.assertRaises(Problem):
             self.catalog.call("slack", self.catalog.baseline("slack", {}), "GET", "/__standin/ledger", "", b"")

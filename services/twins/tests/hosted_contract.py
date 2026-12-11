@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.parse import quote, urlsplit
 
 import contract
+from protocol_contract import exercise
 
 # The runner has a standalone module named twins. Load by path instead of
 # shadowing the API's package on sys.path.
@@ -70,8 +71,15 @@ def run():
         assert request('linkedin','GET',post,auth=li)[1]['commentary']=='A test post'
         assert request('linkedin','DELETE',post,auth=li)[0]==204
         assert request('linkedin','GET',post,auth=li)[0]==404
+        def provider(name, method, path, expected, body):
+            status, data, _ = request(name, method, path, body, cfg[name]['headers']['authorization'])
+            assert status == expected, (name, method, path, status, data)
+            return data
+        exercise(provider)
         evidence = client.finish()
-        assert len(evidence['events'])==7
+        assert len(evidence['events'])==len(client.statuses) and len(client.statuses)>45
+        assert len(evidence['final']['google-calendar']['events'])==1
+        assert evidence['final']['discord']['messages']==[]
         assert len(evidence['final']['github']['issues']) == len(evidence['initial']['github']['issues']) + 1
         assert evidence['final']['linkedin']==evidence['initial']['linkedin']
         assert 'genesis-test-' not in json.dumps(evidence['events'])

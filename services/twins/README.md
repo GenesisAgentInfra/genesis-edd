@@ -37,6 +37,20 @@ Credentials use the HTTP Bearer scheme. Each run has two independently random to
 
 Provider state and its receipt commit in the same PostgreSQL transaction. Calls within a run execute in sequence. Different runs can proceed independently. A failed provider lookup produces a receipt with HTTP 404. Export the state and evidence **before** destroying the run. The default TTL is one hour (range 60 seconds to 24 hours). Expired credentials stop working immediately. A background job deletes expired data in batches. Each run accepts up to 1,000 recorded provider calls, and each service has a 512 KiB state limit. The request body limit is 64 KiB.
 
+## Provider behavior
+
+| Name | API root after the run-specific base | Examples and limits |
+| --- | --- | --- |
+| `github` | `/repos` | REST issues, comments, pull requests and reviews for one repository. No GraphQL. |
+| `linkedin` | `/rest` | Posts return their identifier in `x-restli-id`. URL-encode it for reads and deletes. |
+| `gmail` | `/gmail/v1` | Messages, threads and drafts. Mail stays in the session. |
+| `notion` | `/v1` | Search, page writes and database queries against seeded schemas. |
+| `slack` | `/` | Web API calls such as `chat.postMessage` and `conversations.history`. |
+| `google-calendar` | `/calendar/v3` | Seed `calendars` and `events` with a `calendarId` on each event. Supports time windows, pagination, event moves, ACL records and free/busy. Recurrence, push delivery and incremental sync are unavailable. |
+| `discord` | `/api/v10` | Seed `users`, `guilds`, `channels` and `messages` with string IDs. The first bot is the caller. Text messages, threads, pins and reactions share channel state. No gateway or multipart uploads. |
+
+The hosted API authenticates the run token. Within an EDD package, pass the supplied synthetic SDK token with the provider's normal scheme, such as `Bot` for Discord. Local Docker runs include the same protocol handlers in the generated `standin.py`. Use `eval sync` to refresh a kit.
+
 ## Run locally
 
 Start a disposable PostgreSQL database and set `DATABASE_URL`. Use a randomly generated provisioning secret with at least 32 characters. Run these commands from this directory.

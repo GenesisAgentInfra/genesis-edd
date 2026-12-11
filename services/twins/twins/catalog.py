@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -12,7 +13,9 @@ from .errors import Problem
 
 def provider_names(root):
     names = json.loads((root / "hosted.json").read_bytes())
-    if not names or len(names) != len(set(names)) or any(not name.isidentifier() or not name.isascii() for name in names):
+    if (not isinstance(names, list) or not names
+            or any(not isinstance(n, str) or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", n) for n in names)
+            or len(names) != len(set(names))):
         raise ValueError("Invalid provider manifest")
     return names
 
@@ -32,12 +35,18 @@ class Catalog:
         spec.loader.exec_module(self.engine)
         self.definitions = {n: json.loads((root / "standins" / (n + ".json")).read_text()) for n in provider_names(root)}
 
-    def describe(self):
-        return {name: {"url_env": d["url_env"], "token_env": d.get("token_env"),
+        for name, definition in self.definitions.items():
+            for route in definition["routes"]:
+                if "protocol" in route and (route["protocol"] != name or name not in self.engine.PROTOCOLS):
+                    raise ValueError("Missing or mismatched service handler for " + name)
+        self.metadata = {name: {"url_env": d["url_env"], "token_env": d.get("token_env"),
                        "routes_sha256": fingerprint(d.get("routes", [])),
                        "defaults_sha256": fingerprint(d["collections"]),
                        "routes": len(d.get("routes", []))}
                 for name, d in self.definitions.items()}
+
+    def describe(self):
+        return copy.deepcopy(self.metadata)
 
     def baseline(self, name, seed):
         definition = self.definitions[name]

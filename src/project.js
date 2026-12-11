@@ -59,6 +59,7 @@ const PREVIOUS_SKILL_HASHES = {
   'write-eval/references/checks.md': ['sha256:2c0df670cbe1dc7816ac590c9ff5181133216cdf8935fc8c31ba3998c0124db5'],
   'write-eval/assets/checks.py': ['sha256:cf7f1fe74b5ce0af24124b8ae95b33cfbb31189f6d5047188738ca1dcacbadf5'],
   'loop-and-implement/references/continuation.md': ['sha256:2b6d8f448c62feb8fa7c7bd198f66d6bda26565737d4d2d8b9f0cf6fcd852ac1'],
+  'write-eval/assets/hosted.json': ['sha256:60cd08989c3ee08f9f1833c0e45911ae33dc795fb6e5d34964f7b54474ce85d8'],
   'write-eval/assets/standin.py': [
     'sha256:693d599450684ef3b2d7d2eb1e7293d71deae7c1b18eda2df9a780dd702352e3',
     'sha256:14a0e48fc99376509ee01586fbc8393d6e48a151639bf5775a7f0185b0880c33',

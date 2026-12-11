@@ -1,9 +1,9 @@
 name: Twins
 on:
   push:
-    paths: ['services/twins/**', 'services/runner/**', 'src/instabox.js', 'skills/write-eval/assets/hosted.json', 'skills/write-eval/assets/standin.py', 'skills/write-eval/assets/standins/**', '.github/workflows/twins.yml']
+    paths: ['services/twins/**', 'services/runner/**', 'src/instabox.js', 'src/standin.js', 'skills/write-eval/assets/hosted.json', 'skills/write-eval/assets/protocols/**', 'skills/write-eval/assets/standin.py', 'skills/write-eval/assets/standins/**', '.github/workflows/twins.yml']
   pull_request:
-    paths: ['services/twins/**', 'services/runner/**', 'src/instabox.js', 'skills/write-eval/assets/hosted.json', 'skills/write-eval/assets/standin.py', 'skills/write-eval/assets/standins/**', '.github/workflows/twins.yml']
+    paths: ['services/twins/**', 'services/runner/**', 'src/instabox.js', 'src/standin.js', 'skills/write-eval/assets/hosted.json', 'skills/write-eval/assets/protocols/**', 'skills/write-eval/assets/standin.py', 'skills/write-eval/assets/standins/**', '.github/workflows/twins.yml']
 permissions:
   contents: read
 jobs:

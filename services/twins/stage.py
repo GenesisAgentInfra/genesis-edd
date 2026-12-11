@@ -18,6 +18,9 @@ def stage(dest):
     (dest / "assets/standins").mkdir(parents=True)
     shutil.copy2(assets / "standin.py", dest / "assets")
     shutil.copy2(assets / "hosted.json", dest / "assets")
+    (dest / "assets/protocols").mkdir()
+    for path in sorted((assets / "protocols").glob("*.py")):
+        shutil.copy2(path, dest / "assets/protocols")
     from twins.catalog import provider_names
     for name in provider_names(assets):
         shutil.copy2(assets / "standins" / (name + ".json"), dest / "assets/standins")

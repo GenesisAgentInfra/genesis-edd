@@ -550,6 +550,25 @@ def prepare(path):
         os.makedirs(folder, exist_ok=True)
 
 
+# BEGIN protocol loader
+# The standalone source tree and the private API use adjacent operator-owned
+# Python modules. eval sync inlines those same handlers into the sealed kit.
+def _protocols():
+    import importlib.util
+    from pathlib import Path
+    handlers = {}
+    for file in sorted(Path(__file__).with_name("protocols").glob("*.py")):
+        spec = importlib.util.spec_from_file_location("edd_" + file.stem, file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        handlers[file.stem.replace("_", "-")] = module.respond
+    return handlers
+
+
+PROTOCOLS = _protocols()
+# END protocol loader
+
+
 class Service:
     def __init__(self, config, ledger_path=None, state_path=None):
         self.config = config
@@ -599,6 +618,14 @@ class Service:
         for name, want in required.items():
             if request["headers"].get(name.lower()) not in (want if isinstance(want, list) else [want]):
                 return 401, {"error": f"missing or wrong header {name}"}, {}
+        if "protocol" in route:
+            handler = PROTOCOLS.get(route["protocol"])
+            if handler is None:
+                return 501, {"error": "protocol unavailable"}, {}
+            result = handler(self, route, request)
+            if 200 <= result[0] < 300 and route.get("action") in ("create", "update", "delete"):
+                self.changed()
+            return result
         if "sequence" in route:
             count = self.served.get(index, 0)
             self.served[index] = count + 1
@@ -749,6 +776,8 @@ def server(service, port):
             raw_text = isinstance(answer, str) and "json" not in kind
             data = (answer if raw_text else json.dumps(answer, ensure_ascii=False)).encode("utf-8")
             extra = {name: value for name, value in extra.items() if name.lower() != "content-type"}
+            if status in (204, 304):
+                data = b""
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
