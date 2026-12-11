@@ -8,7 +8,8 @@ NATIVE = {'stripe': (native_stripe.metadata, native_stripe.Stripe)}
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, owner=None):
+        self.owner = owner
         self.twins = Twins()
         self.adapters = {}
         self.sealed = self.started = False
@@ -24,7 +25,7 @@ class Session:
         regular = {name:values for name,values in seed.items() if name not in NATIVE}
         session = self.twins.begin(regular) if regular else {'id':secrets.token_hex(16)}
         for name in seed.keys() & NATIVE.keys():
-            instance = NATIVE[name][1]()
+            instance = NATIVE[name][1](self.owner)
             self.adapters[name] = instance
             instance.begin(seed[name])
         return session

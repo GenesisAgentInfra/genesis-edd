@@ -8,7 +8,7 @@ root = Path(__file__).resolve().parent
 
 def stage(dest):
     dest.mkdir(parents=True, exist_ok=False)
-    for file in ('Dockerfile','issue.py','server.py','twins.py','session.py','native_stripe.py'):
+    for file in ('Dockerfile','issue.py','server.py','twins.py','session.py','native_stripe.py','reserve.py'):
         shutil.copy2(root/file,dest/file)
     (dest/'vm').mkdir()
     for file in ('edd_hosted.py','vm.py','transport.py'):

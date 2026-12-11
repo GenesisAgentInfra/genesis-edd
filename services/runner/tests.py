@@ -29,6 +29,31 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse(server.authorized(stamp+'.'+'a'*64))
         self.assertFalse(server.authorized(''))
 
+    def test_reserved_sandbox_is_private_single_use_and_time_limited(self):
+        import reserve
+        from datetime import datetime, timezone, timedelta
+        tomorrow = (datetime.now(timezone.utc)+timedelta(days=1)).date().isoformat()
+        owner = 'a'*64
+        data = dict(key='rkcs_test_'+'x'*20,expires=tomorrow)
+        with tempfile.TemporaryDirectory() as d, patch.object(reserve,'BASE',Path(d)/'private'):
+            with self.assertRaises(ValueError):
+                reserve.reserve(owner,dict(data,key='sk_test_'+'x'*20))
+            reserve.reserve(owner,data)
+            with self.assertRaises(FileExistsError):
+                reserve.reserve(owner,data)
+            self.assertIsNone(reserve.consume('b'*64))
+            self.assertEqual(reserve.consume(owner),(data['key'],tomorrow))
+            self.assertIsNone(reserve.consume(owner))
+            reserve.reserve(owner,data)
+            os.utime(reserve.location(owner),(0,0))
+            with self.assertRaises(ValueError):
+                reserve.consume(owner)
+            self.assertFalse(reserve.location(owner).exists())
+            reserve.reserve(owner,data)
+            os.utime(reserve.location(owner),(0,0))
+            reserve.purge_expired()
+            self.assertFalse(reserve.location(owner).exists())
+
     def test_native_sandbox_limits_and_secret_isolation(self):
         from native_stripe import Stripe
         stripe = Stripe()

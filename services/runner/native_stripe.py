@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from reserve import consume
 from urllib.parse import parse_qs, urlencode
 
 
@@ -67,7 +68,8 @@ class Stripe:
     name = 'stripe'
     base = '/v1/customers'
 
-    def __init__(self):
+    def __init__(self, owner=None):
+        self.owner = owner
         self.key = None
         self.expiry = None
         self.calls = 0
@@ -79,7 +81,7 @@ class Stripe:
         if (not isinstance(seed,dict) or set(seed)-{'customers'} or not isinstance(seed.get('customers',[]),list)
                 or len(seed.get('customers',[]))>5 or not all(safe_fields(row) for row in seed.get('customers',[]))):
             raise ValueError('Expected up to five synthetic customer seeds, without preset identifiers')
-        self.key, self.expiry = provision()
+        self.key, self.expiry = consume(self.owner) or provision()
         if self.snapshot()['customers']:
             raise RuntimeError('Stripe sandbox is not empty')
         self.empty_at_start = True

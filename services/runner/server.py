@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from session import Session
+from reserve import purge_expired
 
 LIMIT = 32 << 20
 JOBS = {}
@@ -59,7 +60,7 @@ class Job:
     def __init__(self, owner):
         self.id, self.vm = secrets.token_hex(16), secrets.token_urlsafe(32)
         self.owner = hashlib.sha256(owner.encode()).digest()
-        self.lock, self.twins = threading.Lock(), Session()
+        self.lock, self.twins = threading.Lock(), Session(self.owner)
         self.stage, self.done, self.result, self.error = 'queued', None, None, None
         self.audit = {'job':self.id,'provider':'instabox','template':'agent-browser','ttl_minutes':10}
 
@@ -229,6 +230,13 @@ if __name__=='__main__':
         if not os.environ.get(key):
             raise RuntimeError('Missing '+key)
     class Server(ThreadingHTTPServer):
+        next_purge = 0
         def service_actions(self):
             prune()
+            if time.monotonic() >= self.next_purge:
+                self.next_purge = time.monotonic()+30
+                try:
+                    purge_expired()
+                except OSError:
+                    print('Could not expire sandbox reservations',flush=True)
     Server(('0.0.0.0',int(os.getenv('PORT',8080))),Handler).serve_forever()
