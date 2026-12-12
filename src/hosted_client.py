@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.error import HTTPError
 
 MAX = 32 << 20
+MAX_RESULT = 128 << 20
 HERE = Path(__file__).resolve().parent
 
 
@@ -42,8 +43,9 @@ def request(method, path, body=None):
                                     'Content-Type':'application/gzip'},method=method)
     try:
         with build_opener(NoRedirect).open(req,timeout=60) as response:
-            result = response.read(MAX+1)
-            if len(result)>MAX:
+            limit = MAX_RESULT if path.endswith('/result') else MAX
+            result = response.read(limit+1)
+            if len(result)>limit:
                 raise ValueError('Response too large')
             return result if path.endswith('/result') else json.loads(result)
     except HTTPError as e:
@@ -75,15 +77,16 @@ def bundle(task, kit, opts):
     return buf.getvalue()
 
 
-def receive(data, logs, number, expected=None):
+def receive(data, logs, number, expected=None, *, desktop=False):
     # No links, traversal, special files, overwrites of another call, or remote code execution.
     expanded = 0
     receipt = None
+    movies = []
     with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as tar:
         for e in tar:
             parts = Path(e.name).parts
             expanded += e.size
-            if not e.isfile() or not parts or '..' in parts or Path(e.name).is_absolute() or expanded > 128<<20:
+            if not e.isfile() or not parts or '..' in parts or Path(e.name).is_absolute() or expanded > MAX_RESULT:
                 raise ValueError('Invalid job result')
             if parts[0]=='harbor' and len(parts)>=3:
                 f = logs.joinpath(*parts)
@@ -96,12 +99,25 @@ def receive(data, logs, number, expected=None):
             if not f.resolve().is_relative_to(logs.resolve()):
                 raise ValueError('Result outside logs')
             f.parent.mkdir(parents=True,exist_ok=True)
-            with f.open('xb') as out:
-                out.write(tar.extractfile(e).read())
+            movie = len(parts) == 4 and parts[0] == 'harbor' and parts[2:] == ('agent', 'desktop.mp4')
+            checksum = hashlib.sha256() if movie else None
+            with tar.extractfile(e) as source, f.open('xb') as out:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    out.write(chunk)
+                    if movie:
+                        checksum.update(chunk)
+            if movie:
+                movies.append(dict(path=e.name, bytes=e.size, sha256=checksum.hexdigest()))
             if e.name=='instabox.json':
                 receipt = json.loads(f.read_bytes())
     if not receipt or receipt.get('error') or receipt.get('harbor_exit')!=0:
         raise RuntimeError('Cloud execution failed. Inspect the attempt log and Harbor result.')
+    if desktop or receipt.get('desktop'):
+        if len(movies) != 1 or not movies[0]['bytes']:
+            raise RuntimeError('Expected one complete desktop recording for this hosted trial')
+        # Older runners returned only the MP4. New runners also declare its digest.
+        if 'recording' in receipt and receipt['recording'] != movies[0]:
+            raise RuntimeError('Desktop recording does not match the VM receipt')
     if expected or receipt.get('hosted'):
         evidence = json.loads((logs/('attempt-'+str(number))/'remote/twins.json').read_bytes())
         raw = json.dumps(evidence,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
@@ -131,11 +147,14 @@ def main():
         if status['error'] or not status['audit'].get('machine_deleted'):
             raise RuntimeError(status['error'] or 'Machine cleanup unverified')
         data = request('GET',route+'/result')
+        digest = status['audit'].get('result_sha256')
+        if digest and hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError('Downloaded evidence does not match the runner receipt')
         try:
             with tempfile.TemporaryDirectory(dir=target) as folder:
                 staging = Path(folder)
                 try:
-                    receive(data,staging,n,status['audit'].get('evidence_sha256'))
+                    receive(data,staging,n,status['audit'].get('evidence_sha256'),desktop=opts['desktop'])
                     for entry in (staging/'harbor').iterdir():
                         published = logs/'harbor'/entry.name
                         published.parent.mkdir(exist_ok=True)
