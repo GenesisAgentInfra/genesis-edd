@@ -14,9 +14,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from twins import Twins
+from session import Session
+from reserve import purge_expired
 
 LIMIT = 32 << 20
+RESULT_LIMIT = 128 << 20
 JOBS = {}
 LOCK = threading.Lock()
 STARTS = collections.deque()
@@ -48,6 +50,10 @@ def pack(data, job):
     with tarfile.open(fileobj=buf,mode='w') as tar:
         for file in sorted((HOME/'vm').glob('*.py')):
             tar.add(file,arcname=file.name,recursive=False)
+        for name in ('worker.py','requirements.lock','Dockerfile'):
+            tar.add(HOME/'vm/parser'/name,arcname='parser/'+name,recursive=False)
+        for name in ('api.cjs','seed.cjs'):
+            tar.add(HOME/'vm/documenso'/name,arcname='documenso/'+name,recursive=False)
         for name, raw in [('input.tgz',data),('control.json',json.dumps(config).encode())]:
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(raw), 0o600
@@ -59,9 +65,51 @@ class Job:
     def __init__(self, owner):
         self.id, self.vm = secrets.token_hex(16), secrets.token_urlsafe(32)
         self.owner = hashlib.sha256(owner.encode()).digest()
-        self.lock, self.twins = threading.Lock(), Twins()
+        self.lock, self.twins = threading.Lock(), Session(self.owner)
+        self.sequence, self.last_digest, self.last_reply = 0, None, None
         self.stage, self.done, self.result, self.error = 'queued', None, None, None
         self.audit = {'job':self.id,'provider':'instabox','template':'agent-browser','ttl_minutes':10}
+
+    def database(self, operation):
+        # Opaque stdin goes only to this job’s sandbox. No input-controlled
+        # command, target, connection string or environment is used.
+        command = 'cd /tmp/edd && venv/bin/python -I native_db.py'
+        out = ib('exec', self.machine, '--stdin', '--timeout', '15', '--json', '--', command,
+                 payload=json.dumps(operation).encode(), timeout=20)
+        if out.get('exitCode') or out.get('timedOut'):
+            raise RuntimeError('Isolated database worker failed')
+        result = json.loads(out['stdout'])
+        if not isinstance(result,dict) or 'failure' in result:
+            raise RuntimeError('Isolated database operation failed')
+        return result
+
+    def documenso(self, operation):
+        command = 'cd /tmp/edd && venv/bin/python -I native_documenso.py'
+        out = ib('exec', self.machine, '--stdin', '--timeout', '17', '--json', '--', command,
+                 payload=json.dumps(operation).encode(), timeout=20)
+        if out.get('exitCode') or out.get('timedOut'):
+            raise RuntimeError('Documenso worker failed')
+        result = json.loads(out['stdout'])
+        if not isinstance(result,dict) or 'failure' in result:
+            raise RuntimeError('Documenso operation failed')
+        return result
+
+    def document(self, operation):
+        command = 'cd /tmp/edd && venv/bin/python -I native_document.py'
+        out = ib('exec', self.machine, '--stdin', '--timeout', '18', '--json', '--', command,
+                 payload=json.dumps(operation).encode(), timeout=20)
+        if out.get('exitCode') or out.get('timedOut'):
+            raise RuntimeError('Isolated document worker failed')
+        result = json.loads(out['stdout'])
+        if not isinstance(result,dict) or result.get('removed') is not True:
+            raise RuntimeError('Document worker cleanup unverified')
+        if 'failure' in result:
+            reason = result['failure']
+            if reason not in ('worker_exit','worker_timeout','worker_output'):
+                reason = 'worker_error'
+            self.audit['document_failure'] = reason
+            self.error = 'Isolated parser failed'
+        return result
 
     def run(self, data):
         start, machine = time.monotonic(), None
@@ -70,7 +118,10 @@ class Job:
             self.stage = 'provision'
             box = ib('create','--json','--template','agent-browser','--name',name,'--meta','genesis='+self.id,
                      '--secrets','none','--no-vault','--delete-after','10m','--ready-timeout','75s')
-            machine = box['id']
+            machine = self.machine = box['id']
+            self.twins.database = self.database
+            self.twins.document = self.document
+            self.twins.documenso = self.documenso
             self.audit['create_seconds'] = round(time.monotonic()-start,3)
             self.stage = 'run'
             cmd = 'set -eu; umask 077; mkdir /tmp/edd; cd /tmp/edd; tar xf -; python3 -I -u vm.py'
@@ -81,9 +132,10 @@ class Job:
             with tempfile.TemporaryDirectory() as folder:
                 file = Path(folder)/'result.tgz'
                 ib('pull',machine,'/tmp/edd/result.tgz',str(file),'--json')
-                if not file.is_file() or file.is_symlink() or file.stat().st_size > LIMIT:
+                if not file.is_file() or file.is_symlink() or file.stat().st_size > RESULT_LIMIT:
                     raise RuntimeError('Unexpected artifact')
                 self.result = file.read_bytes()
+                self.audit['result_sha256'] = hashlib.sha256(self.result).hexdigest()
         except Exception as exc:
             self.error = self.stage+' failed: '+(str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)
             print('job',self.id,self.error,flush=True)
@@ -91,12 +143,13 @@ class Job:
             self.stage = 'cleanup'
             try:
                 with self.lock:
-                    self.vm = None
-                    self.audit['twins'] = self.twins.destroy()
+                    self.vm = self.last_reply = None
                     self.audit['sealed'] = self.twins.sealed
                     self.audit['requests'] = self.twins.statuses
+                    self.audit['twins'] = self.twins.destroy()
             except Exception:
-                self.error = 'Twins cleanup unverified'
+                self.audit['twins'] = self.twins.cleanup
+                self.error = ((self.error + '. ') if self.error else '') + 'Twins cleanup unverified'
             try:
                 for attempt in range(4):
                     rows = ib('ls','--json',timeout=15)
@@ -120,8 +173,27 @@ class Job:
             self.done = time.monotonic()
             print('job',self.id,self.stage,self.audit['seconds'],flush=True)
 
+    def exchange(self, raw):
+        # One serialized VM stream per job. A lost HTTP acknowledgement can
+        # replay just its response, never the provider mutation. Hold job.lock.
+        data=json.loads(raw)
+        seq=data.pop('sequence',None) if isinstance(data,dict) else None
+        if type(seq) is not int or seq<=0:
+            raise ValueError('Missing operation sequence')
+        digest=hashlib.sha256(raw).digest()
+        if seq==self.sequence and digest==self.last_digest and self.last_reply is not None:
+            self.audit['replayed_responses']=self.audit.get('replayed_responses',0)+1
+            return self.last_reply
+        if seq!=self.sequence+1 or (self.sequence and self.last_reply is None):
+            raise ValueError('Stale, conflicting or incomplete operation')
+        self.sequence,self.last_digest,self.last_reply=seq,digest,None
+        self.last_reply=self.dispatch(data)
+        return self.last_reply
+
     def dispatch(self, data):
         op = data.get('op')
+        if op=='catalog':
+            return self.twins.catalog()
         if op=='begin':
             return self.twins.begin(data['seed'])
         if op=='call':
@@ -181,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
             with job.lock:
                 if not job.vm or not secrets.compare_digest(token,job.vm):
                     return self.reply(403,{})
-                return self.reply(200,job.dispatch(json.loads(self.body(128<<10))))
+                return self.reply(200,job.exchange(self.body(128<<10)))
         if not authorized(token):
             return self.reply(401,{'error':'A valid Genesis run ticket is required'})
         if self.command=='POST' and self.path=='/v1/jobs':
@@ -227,6 +299,13 @@ if __name__=='__main__':
         if not os.environ.get(key):
             raise RuntimeError('Missing '+key)
     class Server(ThreadingHTTPServer):
+        next_purge = 0
         def service_actions(self):
             prune()
+            if time.monotonic() >= self.next_purge:
+                self.next_purge = time.monotonic()+30
+                try:
+                    purge_expired()
+                except OSError:
+                    print('Could not expire sandbox reservations',flush=True)
     Server(('0.0.0.0',int(os.getenv('PORT',8080))),Handler).serve_forever()

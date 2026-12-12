@@ -28,6 +28,367 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse(server.authorized(stamp+'.'+'a'*64))
         self.assertFalse(server.authorized(''))
 
+    def test_reserved_sandbox_is_private_single_use_and_time_limited(self):
+        import reserve
+        from datetime import datetime, timezone, timedelta
+        tomorrow = (datetime.now(timezone.utc)+timedelta(days=1)).date().isoformat()
+        owner = 'a'*64
+        data = dict(key='rkcs_test_'+'x'*20,expires=tomorrow)
+        with tempfile.TemporaryDirectory() as d, patch.object(reserve,'BASE',Path(d)/'private'):
+            with self.assertRaises(ValueError):
+                reserve.reserve(owner,dict(data,key='sk_test_'+'x'*20))
+            reserve.reserve(owner,data)
+            with self.assertRaises(FileExistsError):
+                reserve.reserve(owner,data)
+            self.assertIsNone(reserve.consume('b'*64))
+            self.assertEqual(reserve.consume(owner),(data['key'],tomorrow))
+            self.assertIsNone(reserve.consume(owner))
+            reserve.reserve(owner,data)
+            os.utime(reserve.location(owner),(0,0))
+            with self.assertRaises(ValueError):
+                reserve.consume(owner)
+            self.assertFalse(reserve.location(owner).exists())
+            reserve.reserve(owner,data)
+            os.utime(reserve.location(owner),(0,0))
+            reserve.purge_expired()
+            self.assertFalse(reserve.location(owner).exists())
+
+    def test_native_sandbox_limits_and_secret_isolation(self):
+        from native_stripe import Stripe
+        stripe = Stripe()
+        stripe.key = 'sk_live_invalid'
+        with self.assertRaises(RuntimeError):
+            stripe.send('GET','/v1/customers')
+        def post(path,text):
+            return stripe.call(dict(method='POST',path=path,mime='application/x-www-form-urlencoded',
+                                    body=base64.b64encode(text.encode()).decode()))
+        with patch.object(stripe,'send') as send:
+            for target,data in [('/v1/payment_intents','amount=42'),('//host/',''),('/v1/customers/../payouts',''),
+                                ('/v1/customers?expand=1',''),('/v1/customers','email=x@real.dev'),
+                                ('/v1/customers','description=a&description=b'),('/v1/customers','source=x')]:
+                self.assertEqual(post(target,data)[0],400)
+            send.assert_not_called()
+        with patch('native_stripe.provision') as provision:
+            with self.assertRaises(ValueError):
+                stripe.begin({'customers':[{'id':'injected'}]})
+            provision.assert_not_called()
+
+    def test_native_replay_order_and_cleanup_on_failure(self):
+        import session
+        job = session.Session()
+        job.twins.providers = {'slack':{}}
+        calls = []
+        key = 'rkcs_test_'+'x'*20
+        def send(self,method,path,fields=None,idem=None):
+            calls.append((method,path,idem))
+            if method=='GET':
+                return 200,dict(data=[])
+            return 200,dict(id='cus_1',livemode=False)
+        with patch('native_stripe.provision',return_value=(key,'2030-01-01')),patch('native_stripe.Stripe.send',send), \
+                patch.object(job.twins,'begin',return_value={'id':'run'}),patch.object(job.twins,'call',return_value=[200,{},{}]), \
+                patch.object(job.twins,'finish',return_value=dict(initial={},final={},events=[
+                    dict(service='slack',entry=dict(method='GET',status=200))])),patch.object(job.twins,'destroy',return_value={'deleted':True}):
+            job.twins.record = {'id':'run'}
+            job.begin({'stripe':{},'slack':{}})
+            req = dict(service='stripe',method='POST',path='/v1/customers',mime='application/x-www-form-urlencoded',
+                       body=base64.b64encode(b'name=Synthetic').decode(), idempotency='retry-A')
+            job.call(req)
+            job.call(dict(service='slack',method='GET',path='/auth.test'))
+            job.call(req)
+            evidence = job.finish()
+            self.assertEqual([(e['seq'],e['service']) for e in evidence['events']],[(1,'stripe'),(2,'slack'),(3,'stripe')])
+            self.assertEqual(len([c for c in calls if c[2]=='retry-A']),2)
+            self.assertNotIn(key,json.dumps(evidence))
+            with self.assertRaises(ValueError):
+                job.call(req)
+            with patch.object(job.adapters['stripe'],'snapshot',side_effect=RuntimeError('offline')):
+                with self.assertRaises(RuntimeError):
+                    job.destroy()
+            self.assertIsNone(job.adapters['stripe'].key)
+            job.twins.destroy.assert_called_once()
+
+    def test_native_catalog_has_a_local_definition(self):
+        import session
+        base = Path(__file__).resolve().parents[2]/'skills/write-eval/assets'
+        self.assertEqual(set(session.NATIVE),set(json.loads((base/'native.json').read_bytes())))
+        for key,(describe,_) in session.NATIVE.items():
+            spec = json.loads((base/'standins'/(key+'.json')).read_bytes())
+            self.assertEqual(describe()['routes'],len(spec['routes']))
+            self.assertNotIn(key,json.loads((base/'hosted.json').read_bytes()))
+
+    def test_disconnected_response_replays_result_without_repeating_write(self):
+        from vm import vm
+        from http.client import RemoteDisconnected
+        job=server.Job('owner')
+        seen=[]
+        def respond(request,timeout):
+            seen.append(request.data)
+            answer=job.exchange(request.data)
+            if len(seen)==1:
+                raise RemoteDisconnected()
+            return io.BytesIO(json.dumps(answer).encode())
+        with patch.object(job.twins,'call',return_value=[201,{'id':'created'},{}]) as write, \
+                patch.object(vm,'CONTROL',dict(url='https://test.invalid/',token='synthetic')), \
+                patch.object(vm,'urlopen',side_effect=respond):
+            self.assertEqual(vm.cloud('call',service='store',method='POST')[0],201)
+            self.assertEqual(seen[0],seen[1])
+            write.assert_called_once()
+            self.assertEqual(job.audit['replayed_responses'],1)
+            with self.assertRaises(ValueError):
+                job.exchange(seen[0].replace(b'POST',b'GET'))
+            vm.cloud('call',service='store',method='POST')
+            self.assertEqual(write.call_count,2)
+            with self.assertRaises(ValueError):
+                job.exchange(seen[0])
+
+    def test_uncertain_provider_operation_cannot_be_reexecuted(self):
+        job=server.Job('owner')
+        with patch.object(job,'dispatch',side_effect=RuntimeError('lost outcome')) as provider:
+            with self.assertRaises(RuntimeError):
+                job.exchange(b'{"sequence":1}')
+            for raw in [b'{"sequence":1}',b'{"sequence":2}',b'{}',b'{"sequence":true}']:
+                with self.assertRaises(ValueError): job.exchange(raw)
+            provider.assert_called_once()
+
+    def test_documenso_draft_boundaries_and_evidence(self):
+        from native_documenso import Documenso, draft, pdf
+        from unittest.mock import Mock
+        doc=Documenso()
+        doc.rpc=Mock(return_value={'status':200,'data':{'id':'envelope_1'}})
+        def send(path,data=None,mime='application/json',method='POST'):
+            raw=data if isinstance(data,bytes) else json.dumps(data).encode() if data is not None else b''
+            return doc.call(dict(method=method,path='/api/v2/'+path,mime=mime,
+                                 body=base64.b64encode(raw).decode()))[0]
+        for path in ('envelope/distribute','envelope/duplicate','envelope/../webhook','//external','folder/delete?x=2'):
+            self.assertEqual(send(path,{}),422)
+        self.assertEqual(send('folder?type=A&type=B',method='GET'),422)
+        self.assertEqual(send('folder/create',b'{"name":"a","name":"b"}'),422)
+        self.assertEqual(send('envelope/recipient/update-many',dict(envelopeId='e',data=[dict(id=1,email='user@example.com')])),422)
+        payload=dict(title='Contract',type='DOCUMENT')
+        for raw,mime in (draft(dict(payload,recipients=[dict(role='SIGNER',email='user@example.com')])),
+                         draft(payload,b'%PDF-1.7'+b'a'*32768),draft(payload,b'bad'),draft(payload,filename='../x.pdf')):
+            self.assertEqual(send('envelope/create',raw,mime),422)
+        doc.rpc.assert_not_called()
+        self.assertEqual(send('envelope/create',*draft(payload)),200)
+        entry=doc.events[-1]['entry']
+        self.assertEqual(entry['body']['files'][0]['sha256'],hashlib.sha256(pdf()).hexdigest())
+        self.assertNotIn('JVBER',json.dumps(entry))
+        self.assertNotIn('%PDF-',json.dumps(entry))
+        doc.rpc.return_value={'removed':False}
+        with self.assertRaises(RuntimeError): doc.destroy()
+        doc.rpc.return_value={'removed':True}
+        self.assertTrue(doc.destroy()['removed'])
+
+    def test_documenso_data_only_seeds_use_assigned_folder_ids(self):
+        from native_documenso import Documenso, upload
+        from unittest.mock import Mock
+        doc=Documenso()
+        rows={'folders':[{'name':'Test','id':'folder_ref'}],
+              'templates':[{'title':'T','folderId':'folder_ref','recipients':[{'name':'Client','role':'SIGNER','email':''}]}]}
+        doc.rpc=Mock(side_effect=[dict(status=200,data=dict(id='official_id')),dict(status=200,data=dict(id='env')),
+                                  dict(folders=[],envelopes=[])])
+        doc.begin(rows)
+        data=doc.rpc.call_args_list[1].args[0]
+        parsed,_=upload(data['mime'],base64.b64decode(data['body']))
+        self.assertEqual(parsed['payload']['folderId'],'official_id')
+        self.assertEqual(parsed['payload']['type'],'TEMPLATE')
+        self.assertEqual(rows['templates'][0]['folderId'],'folder_ref')
+        for bad in ({'webhooks':[]},{'folders':[{}]*6},{'documents':[{'status':'COMPLETED'}]}):
+            with self.assertRaises(ValueError): doc.begin(bad)
+
+    def test_native_document_lifecycle_and_default_sdk_fields(self):
+        from native_unstructured import Unstructured, VERSION
+        from unittest.mock import Mock
+        adapter=Unstructured()
+        adapter.rpc=Mock(return_value={'removed':True,'version':VERSION,'elements':[{'type':'Table','text':'Example'}]})
+        adapter.begin({'sources':[{'name':'Demo','type':'s3','config':{'bucket':'synthetic'}}],
+                       'workflows':[{'name':'Process','id':'w','source_name':'Demo'}]})
+        def form(name,filename='test.csv'):
+            fields=(b'--x\r\nContent-Disposition: form-data; name="split_pdf_page"\r\n\r\ntrue\r\n'
+                    b'--x\r\nContent-Disposition: form-data; name="strategy"\r\n\r\nhi_res\r\n') if name=='files' else b''
+            return fields+('--x\r\nContent-Disposition: form-data; name="'+name+'"; filename="'+filename+
+                           '"\r\nContent-Type: text/csv\r\n\r\nName,Qty\nExample,1\r\n--x--\r\n').encode()
+        def request(verb,path,body=b'',code=200):
+            status,data,_=adapter.call(dict(method=verb,path=path,mime='multipart/form-data; boundary=x',
+                                            body=base64.b64encode(body).decode()))
+            self.assertEqual(status,code,data)
+            return data
+        partition='/general/v0/general'
+        for name in ('../test.txt','secret.pdf','data.exe'):
+            request('POST',partition,form('files',name),422)
+        adapter.rpc.assert_not_called()
+        self.assertEqual(request('POST',partition,form('files'))[0]['type'],'Table')
+        run='/api/v1/workflows/w/run'
+        first=request('POST',run,form('input_files[]'),202)
+        request('POST',run,form('input_files[]'),409)
+        job='/api/v1/jobs/'+first['id']
+        self.assertEqual(request('POST',job+'/cancel')['status'],'STOPPED')
+        request('GET',job+'/download?file_id=bad',code=404)
+        scheduled=request('POST',run,form('input_files'),202)
+        job='/api/v1/jobs/'+scheduled['id']
+        self.assertEqual(request('GET',job)['status'],'IN_PROGRESS')
+        ready=request('GET',job)
+        self.assertEqual(ready['status'],'COMPLETED')
+        request('GET',job+'/download?file_id=bad',code=404)
+        output=ready['output_node_files'][0]
+        path=job+'/download?file_id='+output['file_id']
+        request('GET',path+'&node_id=wrong',code=404)
+        self.assertEqual(request('GET',path)[0]['text'],'Example')
+        self.assertEqual(adapter.events[-6]['entry']['response']['status'],'SCHEDULED')
+        self.assertEqual(adapter.rpc.call_count,2)
+        self.assertNotIn('content_base64',json.dumps(adapter.events))
+        self.assertEqual(adapter.destroy()['removed'],2)
+
+    def test_document_worker_rejects_cross_run_input_and_unverified_cleanup(self):
+        from native_unstructured import Unstructured
+        from unittest.mock import Mock
+        job=server.Job('test')
+        job.machine='this-job'
+        with patch.object(server,'ib',return_value={'exitCode':0,'stdout':'{"removed":false}'}) as command:
+            with self.assertRaises(RuntimeError):
+                job.document({'name':'untrusted.txt'})
+            self.assertEqual(command.call_args.args[1],job.machine)
+            self.assertNotIn('untrusted',command.call_args.args[-1])
+        adapter=Unstructured()
+        adapter.rpc=Mock()
+        with self.assertRaises(ValueError):
+            adapter.begin({'sources':[{'name':'Docs','type':'s3','config':{'access_key':'not-a-key'}}]})
+        adapter.rpc.assert_not_called()
+
+    def test_parser_is_readable_as_unprivileged_user_after_private_extraction(self):
+        dockerfile=(Path(__file__).parent/'vm/parser/Dockerfile').read_text()
+        self.assertIn('COPY --chmod=0444 worker.py /worker.py',dockerfile)
+        self.assertIn('USER 65534:65534',dockerfile)
+
+    def test_failed_parser_still_verifies_cleanup_and_keeps_logs_private(self):
+        from vm import native_document
+        from native_unstructured import Unstructured
+        import subprocess
+        from unittest.mock import Mock
+        for error,reason in [(subprocess.CalledProcessError(2,'docker',stderr=b'private'),'worker_exit'),
+                             (subprocess.TimeoutExpired('docker',13),'worker_timeout'),
+                             (Mock(stdout=b'private malformed'),'worker_output')]:
+            with patch.object(native_document.subprocess,'run',side_effect=[error,Mock(),Mock(stdout=b'')]) as cmd:
+                result=native_document.partition({'name':'demo.csv'})
+                self.assertEqual(result,{'removed':True,'failure':reason})
+                self.assertEqual(cmd.call_args_list[1].args[0][1:3],['rm','-f'])
+                self.assertEqual(cmd.call_args_list[2].args[0][1],'ps')
+            job=server.Job('test')
+            job.machine='only-this-machine'
+            adapter=Unstructured()
+            adapter.rpc=job.document
+            with patch.object(server,'ib',return_value={'exitCode':0,'stdout':json.dumps(result)}):
+                with self.assertRaises(RuntimeError):
+                    adapter.parse({})
+            self.assertEqual(adapter.destroy()['removed'],1)
+            self.assertEqual(job.audit['document_failure'],reason)
+            self.assertTrue(job.error)
+
+    def test_supabase_http_and_mcp_share_one_scoped_worker(self):
+        from native_supabase import Supabase
+        data = Supabase()
+        calls = []
+        def worker(request):
+            calls.append(request)
+            if request['op'] in ('begin','snapshot'):
+                return {'tables':[]}
+            if request['op']=='query':
+                return {'rows':[{'checked':True}]}
+            return {'removed':True}
+        data.rpc=worker
+        data.begin({'projects':[{'id':'isolated','sql':['select 1']}]})
+        self.assertEqual(calls,[dict(op='begin',statements=['select 1'])])
+        def post(path, message):
+            raw=base64.b64encode(json.dumps(message).encode()).decode()
+            return data.call(dict(method='POST',path=path,mime='application/json',body=raw))
+        body={'query':'select 1','read_only':True}
+        self.assertEqual(post('/v1/projects/wrong/database/query',body)[0],404)
+        self.assertEqual(post('/v1/projects/isolated/database/query',dict(body,connection='production'))[0],400)
+        msg=dict(id=1,jsonrpc='2.0',method='tools/call',
+                 params=dict(name='execute_sql',arguments={'query':'select 1','project_id':'other'}))
+        self.assertIn('error',post('/mcp',msg)[1])
+        self.assertEqual(len(calls),1)
+        self.assertEqual(post('/v1/projects/isolated/database/query',body)[1],[{'checked':True}])
+        msg['params']['arguments']['project_id']='isolated'
+        self.assertFalse(post('/mcp?read_only=true',msg)[1]['result']['isError'])
+        self.assertEqual(calls[-1],calls[-2])
+        self.assertEqual(data.snapshot(),data.initial)
+        self.assertTrue(data.destroy()['removed'])
+        with self.assertRaises(RuntimeError):
+            post('/mcp',msg)
+        with self.assertRaises(ValueError):
+            data.begin({'projects':[{'connectionString':'forbidden'}]})
+
+    def test_supabase_download_retry_never_changes_image_digest(self):
+        from vm import native_db
+        import subprocess
+        from unittest.mock import Mock
+        with patch.object(native_db,'docker',return_value=Mock(returncode=1)), \
+                patch.object(native_db.subprocess,'run',side_effect=[subprocess.TimeoutExpired('pull',45),None]) as pull:
+            source=native_db.pull()
+        self.assertEqual(source,native_db.SOURCES[1])
+        self.assertEqual([c.args[0][2] for c in pull.call_args_list],list(native_db.SOURCES[:2]))
+        self.assertEqual(len({s.split('@')[1] for s in native_db.SOURCES}),1)
+        with patch.object(native_db,'docker',return_value=Mock(returncode=0)), \
+                patch.object(native_db.subprocess,'run') as network:
+            self.assertEqual(native_db.pull(),native_db.SOURCES[0])
+            network.assert_not_called()
+
+    def test_worker_input_is_never_part_of_a_shell_command(self):
+        job=server.Job('test')
+        job.machine='this-job'
+        payload={'op':'query','sql':"select 'a quoted string'"}
+        with patch.object(server,'ib',return_value={'exitCode':0,'stdout':'{"rows":[]}'} ) as command:
+            self.assertEqual(job.database(payload),{'rows':[]})
+            self.assertEqual(command.call_args.args[1],job.machine)
+            self.assertNotIn('quoted',command.call_args.args[-1])
+            self.assertEqual(json.loads(command.call_args.kwargs['payload']),payload)
+
+    def test_all_native_resources_are_reaped_after_one_cleanup_error(self):
+        import session
+        from unittest.mock import Mock
+        job=session.Session()
+        first,second=Mock(),Mock()
+        second.destroy.return_value={'removed':True}
+        first.destroy.side_effect=RuntimeError('already failed')
+        job.adapters={'stripe':first,'supabase':second}
+        with patch.object(job.twins,'destroy',return_value={'deleted':True}) as cleanup, self.assertRaises(RuntimeError):
+            job.destroy()
+        self.assertEqual(job.cleanup,{'native':{'stripe':{'verified':False},'supabase':{'removed':True}},'deleted':True})
+        second.destroy.assert_called_once()
+        cleanup.assert_called_once()
+
+    def test_retryable_services_receive_only_the_idempotency_digest(self):
+        twins = Twins()
+        twins.record = {'services':{'loops':{'base_path':'/loops'},'slack':{'base_path':'/slack'}},'agent_token':'agent'}
+        req = dict(service='loops',path='/api/v1/events/send',method='POST',body='e30=',mime='application/json',
+                   idempotency='private-value')
+        with patch.object(twins,'request',return_value=(200,{},{})) as send:
+            twins.call(req)
+            self.assertEqual(send.call_args.kwargs, {'retry_digest':hashlib.sha256(b'private-value').hexdigest()})
+            self.assertNotIn('private-value',str(send.call_args))
+            twins.record['services']['resend']={'base_path':'/resend'}
+            twins.call(dict(req,service='resend',path='/emails',idempotency='a'*256))
+            self.assertEqual(send.call_args.kwargs,{'retry_digest':hashlib.sha256(b'a'*256).hexdigest()})
+            twins.call(dict(req,service='resend',path='/emails',idempotency='a'*257))
+            self.assertEqual(send.call_args.kwargs,{'retry_digest':''})
+            twins.call(dict(req,service='slack'))
+            self.assertFalse(send.call_args.kwargs)
+
+    def test_only_dropbox_accepts_printable_file_arguments(self):
+        twins=Twins()
+        twins.record={'services':{'dropbox':{'base_path':'/dropbox'},'slack':{'base_path':'/slack'}},'agent_token':'agent'}
+        req=dict(service='dropbox',method='POST',path='/2/files/upload',body='AAH/',mime='application/octet-stream',
+                 dropbox_arg=json.dumps({'path':'/Document.bin'}))
+        with patch.object(twins,'request',return_value=(200,{},{})) as send:
+            twins.call(req)
+            self.assertEqual(send.call_args.kwargs,{'dropbox_arg':req['dropbox_arg']})
+            twins.call(dict(req,service='slack'))
+            self.assertFalse(send.call_args.kwargs)
+            for bad in ['file\r\nInjected: yes','x'*4096,None]:
+                twins.call(dict(req,dropbox_arg=bad))
+                self.assertEqual(send.call_args.kwargs,{'dropbox_arg':'invalid'})
+
     def test_no_admin_or_cross_service(self):
         twins = Twins()
         twins.record = {'services':{'slack':{'base_path':'/slack'}},'agent_token':'agent'}
@@ -35,7 +396,7 @@ class RunnerTests(unittest.TestCase):
         for bad in [dict(service='gmail'),dict(path='//host'),dict(path='/../owner'),dict(path='/%2e%2e/manage'),dict(path='/__standin/state')]:
             with self.assertRaises(ValueError):
                 twins.call({**request,**bad})
-        with patch.object(twins,'request',return_value=(200,{})) as send:
+        with patch.object(twins,'request',return_value=(200,{},{})) as send:
             twins.call(request)
             send.assert_called_once_with('POST','/slack/chat.postMessage','agent',b'{}','application/json')
         twins.sealed = True
@@ -73,6 +434,43 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(twins.sealed)
             self.assertEqual(twins.destroy()['read_after_delete'],404)
             self.assertTrue(all(c.args[2]=='owner' for c in http.call_args_list))
+
+    def test_recording_round_trip_above_old_file_limit(self):
+        from vm import vm
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rel = Path('harbor/trial/agent/desktop.mp4')
+            movie = root/'logs'/rel
+            movie.parent.mkdir(parents=True)
+            with movie.open('wb') as stream:
+                stream.truncate((32 << 20) + 1)
+            archive = root/'result.tgz'
+            vm.package_result(root/'logs', archive, dict(desktop=True, harbor_exit=0))
+            hosted_client.receive(archive.read_bytes(), root/'received', 1, desktop=True)
+            receipt = json.loads((root/'received/attempt-1/remote/instabox.json').read_text())
+            self.assertEqual((root/'received'/rel).stat().st_size, movie.stat().st_size)
+            self.assertEqual(receipt['recording']['sha256'], hashlib.sha256(movie.read_bytes()).hexdigest())
+
+    def test_recording_must_match_the_trial_receipt(self):
+        for version in ('absent', 'empty', 'corrupted', 'legacy'):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                receipt = dict(harbor_exit=0)
+                if version == 'corrupted':
+                    receipt.update(recording={'sha256':'0'*64})
+                files = {'instabox.json':json.dumps(receipt).encode()}
+                if version != 'absent':
+                    files['harbor/trial/agent/desktop.mp4'] = b'' if version == 'empty' else b'movie'
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode='w:gz') as tar:
+                    for name, body in files.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = len(body)
+                        tar.addfile(info, io.BytesIO(body))
+                if version == 'legacy':
+                    hosted_client.receive(data.getvalue(), Path(directory), 1, desktop=True)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'recording'):
+                        hosted_client.receive(data.getvalue(), Path(directory), 1, desktop=True)
 
     def test_rejects_forged_results(self):
         for name in ('../foo','/tmp/evil','harbor/job/../../../x','link','instabox.json'):

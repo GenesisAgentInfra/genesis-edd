@@ -94,15 +94,24 @@ function kitStandins(kit, warnings) {
 // config and then the package's seed, its ledger and state on the evidence
 // volume, which main reads only. record.py, when the kit has it, lets the
 // adapter and the fixtures record the program's reply in main.
-function composeText(standins, image, record, desktop = false) {
+function providerOrigin(name, config) {
+  return `http://${config.sdk_loopback === true ? '127.0.0.1' : name}:8080`;
+}
+
+export function composeText(standins, image, record, desktop = false) {
   const main = { build: { context: '${GENESIS_EDD_REPO}', dockerfile: '.genesis/edd/harness/environment/Dockerfile' },
     ...(desktop ? { environment: { DISPLAY: ':99' } } : {}),
     ...(record ? { configs: [{ source: 'record', target: '/opt/record.py' }] } : {}) };
   const configs = record ? { record: { file: '${GENESIS_EDD_HARNESS}/environment/record.py' } } : {};
   if (!standins.length) return `${MARK}\n${stringify({ services: { main: { ...main, network_mode: 'none' } }, ...(record ? { configs } : {}) }, { lineWidth: 0 })}`;
   configs.standin = { file: '${GENESIS_EDD_HARNESS}/environment/standin.py' };
+  // A client requiring HTTP on localhost shares only the provider network
+  // namespace. Files, processes and the read-only evidence mount stay separate.
+  const loopback = standins.filter(({ config }) => config.sdk_loopback === true);
+  if (loopback.length > 1) throw new Error('Two SDKs require the same loopback port.');
   const services = { main: { ...main,
-    environment: { ...main.environment, ...Object.fromEntries(standins.flatMap(({ name, url, token }) => [[url, `http://${name}:8080`], [token, `genesis-test-${name}`]])) },
+    ...(loopback.length ? { network_mode: 'service:' + loopback[0].name } : {}),
+    environment: { ...main.environment, ...Object.fromEntries(standins.flatMap(({ name, config, url, token }) => [[url, providerOrigin(name, config)], [token, `genesis-test-${name}`]])) },
     volumes: ['evidence:/evidence/services:ro'],
     depends_on: Object.fromEntries(standins.map(({ name }) => [name, { condition: 'service_healthy' }])) } };
   for (const { name } of standins) {
@@ -197,10 +206,12 @@ function protocolDigest(name, config) {
     const example = list(items).find(isRecord);
     return example ? `${collection}(${Object.keys(example).join(',')})` : collection;
   });
-  const routes = list(config.routes).filter((route) => isRecord(route) && route.collection).map((route) => {
+  const routes = list(config.routes).filter((route) => isRecord(route) && (route.collection || route.protocol)).map((route) => {
+    if (!route.collection) return `${route.method ?? 'GET'} ${route.path}`;
     const related = isRecord(route.related) ? ` + ${route.related.collection} on ${route.related.from}=${route.related.key}` : '';
     return `${route.method ?? 'GET'} ${route.path} → ${route.action} ${route.collection}${related}`;
   });
+  if (config.mcp) routes.push('POST /mcp');
   return `- ${name} records: ${collections.join('; ') || 'none'}.\n  Routes: ${[...new Set(routes)].join('; ') || 'none'}. See .genesis/edd/harness/standins/${name}.json for full recipes or custom projections.`;
 }
 
@@ -222,7 +233,7 @@ function standinText(standins, { directory, seeds, full, compact = false }) {
     ].join('\n') };
     return { full: [
       `### ${name}`,
-      `- Address \`$${url}\` (http://${name}:8080), token \`$${token}\` (genesis-test-${name}). Config .genesis/edd/harness/standins/${name}.json.`,
+      `- Address \`$${url}\` (${providerOrigin(name, config)}), token \`$${token}\` (genesis-test-${name}). Config .genesis/edd/harness/standins/${name}.json.`,
       ...(typeof config.note === 'string' ? [`- ${config.note}`] : []),
       `- Ledger /evidence/services/${name}.jsonl, final state /evidence/services/${name}.state.json, state at start /evidence/services/${name}.initial.json.`,
       `- Seed data: ${seeds}/${name}.json, which eval sync writes from the parts, merged after the kit's config.`,

@@ -48,5 +48,5 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         env["TWINS_URL"] = instance(stack, env)
         env["TWINS_SECOND_URL"] = instance(stack, env)
-        for name in ("test_catalog.py", "contract.py", "local_integration.py"):
+        for name in ("test_catalog.py", "contract.py", "hosted_contract.py", "local_integration.py"):
             subprocess.run([sys.executable, str(root / "tests" / name)], cwd=root, env=env, check=True)

@@ -4,6 +4,9 @@ import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import { ROOT } from './project.js';
 
+const hosted = new Set(['hosted', 'native'].flatMap((name) =>
+  JSON.parse(readFileSync(path.join(ROOT, 'skills/write-eval/assets', name + '.json'), 'utf8'))));
+
 function access() {
   const url = process.env.GENESIS_EDD_RUNNER_URL;
   const ticket = process.env.GENESIS_EDD_RUNNER_TOKEN;
@@ -42,6 +45,10 @@ export function stageInstaBox(task) {
   const names = Object.keys(doc.services).filter((key) => key !== 'main');
   if (names.length > 100) throw new Error('Too many services for one trial.');
   const hosts = {};
+  const loopback = /^service:([a-z][a-z0-9_-]*)$/.exec(main.network_mode)?.[1];
+  if (names.length && main.network_mode !== undefined && !names.includes(loopback)) {
+    throw new Error('A loopback provider must reference a generated service.');
+  }
   for (const name of names) {
     const service = doc.services[name];
     if (!/^[a-z][a-z0-9_-]*$/.test(name) || service.command?.[1] !== '/opt/standin.py' ||
@@ -49,11 +56,11 @@ export function stageInstaBox(task) {
         doc.configs?.[name+'-seed']?.file !== './standins/'+name+'.json') {
       throw new Error('Unsupported custom service '+name+'. Use the standard stand-in kit.');
     }
-    if (['slack', 'notion', 'gmail'].includes(name)) {
+    if (hosted.has(name)) {
       const seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
       if (Object.keys(seed).some((key) => key !== 'collections')) throw new Error('Hosted seeds must contain collections only.');
     }
-    hosts[name] = '127.0.0.' + (Object.keys(hosts).length+2);
+    hosts[name] = name === loopback ? '127.0.0.1' : '127.0.0.' + (Object.keys(hosts).length+2);
     delete doc.services[name];
     delete doc.configs[name+'-config'];
     delete doc.configs[name+'-seed'];
@@ -61,6 +68,7 @@ export function stageInstaBox(task) {
   if (names.length) {
     delete doc.configs.standin;
     delete main.depends_on;
+    delete main.network_mode;
     delete doc.volumes;
     main.extra_hosts = hosts;
     main.volumes = ['./.edd-receipts:/evidence/services:ro', './.edd-bus:/opt/edd-bus:ro'];
@@ -73,7 +81,8 @@ export function stageInstaBox(task) {
 
 export function hostedCall(item, target, logs, options, steps) {
   const attempts = options.attempts ?? 1;
-  const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts };
+  const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
+    hosted_required: Object.keys(item.hosts).filter((name) => hosted.has(name)) };
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,
     command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args)],

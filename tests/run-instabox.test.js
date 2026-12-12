@@ -58,3 +58,42 @@ test('generated stand-ins become loopback providers with separate evidence in on
 test('runner credentials, evidence sealing, cleanup and untrusted archive boundaries', () => {
   execFileSync('python3',['-B','services/runner/tests.py'],{stdio:'pipe'});
 });
+
+test('SDK loopback stays in the sealed task on Docker and InstaBox', async (t) => {
+  const { composeText } = await import('../src/plan.js');
+  const { sealedOf } = await import('../src/eval.js');
+  const task = mkdtempSync(path.join(tmpdir(), 'edd-sdk-'));
+  t.after(() => rmSync(task, { recursive: true, force: true }));
+  const env = path.join(task, 'environment');
+  mkdirSync(path.join(env, 'standins'), { recursive: true });
+  const file = path.join(env, 'docker-compose.yaml');
+  writeFileSync(path.join(task, 'task.toml'), '[environment]\nnetwork_mode = "public"\n[verifier]\nenvironment_mode = "shared"\n');
+  const services = ['slack', 'linear'].map((name) => {
+    const config = JSON.parse(readFileSync('skills/write-eval/assets/standins/' + name + '.json'));
+    writeFileSync(path.join(env, 'standins', name + '.json'), '{}');
+    return { name, config, url: config.url_env, token: config.token_env };
+  });
+  const text = composeText(services, 'python:3.12-slim', false).replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit');
+  const doc = parse(text);
+  assert.equal(doc.services.main.environment.LINEAR_API_URL, 'http://127.0.0.1:8080');
+  assert.equal(doc.services.main.environment.SLACK_URL, 'http://slack:8080');
+  assert.equal(doc.services.main.network_mode, 'service:linear');
+  writeFileSync(file, text);
+  assert.equal(sealedOf(task).value, true);
+  assert.deepEqual(stageInstaBox(task), { slack: '127.0.0.2', linear: '127.0.0.1' });
+  const remote = parse(readFileSync(file, 'utf8'));
+  assert.equal(remote.services.main.network_mode, undefined);
+  assert.equal(remote.networks.default.internal, true);
+  for (const bad of ['service:main', 'service:other', 'container:linear', 'host']) {
+    writeFileSync(file, text.replace('service:linear', bad));
+    assert.equal(sealedOf(task).value, false);
+    assert.throws(() => stageInstaBox(task), /loopback provider/);
+  }
+  for (const change of [{ network_mode: 'host' }, { network_mode: 'service:main' }, { networks: ['outside'] }, { extends: 'other' }]) {
+    const copy = structuredClone(doc);
+    Object.assign(copy.services.linear, change);
+    writeFileSync(file, stringify(copy));
+    assert.equal(sealedOf(task).value, false);
+  }
+  assert.throws(() => composeText([...services, services[1]], 'python', false), /same loopback port/);
+});

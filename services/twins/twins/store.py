@@ -85,20 +85,24 @@ class Store:
             self._run(db, run_id, token, owner=True, write=True)
             db.execute("DELETE FROM twin_run WHERE id=%s", (run_id,))
 
-    def call(self, run_id, token, name, invoke):
+    def call(self, run_id, token, name, invoke, scope):
         with self.pool.connection() as db:
             row = self._run(db, run_id, token, owner=False, write=True)
             if row["last_seq"] >= MAX_EVENTS:
                 raise Problem(429, "run event limit reached")
-            svc = db.execute("SELECT current_state FROM twin_service WHERE run_id=%s AND name=%s",
-                             (run_id, name)).fetchone()
-            if not svc:
+            # The run lock serializes related state changes and the single
+            # caller receipt. Fetch only enabled siblings in this same run.
+            rows = db.execute("""SELECT name, current_state FROM twin_service
+                WHERE run_id=%s AND name=ANY(%s)""", (run_id, list(scope))).fetchall()
+            states = {r["name"]: r["current_state"] for r in rows}
+            if name not in states:
                 raise Problem(404, "service not in run")
-            state, event, result = invoke(svc["current_state"])
+            changes, event, result = invoke(states)
             seq = row["last_seq"] + 1
-            if state != svc["current_state"]:
-                db.execute("UPDATE twin_service SET current_state=%s WHERE run_id=%s AND name=%s",
-                           (Jsonb(state), run_id, name))
+            for service, state in changes.items():
+                if state != states[service]:
+                    db.execute("UPDATE twin_service SET current_state=%s WHERE run_id=%s AND name=%s",
+                               (Jsonb(state), run_id, service))
             db.execute("INSERT INTO twin_event (run_id,seq,generation,service,entry) VALUES (%s,%s,%s,%s,%s)",
                        (run_id, seq, row["generation"], name, Jsonb(event)))
             db.execute("UPDATE twin_run SET last_seq=%s WHERE id=%s", (seq, run_id))

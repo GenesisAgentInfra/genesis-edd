@@ -1,5 +1,6 @@
 """HTTP boundary. Store owns run isolation and Catalog owns provider semantics."""
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -14,7 +15,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .catalog import Catalog
+from . import workspace
+from .catalog import Catalog, MAX_STATE_BYTES
 from .errors import Problem
 from .store import Store
 
@@ -65,9 +67,10 @@ async def create(req):
         raise Problem(422, "provide a nonempty list of unique catalog service names")
     if not isinstance(seed, dict) or seed.keys() - set(names) or type(ttl) is not int or not 60 <= ttl <= 86400:
         raise Problem(422, "invalid seed or TTL (60 to 86400 seconds)")
-    baselines = {n: catalog.baseline(n, seed.get(n, {})) for n in names}
+    baselines = workspace.baselines(catalog, names, seed, MAX_STATE_BYTES)
     run = await run_in_threadpool(req.app.state.store.create, baselines, ttl)
-    run["services"] = {n: {"base_path": f"/v1/runs/{run['id']}/services/{n}", **catalog.describe()[n]} for n in names}
+    metadata = catalog.describe()
+    run["services"] = {n: {"base_path": f"/v1/runs/{run['id']}/services/{n}", **metadata[n]} for n in names}
     return JSONResponse(run, status_code=201, headers={"Cache-Control": "no-store"})
 
 
@@ -113,9 +116,11 @@ async def provider(req):
             raise ValueError()
         raw = await body(req)
         mime = req.headers.get("content-type", "").split(";")[0].lower()
-        if raw and mime == "application/json":
+        binary = any(method==req.method and pattern.match(target.split("?",1)[0])
+                     for method,pattern in req.app.state.catalog.uploads.get(params["name"],()))
+        if not binary and raw and mime == "application/json":
             parse(raw)
-        else:
+        elif not binary:
             decoded = raw.decode("utf8")
             if mime == "application/x-www-form-urlencoded":
                 decoded = unquote_plus(decoded, errors="strict")
@@ -123,11 +128,26 @@ async def provider(req):
                 raise ValueError()
     except (UnicodeError, ValueError) as exc:
         raise Problem(400, "invalid request encoding") from exc
-    def invoke(snapshot):
-        return req.app.state.catalog.call(params["name"], snapshot, req.method, target, mime, raw)
-    code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token, params["name"], invoke)
-    safe = {k: v for k, v in extra.items() if k.lower() in {"retry-after"}}
-    return Response(status_code=code, headers=safe) if code == 204 else JSONResponse(answer, status_code=code, headers=safe)
+    name = params["name"]
+    retry_key = req.headers.get("idempotency-key") if name in ("loops","resend") else None
+    session = req.headers.get("workbook-session-id") if name == "excel" else None
+    dropbox_arg = req.headers.get("dropbox-api-arg") if name == "dropbox" else None
+    def invoke(states):
+        return workspace.linked_call(req.app.state.catalog, states, name,
+                                     (req.method, target, mime, raw, retry_key, session, dropbox_arg), MAX_STATE_BYTES)
+    code, answer, extra = await run_in_threadpool(req.app.state.store.call, params["run_id"], token,
+                                                 name, invoke, workspace.scope(name))
+    safe = {k.lower(): v for k, v in extra.items() if k.lower() in {"retry-after", "x-restli-id", "etag", "link", "dropbox-api-result"}
+            and v.isascii() and v.isprintable() and len(v) < 4096}
+    if code in (204, 304) or (code == 202 and answer is None):
+        return Response(status_code=code, headers=safe)
+    if (isinstance(answer, dict) and "content_base64" in answer and
+            extra.get("content-type") == "application/octet-stream"):
+        return Response(base64.b64decode(answer["content_base64"], validate=True), status_code=code,
+                        headers=safe, media_type="application/octet-stream")
+    if isinstance(answer, str) and any(k.lower() == "content-type" and v == "text/plain" for k, v in extra.items()):
+        return Response(answer, status_code=code, headers=safe, media_type="text/plain")
+    return JSONResponse(answer, status_code=code, headers=safe)
 
 
 async def health(req):
