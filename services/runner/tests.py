@@ -435,6 +435,43 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(twins.destroy()['read_after_delete'],404)
             self.assertTrue(all(c.args[2]=='owner' for c in http.call_args_list))
 
+    def test_recording_round_trip_above_old_file_limit(self):
+        from vm import vm
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rel = Path('harbor/trial/agent/desktop.mp4')
+            movie = root/'logs'/rel
+            movie.parent.mkdir(parents=True)
+            with movie.open('wb') as stream:
+                stream.truncate((32 << 20) + 1)
+            archive = root/'result.tgz'
+            vm.package_result(root/'logs', archive, dict(desktop=True, harbor_exit=0))
+            hosted_client.receive(archive.read_bytes(), root/'received', 1, desktop=True)
+            receipt = json.loads((root/'received/attempt-1/remote/instabox.json').read_text())
+            self.assertEqual((root/'received'/rel).stat().st_size, movie.stat().st_size)
+            self.assertEqual(receipt['recording']['sha256'], hashlib.sha256(movie.read_bytes()).hexdigest())
+
+    def test_recording_must_match_the_trial_receipt(self):
+        for version in ('absent', 'empty', 'corrupted', 'legacy'):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                receipt = dict(harbor_exit=0)
+                if version == 'corrupted':
+                    receipt.update(recording={'sha256':'0'*64})
+                files = {'instabox.json':json.dumps(receipt).encode()}
+                if version != 'absent':
+                    files['harbor/trial/agent/desktop.mp4'] = b'' if version == 'empty' else b'movie'
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode='w:gz') as tar:
+                    for name, body in files.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = len(body)
+                        tar.addfile(info, io.BytesIO(body))
+                if version == 'legacy':
+                    hosted_client.receive(data.getvalue(), Path(directory), 1, desktop=True)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'recording'):
+                        hosted_client.receive(data.getvalue(), Path(directory), 1, desktop=True)
+
     def test_rejects_forged_results(self):
         for name in ('../foo','/tmp/evil','harbor/job/../../../x','link','instabox.json'):
             with self.subTest(name=name),tempfile.TemporaryDirectory() as folder:

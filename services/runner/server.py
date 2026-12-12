@@ -18,6 +18,7 @@ from session import Session
 from reserve import purge_expired
 
 LIMIT = 32 << 20
+RESULT_LIMIT = 128 << 20
 JOBS = {}
 LOCK = threading.Lock()
 STARTS = collections.deque()
@@ -131,9 +132,10 @@ class Job:
             with tempfile.TemporaryDirectory() as folder:
                 file = Path(folder)/'result.tgz'
                 ib('pull',machine,'/tmp/edd/result.tgz',str(file),'--json')
-                if not file.is_file() or file.is_symlink() or file.stat().st_size > LIMIT:
+                if not file.is_file() or file.is_symlink() or file.stat().st_size > RESULT_LIMIT:
                     raise RuntimeError('Unexpected artifact')
                 self.result = file.read_bytes()
+                self.audit['result_sha256'] = hashlib.sha256(self.result).hexdigest()
         except Exception as exc:
             self.error = self.stage+' failed: '+(str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)
             print('job',self.id,self.error,flush=True)

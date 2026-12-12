@@ -31,8 +31,11 @@ Grant tickets to trusted testers only. A ticket authorizes arbitrary code
 inside a fresh VM. The controller accepts one active job and eight starts
 per rolling hour per process. State and limits are in memory. A restart
 drops pending results. This deployment is intended for a single replica.
-The input and output limits are each 32 MiB compressed. Users are responsible
-for reviewing project data before upload.
+The upload limit is 32 MiB compressed. One attempt can return up to 127 MiB
+of logs and recording data in a 128 MiB archive. The client verifies the archive
+against the controller receipt and the requested MP4 against the VM receipt.
+A missing, empty or oversized recording is an execution error. Users are
+responsible for reviewing project data before upload.
 
 Every attempt has a ten-minute machine deletion deadline and a fifteen-minute
 Twins TTL. Normal and failed runs request immediate cleanup and check both

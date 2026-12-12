@@ -88,9 +88,11 @@ their collection seeds only. Missing services or changed routes stop the run. Se
 customer fields go to Stripe, so use synthetic data only. An unavailable
 sandbox stops the run. Local Docker keeps these calls offline. Other generated services use the kit's
 engine in the VM. The main container reads sealed evidence through a
-read-only mount. Browser tasks requesting desktop capture keep their actual
-display recording. The CLI verifies the controller's digest before publishing
-trial results. Check `logs/attempt-1/receipt.json` for deletion status and
+read-only mount. For a case with `desktop: true`, the runner records the
+candidate's display throughout the attempt and returns one MP4 with the result.
+Open `trials[].desktop_recording` to inspect it. The CLI checks the archive
+and video digests when supplied by the runner. A missing or empty requested
+recording blocks publication. Keep the recording and logs under 127 MiB. Check `logs/attempt-1/receipt.json` for deletion status and
 `logs/attempt-1/remote/twins.json` for server events and initial and final
 states. A runner error or missing evidence is an infrastructure failure.
 Use local Docker for build-identity selection with `--affected`.

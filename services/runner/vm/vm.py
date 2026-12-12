@@ -197,6 +197,7 @@ def run():
                 raise ValueError('Bad job archive')
             archive.extract(member,ROOT,filter='data')
     cfg = json.loads(Path('options.json').read_bytes())
+    receipt['desktop'] = bool(cfg['desktop'])
     LOGS.mkdir(exist_ok=True)
     env = {**os.environ,'PYTHONPATH':str(ROOT)+':'+str(ROOT/'kit'),'GENESIS_DESKTOP_AGENT':cfg['agent'],
            'GENESIS_DESKTOP_STEPS':str(cfg['steps']),'EDD_STEPS':str(cfg['steps'])}
@@ -221,6 +222,37 @@ def run():
         raise RuntimeError('Simulation transport failed')
 
 
+def package_result(logs, destination, receipt):
+    # Keep a single finalized movie on the same transfer as the trial logs.
+    # Never turn a missing or oversized requested recording into a successful run.
+    files = [file for file in logs.rglob('*')
+             if file != logs/'instabox.json' and file.is_file() and not file.is_symlink()]
+    movies = [file for file in files if file.relative_to(logs).match('harbor/*/agent/desktop.mp4')]
+    if receipt.get('desktop'):
+        if len(movies) != 1 or not movies[0].stat().st_size:
+            receipt.setdefault('error', 'Missing or ambiguous desktop recording')
+        else:
+            movie = movies[0]
+            digest = hashlib.sha256()
+            with movie.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            receipt['recording'] = {
+                'path': movie.relative_to(logs).as_posix(),
+                'bytes': movie.stat().st_size,
+                'sha256': digest.hexdigest(),
+            }
+    selected = [file for file in files if file in movies or file.stat().st_size < 32 << 20]
+    # Leave space for the receipt and tar/gzip overhead inside the transfer limit.
+    if sum(file.stat().st_size for file in selected) > 127 << 20:
+        receipt.setdefault('error', 'Hosted evidence exceeds 127 MiB')
+        selected = [file for file in selected if file.name == 'vm.log']
+    write(logs/'instabox.json', receipt)
+    with tarfile.open(destination, 'w:gz') as tar:
+        for file in [logs/'instabox.json', *selected]:
+            tar.add(file, arcname=file.relative_to(logs).as_posix(), recursive=False)
+
+
 if __name__=='__main__':
     CONTROL = json.loads(Path('control.json').read_bytes())
     Path('control.json').unlink()
@@ -237,8 +269,4 @@ if __name__=='__main__':
             import traceback
             traceback.print_exc()
             receipt['error'] = type(exc).__name__
-    write(LOGS/'instabox.json',receipt)
-    with tarfile.open('result.tgz','w:gz') as tar:
-        for file in LOGS.rglob('*'):
-            if file.is_file() and not file.is_symlink() and file.stat().st_size < 32<<20:
-                tar.add(file,arcname=str(file.relative_to(LOGS)),recursive=False)
+    package_result(LOGS, Path('result.tgz'), receipt)
