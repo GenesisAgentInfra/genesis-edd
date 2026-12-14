@@ -263,7 +263,7 @@ function applicationPlan(entry, attempt) {
     const value = given[check.id];
     return [check.id, (Array.isArray(value) ? value[attempt - 1] : value) ?? 'unknown'];
   }));
-  return { kind: 'results', values, ...(typeof given.$reward === 'number' ? { reward: given.$reward } : {}),
+  return { kind: 'results', values, evidence: given.$evidence, ...(typeof given.$reward === 'number' ? { reward: given.$reward } : {}),
     ...(given.$usage !== null && typeof given.$usage === 'object' ? { usage: given.$usage } : {}), ...seconds(given), ...wait(given) };
 }
 
@@ -296,7 +296,12 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
   let plan;
   if (fixture) plan = fixturePlan();
   else {
-    const entry = results[caseId];
+    let entry = results[caseId];
+    // Exercise repairs on an unchanged source tree, varying only the launch argv.
+    if (caseId === 'runtime-probe' && entry?.$start) {
+      const launch = JSON.parse(readFileSync(path.join(process.env.GENESIS_EDD_HARNESS, 'harness.json'), 'utf8'));
+      entry = entry.$start[launch.start.join(' ')] ?? { start: 'fail', reply: 'fail', shape: 'fail' };
+    }
     plan = applicationPlan(Array.isArray(entry) ? entry[attempt - 1] : entry, attempt);
   }
   if (plan.kind === 'error') {
@@ -326,7 +331,7 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
     };
     const recorded = checks.filter((check) => plan.values[check.id] !== 'missing').map((check) => ({
       id: check.id, result: written(plan.values[check.id])?.result ?? plan.values[check.id],
-      evidence: written(plan.values[check.id])?.evidence ?? `fake verifier: ${caseId}/${check.id} attempt ${attempt} is ${plan.values[check.id]}`,
+      evidence: written(plan.values[check.id])?.evidence ?? plan.evidence?.[check.id] ?? `fake verifier: ${caseId}/${check.id} attempt ${attempt} is ${plan.values[check.id]}`,
     }));
     const passed = checks.filter((check) => check.role === 'gating').every((check) => plan.values[check.id] === 'pass');
     const reward = plan.reward ?? (passed ? 1 : 0);

@@ -3,7 +3,7 @@ import { main } from '../src/cli.js';
 import { jsonText } from '../src/output.js';
 
 try {
-  const result = main(process.argv.slice(2));
+  const result = await main(process.argv.slice(2));
   // Indented on a terminal, one line otherwise.
   if (result !== undefined) console.log(jsonText(result, process.stdout));
 } catch (error) {

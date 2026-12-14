@@ -12,6 +12,19 @@ show what the journey touches.
 Each outside HTTP service the program calls is a stand-in run by the shipped
 `standin.py`.
 
+**Prepared services.** When `runtime.services` lists mocks, use the pinned
+configs, image and variable names from [prepare](../../agent-spec/references/prepare.md#select-local-mock-services).
+`eval plan` renders the selected services, including startup-only dependencies.
+Keep their Compose file and provider code intact. The generated seed file
+contains the initial collections.
+Never change routes, headers or protocols in a seed. Return missing capabilities
+to the coordinator. A local probe uses the same providers without these seeds.
+PostgreSQL, Redis, a fixed chat stub and named host inputs use
+[`runtime.dependencies`](../../agent-spec/references/prepare.md#declare-other-runtime-dependencies),
+not stand-in configurations or service ledgers. Do not create seeds for them.
+
+**Legacy and custom kits without prepared services:**
+
 - Config: `.genesis/edd/harness/standins/<svc>.json`, exactly one per real
   service; the file name is the Compose service name. `eval plan` copies it
   from the shipped library when the library has the service. The format

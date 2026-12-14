@@ -1,4 +1,7 @@
+import { sealedCompose } from './compose.js';
+export { sealedCompose } from './compose.js';
 import { standinServer } from './standin.js';
+import { mockCatalog } from './mock-catalog.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -6,6 +9,9 @@ import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
 import { ROOT, changeDirectory, digest, genesisRuleGap, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
 import { readRunIndex } from './records.js';
+import { bindRuntime, changeRuntime, checkKitRuntime, requiresPreparation, runtimeGaps } from './prepare.js';
+import { runtimeProblem } from './runtime-harness.js';
+import { verificationStatus } from './runtime-receipt.js';
 import { frozenSpec, specHandoff, validateSpec } from './spec.js';
 // eval sync writes the positive fixture plan.js generates from the rules.
 import * as planner from './plan.js';
@@ -1387,7 +1393,7 @@ export function requireSpec(repo, name, stage = null) {
   return handoff;
 }
 
-const taskToml = (name, folder, description) => `schema_version = "1.4"
+export const taskToml = (name, folder, description) => `schema_version = "1.4"
 
 [task]
 name = "genesis-edd/${name}--${folder}"
@@ -1403,20 +1409,6 @@ timeout_sec = 600.0
 [environment]
 network_mode = "public"
 build_timeout_sec = 600.0
-`;
-
-// A new package is sealed: its program runs without network access, so no
-// remote service, a model included, decides its result. task.toml stays
-// public, since Harbor's egress sidecar would take over every service without
-// network settings of its own.
-export const sealedCompose = `# The evaluated program runs without network access, so no remote service,
-# a model included, can decide its result. Add environment/Dockerfile, or a
-# build for main, to make the environment. With stand-in services, give every
-# service only networks declared internal: true instead of network_mode: none,
-# so main reaches them by name and nothing reaches outside networks.
-services:
-  main:
-    network_mode: none
 `;
 
 const setupLines = (item) => [...item.given.map((line) => `GIVEN ${line}`), ...item.when.map((line) => `WHEN ${line}`)].join('\n');
@@ -1621,18 +1613,31 @@ export function newEval(repo, name, options = {}) {
     }
   }
   if (!source) throw specBlocked(frozen.gaps);
+  const prepared = changeRuntime(repo, name);
+  const first = !source.draft && !traceInput && !readCases(path.join(eddDirectory(repo, name), 'evals')).length;
+  if (first && !prepared && requiresPreparation(repo, name)) {
+    throw runtimeProblem('runtime_missing', `Run prepare ${name} before writing the first application eval.`);
+  }
+  const verification = first && prepared?.verifyBeforeAuthoring ? verificationStatus(repo, name, source.id, prepared) : null;
+  if (verification && !['verified', 'deferred'].includes(verification.status)) {
+    throw runtimeProblem('runtime_verification_required', `Runtime verification is ${verification.status}. Before authoring, run verify ${name} --env docker --input FILE with approval, or explicitly defer with --defer needs-standins|no-safe-input|custom-runtime.`);
+  }
+  const standins = (first || options.caseBrief || prepared?.runtime.services?.length) ? checkKitRuntime(repo, prepared) : null;
+  const launch = prepared ? { runtime: prepared.runtime, runtime_digest: prepared.digest, runtime_file: prepared.file, ...(verification ? { verification } : {}) } : {};
   if (options.caseBrief) {
     if (!journey || journeyCase) throw new Error('--case-brief requires --journey without --case-file.');
     const kit = kitDirectory(repo);
     const contract = path.join(repo, 'runtime-contract.md');
     const harness = path.join(kit, 'harness.json');
-    const standins = path.join(kit, 'standins');
+    const folder = path.join(kit, 'standins');
+    const selected = standins?.map(({ name }) => name);
     return {
-      spec: source.id, success_path: scenariosOf(source.handoff).filter((item) => item.path !== 'branch')
+      spec: source.id, ...launch, success_path: scenariosOf(source.handoff).filter((item) => item.path !== 'branch')
         .map(({ requirement, statement, name, given, when, then, evidence }) => ({ requirement, statement, name, given, when, then, evidence })),
       launch: existsSync(contract) ? readFileSync(contract, 'utf8') : null,
       harness: existsSync(harness) ? readJSON(harness) : null,
-      services: existsSync(standins) ? readdirSync(standins).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)).sort() : [],
+      services: selected ?? (existsSync(folder) ? readdirSync(folder).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)).sort() : []),
+      ...(selected?.length ? { catalog: mockCatalog(selected) } : {}),
       case_format: { instruction: 'exact caller input', world: 'shared records and links', expected: 'observable end result' },
     };
   }
@@ -1713,6 +1718,7 @@ export function newEval(repo, name, options = {}) {
       created.push(item.case);
     }
   }
+  for (const id of created) bindRuntime(repo, path.join(root, id), prepared);
   if (source.draft && created.length && !existsSync(draftFile(repo, name, source.id))) writeJSON(draftFile(repo, name, source.id), source.handoff);
   const outOfLine = [...new Set(sharedCodeMismatches(repo, name, [...kept]).map((entry) => entry.case).filter(Boolean))];
   const ignored = ignoredArtifacts(repo, name).warning;
@@ -1722,7 +1728,7 @@ export function newEval(repo, name, options = {}) {
   const pathless = plan.filter((item) => item.path === undefined).length;
   const unsourced = walked.reduce((count, item) => count + item.then.filter((line, index) => !evidenceOf(item, index).evidence).length, 0);
   return {
-    change: name, spec: source.id, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
+    change: name, spec: source.id, ...launch, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
     note: journey && marked
       ? `${created.length ? 'The journey package' : 'The journey package is there already and was not rewritten. It'} follows the Spec's markers: the scenarios marked PATH success or not marked are on its journey, in the Spec's order, and those marked branch are out_of_scope with reason branch. Each THEN or AND line on the journey has a gating check carrying the Spec's EVIDENCE as evidence (the reply fields an EVIDENCE reply names as reply_fields, which its reply rule reads besides exit_status and signal), but a line marked human, which its scenario's manual lists for the user.${pathless || unsourced ? ` The Spec leaves ${[pathless ? `${pathless} scenario${pathless === 1 ? '' : 's'} without PATH` : '', unsourced ? `${unsourced} line${unsourced === 1 ? '' : 's'} without EVIDENCE` : ''].filter(Boolean).join(' and ')} for the lead to decide: a branch scenario moves with its checks to out_of_scope, and a line only a person can judge moves to its scenario's manual list.` : ''} Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed.${source.draft ? ' It is bound to the Spec draft: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.' : ''}`
       : journey
@@ -2550,11 +2556,23 @@ function rebindCheck(repo, name, item, from, current) {
 // why. Its proofs and its reviewer's verdicts do not rest on spec_ref
 // (boundFree), so a re-bound package keeps them; its task and run digests
 // change. { change, spec, rebound, stale, current, unreadable }.
-export function rebindEval(repo, name) {
+export function rebindEval(repo, name, runtime) {
   const frozen = frozenSpec(repo, name);
   if (!frozen.handoff) throw specBlocked(frozen.gaps);
   const current = { id: frozen.handoff.id, handoff: frozen.handoff.handoff };
   const root = path.join(eddDirectory(repo, name), 'evals');
+  if (runtime !== undefined) {
+    const prepared = changeRuntime(repo, name);
+    if (prepared?.digest !== runtime) throw new Error(`Use the runtime digest returned by prepare ${name}.`);
+    checkKitRuntime(repo, prepared);
+    const items = readCases(root);
+    if (!items.length || items.some((item) => item.checks?.spec_ref?.sha256 !== current.id || item.checks.spec_ref.draft)) {
+      throw new Error('Bind the packages to the current Spec before updating their runtime.');
+    }
+    for (const item of items) bindRuntime(repo, item.directory, prepared);
+    return { change: name, spec: current.id, runtime_digest: runtime, packages: items.map((item) => item.id),
+      suggestion: { command: ['eval', 'validate', name, '--repo', repo], why: 'Check the runtime bindings and renew proofs for changed packages.' } };
+  }
   const at = new Date().toISOString();
   const result = { rebound: [], stale: [], current: [], unreadable: [] };
   for (const item of readCases(root)) {
@@ -4949,6 +4967,7 @@ export function validateEval(repo, name) {
   if (draft) warnings.push(`The Spec is not exported: the packages are read against its draft (${short(draft.id)}), and a package bound to the draft can be validated and proved, never confirmed, baselined or run.`);
   const scenarios = scenariosOf(source.handoff);
   const items = readCases(root);
+  gaps.push(...runtimeGaps(repo, name, items));
   const evalsPath = `.genesis/edd/${name}/evals`;
   if (!items.length) {
     gaps.push(gapOf('cases_missing', 'package', 'agent', 'artifact', 'No eval packages yet: each scenario of the Spec needs one.', { path: evalsPath }));

@@ -32,27 +32,34 @@ function copyContext(tree, destination, builds, files) {
     return specific && existsSync(specific) ? specific : localPath(tree, '.dockerignore');
   });
   const filters = [...new Set(ignoreFiles)].map((file) => dockerignore().add(existsSync(file) ? readFileSync(file, 'utf8') : ''));
-  const copy = (file) => {
-    const source = localPath(tree, file);
-    const target = localPath(destination, file);
-    if (!lstatSync(source).isFile()) throw new Error(`Expected a regular build input: ${file}`);
-    mkdirSync(path.dirname(target), { recursive: true });
-    copyFileSync(source, target);
-  };
+  stageApplication(tree, destination, filters, files);
+  // Docker reads these even when the build excludes their parent directory.
+  for (const file of dockerfiles) if (file) copyInput(tree, destination, file);
+  for (const file of ignoreFiles) if (existsSync(file)) copyInput(tree, destination, path.relative(tree, file));
+}
+
+function copyInput(tree, destination, file) {
+  const source = localPath(tree, file);
+  const target = localPath(destination, file);
+  if (!lstatSync(source).isFile()) throw new Error(`Expected a regular build input: ${file}`);
+  mkdirSync(path.dirname(target), { recursive: true });
+  copyFileSync(source, target);
+}
+
+// Portable application inputs only. Also used by local runtime verification:
+// don't hand a real checkout, ignored files or EDD artifacts to install scripts.
+export function stageApplication(tree, destination, filters, files = sourceFiles(tree)) {
   for (const file of files) {
     if (isGenerated(file) || privatePath(file)) continue;
     if (filters.every((filter) => filter.ignores(file))) continue;
-    if (existsSync(path.join(tree, file))) copy(file);
+    if (existsSync(path.join(tree, file))) copyInput(tree, destination, file);
   }
-  // Docker reads these even when the build excludes their parent directory.
-  for (const file of dockerfiles) if (file) copy(file);
-  for (const file of ignoreFiles) if (existsSync(file)) copy(path.relative(tree, file));
 }
 
 function sourceFiles(tree) {
   const list = spawnSync('git', ['-C', tree, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
     { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  if (list.status !== 0) throw new Error('Daytona needs a Git worktree to select the application files for upload.');
+  if (list.status !== 0) throw new Error('A Git worktree is required to select the application build inputs.');
   return list.stdout.split('\0').filter(Boolean);
 }
 
