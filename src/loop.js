@@ -13,7 +13,7 @@ import { wholeIdentity } from './identity.js';
 // loop.js and run.js import each other; see the note in run.js.
 import {
   acceptanceHolds, acceptedIn, activeLoop, agentIn, attemptsFor, budgetLimits, budgetRemaining, budgetText, budgetUsed, codeIdentity, codeSnapshot, commitCode, confirmedPlan, connectedCase, declare,
-  estimateRuns, failuresOf, finalsNeeded, ignoreRecords, isInterrupted, isLost, isTrial, judgeKey, ledgerState, ledgerText, lineProofs, liveCase, loopAccepted, loopStartCode, loopTrials, ofLoop, pinnedBase,
+  estimateRuns, failuresOf, finalsNeeded, handoffChecks, ignoreRecords, isInterrupted, isLost, isTrial, judgeKey, ledgerState, ledgerText, lineProofs, liveCase, loopAccepted, loopStartCode, loopTrials, ofLoop, pinnedBase,
   parallelDisposition, pinnedStart, planOf, proofKey, verifyCandidateRecord, readRuns, recordedBaseline, recordedLoop, sameCode, sameCodeResults, shownCost, shownMinutes, startCode, undecidedLive, unfinishedRuns,
   unfinishedWarning, unstableChecks, usableRun, usageOfRuns, withHostNote,
 } from './run.js';
@@ -1222,9 +1222,10 @@ export function loopStatus(repo, name) {
   // Each check through the loop: the baseline, then every full run.
   const results = runs.map((run) => new Map(compareOf(runsDirectory, run).map((entry) => [`${entry.case}\n${entry.check}`, entry])));
   const keys = evals.cases.flatMap((item) => {
-    let declared = [];
-    try { declared = readJSON(path.join(root, 'evals', item.id, 'tests/checks.json')).checks ?? []; } catch { /* reported by validation */ }
-    return declared.map((check) => ({ case: item.id, check: check.id, intent: check.intent,
+    let declared;
+    try { declared = readJSON(path.join(root, 'evals', item.id, 'tests/checks.json')); } catch { /* reported by validation */ }
+    const checks = Array.isArray(declared?.checks) ? declared.checks : [];
+    return checks.concat(handoffChecks(declared?.journey_case?.stages)).map((check) => ({ case: item.id, check: check.id, intent: check.intent,
       ...(typeof check.then === 'string' ? { then: check.then } : {}), role: check.role }));
   });
   const baseResults = new Map();
