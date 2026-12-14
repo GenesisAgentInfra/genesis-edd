@@ -1,4 +1,5 @@
 """Exercise a one-file Docker kit without access to the source modules."""
+import hashlib
 import importlib.util
 import json
 import sys
@@ -32,6 +33,10 @@ def call(name, method, path, expected, body, idem=None, workbook=None, dbx=None)
         headers["Workbook-Session-Id"] = workbook
     status, data, _ = service.handle(method,path,headers,raw)
     assert status == expected, (method,path,status,data)
+    if name == 'resend':
+        # The local judge can compare retries, but never sees the raw key or authorization.
+        expected_headers = {} if idem is None else {'idempotency-key': 'sha256:' + hashlib.sha256(idem.encode()).hexdigest()}
+        assert service.ledger[-1]['headers'] == expected_headers
     return data
 
 
@@ -52,7 +57,10 @@ excel(call)
 dropbox(call)
 linear(call)
 resend(call)
-assert all(not item["headers"] for item in services["resend"].ledger)
+for path, status in [('/emails', 401), ('/unknown', 404)]:
+    headers = {'Authorization': 'Bearer invalid', 'Idempotency-Key': 'synthetic'}
+    assert services['resend'].handle('POST', path, headers, b'{}')[0] == status
+    assert services['resend'].ledger[-1]['headers'] == {}
 slack_mcp(call)
 assert len([e for e in services['slack'].ledger if e.get('collection')=='messages' and e.get('operation')=='create'])==2
 

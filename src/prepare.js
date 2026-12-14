@@ -8,6 +8,7 @@ import { checkHarness, dockerRecipe, kit as kitDirectory, manifest, runtimeHarne
 import { lockFiles, pythonFiles, prepareRuntime, runtimeDigest, unboundEnv, validateDeclaration } from './runtime-contract.js';
 import { mockCatalog, mockSource, runtimeStandins, standinImage } from './mock-catalog.js';
 import { composeText } from './compose.js';
+import { eventProblem } from './standin.js';
 import { refreshPlan } from './runtime-refresh.js';
 
 const format = 'genesis.runtime/1';
@@ -246,11 +247,12 @@ export function checkKitRuntime(repo, prepared) {
 
 // The server merges seeds over its base descriptor. In a prepared package
 // only data may differ; a route/header override would invalidate the probe.
-function validSeed(file) {
+function validSeed(file, service, journey) {
   if (!existsSync(file)) return false;
   const seed = json(file);
   const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
-  return record(seed) && Object.keys(seed).every((key) => key === 'collections')
+  return record(seed) && Object.keys(seed).every((key) => key === 'collections' || key === 'events')
+    && !eventProblem(service, seed.events, seed.collections, journey)
     && (!('collections' in seed) || (record(seed.collections) && Object.values(seed.collections).every(Array.isArray)));
 }
 
@@ -271,8 +273,8 @@ export function runtimeGaps(repo, name, items) {
         }
         for (const service of standins) {
           const seed = path.join(directory, 'environment/standins', `${service.name}.json`);
-          if (!validSeed(localPath(repo, path.relative(repo, seed)))) {
-            gaps.push(...problem('runtime_seed_invalid', `${id}: ${service.name} needs a seed with only initial collections (or {}). Use eval plan to create missing seeds.`).gaps);
+          if (!validSeed(localPath(repo, path.relative(repo, seed)), service.name, record && checks?.journey_case)) {
+            gaps.push(...problem('runtime_seed_invalid', `${id}: ${service.name} needs a seed with only initial collections (or {}) and supported world events. Use eval plan to create missing seeds.`).gaps);
           }
         }
       }

@@ -1,3 +1,4 @@
+import { acrossAttempts, compareAttempts } from './stability.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -1554,11 +1555,20 @@ export function undecidedLive(base, ready) {
   return plan && !plan.uniform && (plan.attempts ?? null) === null ? ready.filter(liveCase).map((item) => item.id) : [];
 }
 
+export function sealedSchedule(cases, model) {
+  return !model && cases.some((item) => item.stability_attempts === 2)
+    ? 'sealed stability comparisons run twice and other packages once' : 'every package runs once';
+}
+
 // The attempts one package makes in a run: the plan's number for a package
 // with a live dependency, or for every package of a plan written before run
 // plans, and one otherwise. A partial run makes one unless --attempts says,
-// and a screen run always makes one.
+// and a screen run normally makes one. An isolated comparison uses a pair
+// of trials as a single unit, including on a screen. Never repeat live calls.
 export function attemptsFor(item, plan, { partial = false, attempts, role = null } = {}) {
+  if (item.stability_attempts === 2 && item.sealed?.value && !liveCase(item) && !plan?.model) {
+    return partial ? attempts ?? 1 : 2;
+  }
   if (role === 'screen' || (partial && attempts === undefined)) return 1;
   const n = attempts ?? plan?.attempts ?? 1;
   return plan?.uniform || liveCase(item) ? n : 1;
@@ -2031,6 +2041,27 @@ function readCase(call, item, checks, result) {
     recorded.push([]);
     entries.push({ attempt: entries.length + 1, trial: null, status: 'missing', reason: 'Harbor left no trial result for this attempt.',
       results: unknown(), reward: null, started_at: null, finished_at: null });
+  }
+  // Compare independent trials in this one job. Never mix baselines, partial
+  // runs or prior logs. No new candidate invocation is scheduled here.
+  const cross = checks.filter(acrossAttempts);
+  if (cross.length) {
+    const complete = attempts >= 2 && entries.length === attempts && execution.status === 'completed'
+      && entries.every((entry) => entry.status === 'completed');
+    const reports = complete ? trials.map(({ directory }) => verifierResults(directory, layout, recordedNearMisses).results) : [];
+    for (const check of cross) {
+      const rows = recorded.map((results) => results.find((row) => row?.id === check.id));
+      const samples = reports.map((report) => report.find((row) => row.id === check.id));
+      const comparable = rows.every((row) => row?.result === 'unknown' && !row.blocked);
+      const verdict = compareAttempts(check, comparable ? samples : []);
+      for (const [i, row] of rows.entries()) {
+        if (!row || row.blocked || row.result === 'fail') continue;
+        if (verdict.result === 'unknown' && row.result === 'unknown' && !samples[i]?.stability) continue;
+        (entries[i].comparisons ??= {})[check.id] = { observed: row.result, result: verdict.result };
+        Object.assign(row, verdict);
+        entries[i].results[check.id] = verdict.result;
+      }
+    }
   }
   writeJSON(path.join(target, 'attempts.json'), { schema_version: '1.0', case: item.id, planned: attempts, attempts: entries });
   if (recorded.some((results) => results.length)) {
@@ -2718,6 +2749,7 @@ export function checkEval(repo, name, options = {}) {
       entry.tasks.push({ entry, name: fixture.name, open: () => (patchFixture(item, fixture)
         ? patchFixtureCall(repo, item, directory, checks, folder, fixture, run)
         : { call: harborCall(harborCommand(), { id: item.id, directory }, folder, {
+          attempts: item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1,
           agent: 'genesis_fixture:FixtureAgent', withheld: host.left_out, timeout: options.timeout ?? 30,
           harness: kit, repo, modules: [path.join(ROOT, 'src/harbor')],
           // A package with steps gives the fixture agent every step and the
@@ -3431,7 +3463,7 @@ function recordRun(repo, name, options, held, joined = null) {
         plan: { attempts: fixed.attempts ?? null, agent: planAgent, model: fixed.model ?? null, tier },
         message: `A loop runs for this Spec export, and its run plan is fixed by its checks confirmation: ${confirmedPlan(fixed)}${tier === 'light' ? ', light tier' : ''}. This run gives ${differs.map((entry) => `${entry.key} ${entry.given}`).join(', ')}. Another plan is the user's decision, recorded with \`eval confirm\`, and a confirmation of another plan ends the loop.` }]);
     }
-    if (options.attempts !== undefined && tier === 'light') planWarnings.push(`In the light tier every package runs once, so --attempts ${options.attempts} changes nothing.`);
+    if (options.attempts !== undefined && tier === 'light') planWarnings.push(`In the light tier ${sealedSchedule(evals.cases)}, so --attempts ${options.attempts} changes nothing.`);
   }
   // A head run or a trial of a loop that ended, that a stop holds for, or
   // whose budget is used up is refused before any folder, Docker or Harbor.
@@ -3675,7 +3707,8 @@ function recordRun(repo, name, options, held, joined = null) {
       planWarnings.push(`This baseline takes ${and(taken.map((entry) => entry.text))} from ${from}. The user's checks confirmation does not cover the packages as they are, so the baseline records them as its own.`);
     }
     if (options.attempts !== undefined && !needs.live.length) {
-      planWarnings.push(`No package declares a live dependency, so every package runs once. The baseline keeps --attempts ${options.attempts} for a package that declares one later.`);
+      const fixed = sealedSchedule(ready, model);
+      planWarnings.push(`No package declares a live dependency, so ${fixed}. The baseline keeps --attempts ${options.attempts} for a package that declares one later.`);
     }
     if (needs.undeclared.length) {
       planWarnings.push(`${declare(needs.undeclared)} no live dependency although the agent runs with model ${model}, so ${they(needs.undeclared)} ${needs.undeclared.length === 1 ? 'runs' : 'run'} once.`);

@@ -11,7 +11,7 @@ import {
 import {
   CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, declare, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
   ledgerState, ledgerText, lineProofs, liveCase, loopRecordOf, ofLoop, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults,
-  sharedMismatches, usableRun, usageOfRuns, withHostNote, declaredHostNames,
+  sealedSchedule, sharedMismatches, usableRun, usageOfRuns, withHostNote, declaredHostNames,
 } from './run.js';
 import { baselinePackagesDiffer, baselinePlanDiffers, changedFiles, loopPhase, loopStatus } from './loop.js';
 
@@ -1504,12 +1504,12 @@ export function confirmEval(repo, name, options = {}) {
     gaps.push({ ...gap('tier_light_unfit', `The light tier holds only for code whose result is fixed, and this change misses it: ${tierNow.reasons.map((entry) => entry.message).join(' ')} The full tier (--tier full, or no --tier) takes it.`),
       reasons: tierNow.reasons });
   }
-  // In the light tier the plan is fixed: one attempt of each package, no
+  // In the light tier the plan is fixed: the sealed schedule, no
   // model, and the agent of harness.json, whose imports the tier was decided
   // by. --attempts changes nothing there.
   const flags = ['agent', 'model'].filter((key) => options[key] !== undefined);
   if (light && flags.length) {
-    gaps.push({ ...gap('light_plan_fixed', `In the light tier each package runs once, with no model, and the agent comes from harness.json, which is the adapter whose imports the tier rests on: ${flags.map((key) => `--${key}`).join(', ')} cannot be given. The full tier (--tier full) takes another agent or model.`), flags });
+    gaps.push({ ...gap('light_plan_fixed', `In the light tier ${sealedSchedule(evals.cases)}, with no model, and the agent comes from harness.json, which is the adapter whose imports the tier rests on: ${flags.map((key) => `--${key}`).join(', ')} cannot be given. The full tier (--tier full) takes another agent or model.`), flags });
   }
   const model = light ? null : options.model ?? kit.model;
   // The full tier the user asked for with --tier full stays for every later
@@ -1561,11 +1561,11 @@ export function confirmEval(repo, name, options = {}) {
   if (gaps.length) throw refused(`The checks cannot be confirmed: ${gaps.map((entry) => entry.message).join(' ')}`, repo, name, gaps);
 
   const warnings = [];
-  if (light && options.attempts !== undefined) warnings.push(`In the light tier every package runs once, so --attempts ${options.attempts} changes nothing and is not recorded.`);
+  if (light && options.attempts !== undefined) warnings.push(`In the light tier ${sealedSchedule(evals.cases)}, so --attempts ${options.attempts} changes nothing and is not recorded.`);
   // A number of attempts takes effect only for a package that declares a
   // live dependency.
   if (!light && options.attempts !== undefined && !needs.live.length) {
-    warnings.push(`No package declares a live dependency, so every package runs once: --attempts ${options.attempts} takes effect only for a package that declares one later.`);
+    warnings.push(`No package declares a live dependency, so ${sealedSchedule(evals.cases, model)}: --attempts ${options.attempts} takes effect only for a package that declares one later.`);
   }
   if (needs.live.length && typeof plan.budget.max_cost_usd !== 'number') {
     warnings.push(`${needs.live.join(', ')} ${needs.live.length === 1 ? 'declares' : 'declare'} a live dependency, and this confirmation sets no cost cap (\`--max-cost USD\`). A cap counts the cost the adapter reports, and an adapter that reports none leaves it unenforced.`);

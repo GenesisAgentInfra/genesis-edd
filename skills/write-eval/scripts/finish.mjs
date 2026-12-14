@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -13,18 +13,25 @@ const run = fileURLToPath(new URL('./run.mjs', import.meta.url));
 const root = path.join(repo, '.genesis/edd', change);
 const review = path.join(root, 'review/1.json');
 
+function conflicts(data) {
+  return (data.merged ?? []).flatMap((item) => item.rule_problems ?? []).filter((problem) => problem.code === 'stable_count_conflict');
+}
+
 function command(output, args, accepted) {
   const result = spawnSync(process.execPath, [run, 'eval', ...args, '--repo', repo], {
     cwd: repo, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   const text = result.stdout.trim() || result.stderr.trim();
-  const file = path.join(repo, output + '.out');
-  writeFileSync(file, text + '\n');
+  const file = path.join(root, output + '.out');
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, text + '\n', { flag: 'wx', mode: 0o600 });
+  renameSync(temp, file);
   let data;
   try { data = JSON.parse(text); } catch { throw new Error(`${output} returned no JSON. See ${file}`); }
   if (result.status !== 0 || !accepted(data)) {
-    const reason = data.error ?? data.problems ?? data.gaps ?? data.failed ?? data;
+    const reason = data.error ?? (data.problems?.length ? data.problems : null) ?? data.gaps ?? data.failed
+      ?? (output === 'sync' && conflicts(data).length ? conflicts(data) : null) ?? data.generated ?? data;
     throw new Error(`${output}: ${JSON.stringify(reason)}. See ${file}`);
   }
   return data;
@@ -41,7 +48,8 @@ async function finish() {
     if (Date.now() >= deadline) throw new Error('The independent reviewer has not submitted complete decisions for the shared journey.');
     await delay(200);
   }
-  command('sync', ['sync', change], (r) => !r.problems?.length);
+  command('sync', ['sync', change], (r) => !r.problems?.length && !conflicts(r).length && !(r.generated ?? []).some(
+    (fixture) => fixture.unverified || fixture.unsatisfied?.length || fixture.waiting?.length));
   command('validate', ['validate', change], (r) => r.valid === true);
   const proof = command('check', ['check', change], (r) => r.passed === true);
   const combined = command('combine', ['review', change, '--combine'], (r) => r.origin === 'review' && r.lines > 0 && r.lines === r.answered);

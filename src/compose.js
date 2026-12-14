@@ -61,7 +61,7 @@ function attachDependencies(runtime, main, configs) {
   return extra;
 }
 
-export function composeText(standins, image, record, desktop = false, runtime) {
+export function composeText(standins, image, record, desktop = false, runtime, { intervals = true } = {}) {
   const main = { build: { context: '${GENESIS_EDD_REPO}', dockerfile: '.genesis/edd/harness/environment/Dockerfile' },
     ...(desktop ? { environment: { DISPLAY: ':99' } } : {}),
     ...(record ? { configs: [{ source: 'record', target: '/opt/record.py' }] } : {}) };
@@ -93,5 +93,12 @@ export function composeText(standins, image, record, desktop = false, runtime) {
     };
   }
   const volumes = standins.length ? { evidence: {} } : undefined;
+  if (intervals && record && services.slack) {
+    // Only the privileged recorder publishes invocation intervals. The mock
+    // sees neither caller input nor output, and exposes no event control API.
+    volumes.intervals = {};
+    services.main.volumes.push('intervals:/run/edd-records:ro');
+    services.slack.volumes.push('intervals:/run/edd-records');
+  }
   return `${MARK}\n${stringify({ services, configs, volumes, networks: { default: { internal: true } } }, { lineWidth: 0 })}`;
 }

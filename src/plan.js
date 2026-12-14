@@ -10,6 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { acrossAttempts, compareAttempts } from './stability.js';
 import { MARK, composeText, providerOrigin } from './compose.js';
 export { composeText } from './compose.js';
 import { mockCatalog, mockSource } from './mock-catalog.js';
@@ -318,6 +320,7 @@ The environment author owns all initial records in ${folder}/parts/world.json. P
 Use one entry per check in {"rules": {"<id>": RULE or {"recipe":{"op":"<service>.<operation>","args":{}}}}, "manual": [{"check":"<id>", "reason":"what a human must observe"}], "reply_only": {}}.
 For discovery, require the service to return the source entity AND the recorded outcome in all. Use the same invocation number for the fresh read and reply. A positive destination action must match the actual subject and destination. For a required write, check its receipt together with the resulting state; data already present before the run cannot prove a write. For a prohibition use {"type":"all","rules":[TRIGGER,NO_EFFECT]} where TRIGGER is the actual business action. For a computation on caller input, use a plain string copied from that input, e.g. "reply_only":{"c2":"I returned the blue book"}. The fact must be present by the selected invocation. For a single fixed output value explicitly named in the requirement and its THEN with no GIVEN, use a reply equality and {"spec_literal":"that value"} in reply_only[id]. Do not add an unrelated service read to a fixed output. Already-human lines have no check ID: leave them out of parts/manual and record their verdict only in the review answer. To move an existing machine check to manual, use its original check ID and the observable evidence a person should inspect. For array membership or priority, use a reply condition {"row":{"id":"B4","shelf":"north"},"before":{"id":"B2"}} on the array itself. Each required item has its own rule. This accepts other items at any rank and binds all fields to the same row. Include before only for relative priority. Numeric evidence paths identify available fields; only bind an absolute position when the business requirement specifies one. Include only fields the Spec or contract fixes. When several representations can express the same progress or intent, do not require a particular field unless the Spec fixes it. If interpreting content still needs judgment, use a manual entry with "observation":RULE for the objective trigger or effect and "receipts":{"service":["body.field"]} for the content to inspect. The observation is diagnostic and the original line remains a human decision. For prohibitions, bind non-delivery to the actual triggering business action across the declared destinations. For alternatives allow each valid protocol form.
 For repeated patterns, generate the part with a short local Python program. Import once with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import discovered, reply, reply_rows, reply_resources, save_part. For a list identifying linked resources use reply_resources(1, "stdout.json.books.*.url", [first_url, second_url]). It handles fragments and ordering. For a resource with known equivalent addresses, give its list of aliases in place of one URL. Keep literal equality only for a required exact string. For lists of records use reply_rows(1, "stdout.json.books", [{"id":"B4"},{"id":"B3"}], before={"id":"B2"}). Omit before for unordered membership. For relative order involving non-unique labels, reuse each full identity row from another check of the very same array and numbered reply. It must include a field declared for the ranking, and the peer must declare every field of that same literal row. Use reply_rows with those exact identities and a before selector. A single label shared by multiple entities cannot establish their ranks. Leave unrelated fields out. For example discovered(1, [("catalog","books",{"id":"B4"})], reply(1, {"stdout.json.id":"B4"})) emits real same-invocation read + result rules. Reuse source lists and functions across lines. save_part(path, {"rules":rules,"manual":manual,"reply_only":facts}) atomically writes standard JSON. The shipped verifier reads only the JSON.
+For a multi-call requirement, use record on each request and prohibition (status any includes failed attempts). Use chain to link actual responses to later writes and replies. Assert the selected event's fields, including the actual receipt, and use state.record for cumulative state at that reply. Separate order checks can use different witnesses. Never infer key stability from one request or cause a retry for proof. For a reproducible snapshot and one send per journey, use stable with "across":"attempts" in a sealed, local, single-task case. Keep the count per trial. Two isolated trials compare fingerprints of the field for the same snapshot identified by the fields in "by".
 Rule grammar:
 ${rules}
 Service protocols, operations and wire examples are in the configs; read only the ones needed by your lines:
@@ -344,8 +347,9 @@ ${setup.join('\n')}
 
 Check each prerequisite against the actual input or service record that establishes it. Keep distinct roles separate when their conditions conflict. Preserve the kit's identifier formats and links. A later event belongs at its stated step. Report any contradiction to the lead before publication.
 You own only ${folder}/parts/world.json. It has the form {"seed":{"<service>":{"<collection>":[records]}}}. Use the kit's wire protocols and join keys below. Look up only missing nested sample fields or projections. The full configs may be large. For a required recent time, use the service's relative clock, e.g. {"$now":"-2d"} (add unit s or ms for epoch fields). Put linked content and its destination in the correct simulated source. For browser work preserve the listing, working link and original detail from the same subject. Every required choice must be unambiguous using only the public inputs supplied by the caller. Avoid seeding incidental branches or extra choices that require an omitted user input. Leave outputs and actions to the actual program. Read the service configs needed for this starting world:
+${standins.some(({ name }) => name === 'slack') ? 'For a human reply to a dynamically created Slack thread in local Docker, include a sibling of seed, e.g. "events":{"slack":[{"type":"thread_reply","parentRecord":1,"afterRecord":1,"channel":"C1","user":"U1","text":"approved","ts":"1800000000.000001"}]}. Seed the channel, human user and empty messages. Use the case’s actual logical timestamps and ordered record boundaries. The parent is the sole successful top-level chat.postMessage in that channel during parentRecord. Never preselect its ts or post on behalf of a human.' : ''}
 ${standins.map(({ name, config }) => protocolDigest(name, config)).join('\n')}
-${prepared ? 'Use the frozen runtime below.' : 'The public launch contract is runtime-contract.md when present.'} Write the world in an atomic replace and check it with ${CLI} eval lint-part ${name} --part world --repo ${repo}. Report the sources and destinations prepared. In a short Python program, import with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import sample, save_part. sample(service, collection, *fields) reads only those named defaults from the kit example. Set the new identities, relationships and all case-specific fields explicitly. Reuse one constructor for similar records and save_part(path, {"seed":seed}). Other authors own the checks.
+${prepared ? 'Use the frozen runtime below.' : 'The public launch contract is runtime-contract.md when present.'} Write the world in an atomic replace and check it with ${CLI} eval lint-part ${name} --part world --repo ${repo}. Report the sources and destinations prepared. In a short Python program, import with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import sample, save_part. sample(service, collection, *fields) reads only those named defaults from the kit example. Set the new identities, relationships and all case-specific fields explicitly. Reuse one constructor for similar records and save_part(path, {"seed":seed}), including "events" alongside "seed" when scheduled. Other authors own the checks.
 `;
 }
 
@@ -789,6 +793,13 @@ export function combineReview(repo, name, review) {
 // asks for no one value (not, present false).
 function wanted(condition) {
   if (!isRecord(condition)) return condition;
+  if (condition.compare === 'rich_text') return [{ type: 'text', text: { content: condition.equals } }];
+  if (Array.isArray(condition.between)) return condition.between[0];
+  if (isRecord(condition.some)) {
+    const row = {};
+    for (const [field, test] of Object.entries(condition.some)) setPath(row, field, wanted(test));
+    return [row];
+  }
   if (Object.hasOwn(condition, 'equals')) return condition.equals;
   if (Array.isArray(condition.in) && condition.in.length) return condition.in[0];
   if (Object.hasOwn(condition, 'contains')) return typeof condition.contains === 'string' ? condition.contains : [condition.contains];
@@ -886,6 +897,7 @@ function matcherRequest(services, matcher) {
   const where = isRecord(matcher.where) ? matcher.where : {};
   const request = emptyRequest(matcher.service);
   for (const [given, condition] of Object.entries(where)) {
+    if (given.startsWith('response.') && condition?.present !== undefined) continue;
     const value = wanted(condition);
     if (value === undefined) continue;
     const field = placed(where, given, condition);
@@ -902,7 +914,9 @@ function matcherRequest(services, matcher) {
   const route = request.route;
   for (const [field, condition] of Object.entries(where).filter(([key]) => key.startsWith('response.'))) {
     const value = wanted(condition);
-    if (value === undefined || !route) continue;
+    // A presence test never supplies an input. Protocol handlers own their
+    // responses, including newly allocated identifiers.
+    if (value === undefined || !route || route.protocol || condition?.present !== undefined) continue;
     const answered = field.slice('response.'.length);
     const template = Array.isArray(route.sequence) ? route.sequence[0]?.body : route.body;
     const leaf = template === undefined ? undefined : answered.split('.').reduce((node, key) => (isRecord(node) || Array.isArray(node) ? node[key] : undefined), template);
@@ -1086,32 +1100,144 @@ function sent(entry, request) {
     target: `${request.path}${query ? `?${query}` : ''}`, headers, ...(form !== null ? { form } : request.body === undefined ? {} : { body: request.body }) };
 }
 
-// Sends the requests to the shipped stand-in server in-process and writes the
-// replies, as the fixture would in main, then judges the checks on that
-// evidence with the shipped checks.py: { results: { id: [result, evidence] } }
-// or { error }.
+// A direct readback of the same row can constrain an adjacent partial
+// update. Write only exact values in a mergeable group through the real
+// route. Never replace an explicit value or use the update's own result.
+function fillReadback(previous, read, where) {
+  const { request: update, route } = previous;
+  if (!update || update.form !== undefined || (update.body !== undefined && !isRecord(update.body))
+      || read.route?.action !== 'get' || read.route.body || read.route.protocol
+      || route?.action !== 'update' || route.protocol || route.collection !== read.route.collection
+      || update.service !== read.service || update.target !== read.path || !Array.isArray(route.merge)) return;
+  for (const [field, condition] of Object.entries(where)) {
+    const [source, group, ...keys] = field.split('.');
+    if (source !== 'response' || !route.merge.includes(group) || !keys.length
+        || (isRecord(condition) && !Object.hasOwn(condition, 'equals'))) continue;
+    const path = [group, ...keys];
+    if (path.some((key) => ['*', '__proto__', 'constructor', 'prototype'].includes(key))) continue;
+    const value = wanted(condition);
+    if (value === undefined || Object.keys(update.capture ?? {}).some((token) => JSON.stringify(value).includes(token))) continue;
+    let node = update.body;
+    for (const key of path) {
+      if (node === undefined || (!isRecord(node) && !Array.isArray(node))) break;
+      node = node[key];
+    }
+    if (node !== undefined) continue;
+    setPath(update.body ??= {}, path, value);
+    update.headers['content-type'] ??= 'application/json';
+  }
+}
+
+// A more specific witness can satisfy an independent count or trigger on
+// the same endpoint. Captures do not affect the HTTP payload.
+function coversFields(actual, wanted) {
+  if (!isRecord(wanted)) return isDeepStrictEqual(actual, wanted);
+  return isRecord(actual) && Object.entries(wanted).every(([key, value]) => Object.hasOwn(actual, key) && coversFields(actual[key], value));
+}
+
+function coversRequest(existing, wanted) {
+  if (existing.service !== wanted.service || existing.method !== wanted.method) return false;
+  const [endpoint, query] = existing.target.split('?');
+  const [path, filters] = wanted.target.split('?');
+  const actual = new URLSearchParams(query), expected = new URLSearchParams(filters);
+  return endpoint === path && [...expected.keys()].every((key) => isDeepStrictEqual(actual.getAll(key), expected.getAll(key)))
+    && (wanted.form === undefined || existing.form === wanted.form)
+    && (wanted.body === undefined || coversFields(existing.body, wanted.body))
+    && Object.entries(wanted.headers).every(([key, value]) => existing.headers[key] === value);
+}
+
+// Both the dry run and the recorded positive fixture get these values from
+// actual responses. Only the fixture's own data crosses invocation boundaries.
+const FIXTURE_BINDINGS = `
+import re
+from urllib.parse import quote
+def resolved(value):
+    if isinstance(value, str) and re.search(r'__edd_ref_[0-9]+__', value):
+        raise SystemExit('unresolved fixture reference; dependent steps blocked')
+    return value
+def substitute(value):
+    if isinstance(value, dict):
+        return {k: substitute(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [substitute(v) for v in value]
+    return bindings[value] if isinstance(value, str) and value in bindings else resolved(value)
+def prepare_request(r):
+    target = r['target']
+    for token, value in bindings.items():
+        target = target.replace(token, quote(str(value), safe=''))
+    return {**r, 'target': resolved(target), 'headers': substitute(r['headers']), **({'body': substitute(r['body'])} if 'body' in r else {})}
+def capture(r, response, status):
+    for token, ref in r.get('capture', {}).items():
+        # Never include a response body, URL, credential or captured value in diagnostics.
+        try:
+            if ref['path'][0] == 'response' and not 200 <= status < 300:
+                raise ValueError()
+            value = {**r, 'response': response}
+            for key in ref['path']:
+                value = value[int(key)] if isinstance(value, list) else value[key]
+            if 'extract' in ref:
+                left, right = ref['extract']
+                _, start, rest = value.partition(left)
+                value, end, _ = rest.partition(right)
+                if not start or not end:
+                    raise ValueError()
+            if value is None:
+                raise ValueError()
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+            raise SystemExit(f"{r['service']} {r['method']} HTTP {status}: cannot capture {'.'.join(ref['path'])}; dependent steps blocked") from None
+        bindings[token] = value
+def output(stdout):
+    if '__edd_ref_' not in stdout:
+        return stdout
+    if stdout in bindings:
+        return str(bindings[stdout])
+    return json.dumps(substitute(json.loads(stdout)), ensure_ascii=False)`;
+
 const SIMULATE = `
 import json, sys
+${FIXTURE_BINDINGS}
+bindings = {}
 sys.path.insert(0, sys.argv[1])
 import standin
 job = json.load(open(sys.argv[2], encoding="utf-8"))
 root = job["evidence"]
 services = {name: standin.Service(standin.merge(configs), f"{root}/services/{name}.jsonl", f"{root}/services/{name}.state.json") for name, configs in job["services"].items()}
 def send(r):
+    r = prepare_request(r)
     raw = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else b""
-    services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
+    status, response, _ = services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
+    capture(r, response, status)
 for r in job["requests"]:
     send(r)
 for i, record in enumerate(job["replies"], 1):
     record["started_at"] = standin.now()
     for r in record.pop("requests", []):
         send(r)
+    record['stdout'] = output(record['stdout'])
     record.setdefault("finished_at", standin.now())
+    for service in services.values():
+        service.complete_record(i, record['started_at'], record['finished_at'])
     standin.prepare(f"{root}/replies/{i:04d}.json")
     with open(f"{root}/replies/{i:04d}.json", "w", encoding="utf-8") as out:
         json.dump(record, out)
 `;
 function dryRun(checks, job) {
+  const first = simulateFixture(checks, job);
+  if (first.error || !checks.checks.some(acrossAttempts)) return first;
+  const second = simulateFixture(checks, job);
+  if (second.error) return second;
+  for (const check of checks.checks) {
+    const id = check.id;
+    const results = [first.results[id], second.results[id]];
+    if (acrossAttempts(check) && results.every((row) => row?.[0] === 'unknown')) {
+      const compared = compareAttempts(check, [first.report[id], second.report[id]]);
+      first.results[id] = [compared.result, compared.evidence];
+    } else if (results[1]?.[0] !== 'pass') first.results[id] = results[1];
+  }
+  return first;
+}
+
+function simulateFixture(checks, job) {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'genesis-fixture-'));
   const failed = (run) => (run.error?.message ?? run.stderr?.trim().split('\n').at(-1)) || `exit ${run.status}`;
   try {
@@ -1123,7 +1249,8 @@ function dryRun(checks, job) {
     const rows = path.join(folder, 'rows');
     const judged = spawnSync('python3', [CHECKS_PY, '--checks', path.join(folder, 'checks.json'), '--evidence', evidence, '--rows', rows, '--out', path.join(folder, 'out')], { encoding: 'utf8' });
     if (judged.status !== 0 || !existsSync(rows)) return { error: failed(judged) };
-    return { results: Object.fromEntries(readFileSync(rows, 'utf8').split('\n').filter(Boolean).map((row) => row.split('\t')).map(([, id, result, text]) => [id, [result, text ?? '']])) };
+    const report = path.join(folder, 'out/nearmiss.json');
+    return { report: existsSync(report) ? readJSON(report).checks : {}, results: Object.fromEntries(readFileSync(rows, 'utf8').split('\n').filter(Boolean).map((row) => row.split('\t')).map(([, id, result, text]) => [id, [result, text ?? '']])) };
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -1133,19 +1260,39 @@ const quoted = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
 // The fixture script: the requests through Python's standard library, each
 // to its stand-in's address with its token, then each reply through
 // record.py, and exit 0.
-const SEND = `import json, os, sys, urllib.error, urllib.request
-for line in sys.stdin:
-    if not line.strip():
-        continue
-    r = json.loads(line)
+const HTTP_SEND = `
     data = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else None
     request = urllib.request.Request(os.environ[r["url_env"]].rstrip("/") + r["target"], data=data, method=r["method"])
     for name, value in r["headers"].items():
         request.add_header(name, value.replace(r["token"], os.environ.get(r["token_env"], r["token"])))
     try:
-        urllib.request.urlopen(request, timeout=10).read()
+        with urllib.request.urlopen(request, timeout=10) as result:
+            status, response = result.status, result.read()
     except urllib.error.HTTPError as error:
-        error.read()`;
+        status, response = error.code, error.read()`;
+const SEND = `import json, os, sys, urllib.error, urllib.request
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    r = json.loads(line)${HTTP_SEND}`;
+const SEND_BOUND = `import json, os, sys, urllib.error, urllib.request
+from pathlib import Path
+${FIXTURE_BINDINGS}
+store = Path(sys.argv[1]) / 'values.json'
+bindings = json.loads(store.read_text()) if store.exists() else {}
+for step in json.loads(sys.argv[2]):
+    r = prepare_request(step)${HTTP_SEND}
+    if r.get('capture'):
+        try:
+            answer = json.loads(response)
+        except ValueError:
+            answer = response.decode('utf-8')
+        capture(r, answer, status)
+sys.stdout.write(output(sys.argv[3]))
+sys.stderr.write(sys.argv[4])
+store.write_text(json.dumps(bindings))
+(store.parent / 'complete').touch()
+sys.exit(int(sys.argv[5]))`;
 function sendRequests(requests) {
   if (!requests.length) return [];
   return [`python3 -c ${quoted(SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS'];
@@ -1153,12 +1300,17 @@ function sendRequests(requests) {
 
 function fixtureScript(requests, replies) {
   const lines = ['#!/bin/sh', FIXTURE_MARK];
+  const dynamic = replies.some((reply) => reply.requests?.some((request) => request.capture));
+  if (dynamic) lines.push('values=$(mktemp -d) || exit 1', 'trap \'rm -rf "$values"\' EXIT', 'chown 65534:65534 "$values" || exit 1');
   lines.push(...sendRequests(requests));
   replies.forEach((reply, index) => {
     const stdin = Object.hasOwn(reply, 'stdin') ? `/tmp/genesis-stdin-${index + 1}` : null;
     if (stdin) lines.push(`printf %s ${quoted(reply.stdin)} > ${stdin}`);
     const body = [...sendRequests(reply.requests ?? []), 'printf %s "$1"; printf %s "$2" >&2; exit "$3"'].join('\n');
-    lines.push(`python3 /opt/record.py --evidence /evidence/replies${stdin ? ` --stdin ${stdin}` : ''} -- sh -c ${quoted(body)} sh ${quoted(reply.stdout)} ${quoted(reply.stderr)} ${reply.exit_status}`);
+    const command = dynamic ? `python3 -c ${quoted(SEND_BOUND)} "$values" ${quoted(JSON.stringify(reply.requests ?? []))}` : `sh -c ${quoted(body)} sh`;
+    const run = `python3 /opt/record.py --evidence /evidence/replies${stdin ? ` --stdin ${stdin}` : ''} -- ${command} ${quoted(reply.stdout)} ${quoted(reply.stderr)} ${reply.exit_status}`;
+    lines.push(run);
+    if (dynamic) lines.push(`test "$?" = ${reply.exit_status} && test -f "$values/complete" && rm "$values/complete" || exit 1`);
   });
   lines.push('exit 0', '');
   return lines.join('\n');
@@ -1175,9 +1327,10 @@ export function fixedInputs(kit, checks, gating) {
   function visit(rule) {
     if (!isRecord(rule)) return;
     if (isRecord(rule.record?.where)) selectors.set(JSON.stringify(rule.record), rule.record);
-    list(rule.rules).forEach(visit);
+    [...list(rule.rules), ...list(rule.steps), rule.first, rule.then].forEach(visit);
   }
   gating.forEach(({ rule }) => visit(rule));
+  list(checks.happened).forEach(visit);
   if (!selectors.size) return { inputs, positions: {} };
   const program = `import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -1188,7 +1341,7 @@ for key, selector in selectors.items():
     if not all(field == "stdin" or field.startswith("stdin.") for field in selector["where"]):
         continue
     try:
-        positions[key] = reply_parts(selector, {"replies": [{"stdin": line} for line in inputs]})[2] + 1
+        positions[key] = reply_parts({"record": selector}, {"replies": [{"stdin": line} for line in inputs]})[2] + 1
     except Unknown:
         positions[key] = 0
 print(json.dumps(positions))`;
@@ -1241,8 +1394,8 @@ export function generateFixture(repo, name, directory) {
   const record = existsSync(path.join(kit, 'environment/record.py'));
   const unsatisfied = [];
   const requests = [];
+  const globalCounts = new Map();
   const slots = new Map();
-  const add = (request) => requests.push(sent(services.get(request.service), request));
   const fixed = fixedInputs(kit, checks, gating);
   if (fixed) fixed.inputs.forEach((stdin, i) => slots.set(i + 1, { stdin }));
   function replySlot(record) {
@@ -1252,6 +1405,66 @@ export function generateFixture(repo, name, directory) {
       return fixed.positions[JSON.stringify(record)] ?? 0;
     }
     return Number.isInteger(record) ? record : isRecord(record?.where) ? `where ${JSON.stringify(record.where)}` : 'last';
+  }
+  function scoped(selector, request, fail, strict = false, cursor = new Map()) {
+    if (selector === undefined) { if (request) requests.push(request); return; }
+    if (!record) { fail('an invocation requires record.py'); return; }
+    const key = replySlot(selector);
+    if (!key) { fail('record does not select one of the fixed caller inputs'); return; }
+    const slot = slots.get(key) ?? {};
+    const selected = replyFields(slot, fixed ? null : selector?.where, strict);
+    if (selected.problem) { fail(selected.problem); return; }
+    slots.set(key, slot);
+    if (!request) return;
+    // Reuse witnesses between rules, but never collapse successive events
+    // of a single count, order or chain into one observation.
+    const plan = slot.requests ??= [];
+    const start = cursor.get(key) ?? 0;
+    let at = plan.findIndex((other, i) => i >= start && (coversRequest(other, request) || coversRequest(request, other)));
+    if (at < 0) at = plan.push(request) - 1;
+    else if (!coversRequest(plan[at], request)) Object.assign(plan[at], request);
+    cursor.set(key, at + 1);
+    return plan[at];
+  }
+  let variable = 0;
+  function planChain(rule, check, fail, strict) {
+    const sources = new Map();
+    const cursor = new Map();
+    let previous;
+    const bind = (value) => {
+      if (Array.isArray(value)) return value.map(bind);
+      if (!isRecord(value)) return value;
+      if (typeof value.$ref !== 'string') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, bind(v)]));
+      const [name, ...path] = value.$ref.split('.');
+      const request = sources.get(name);
+      if (!request || !['body', 'response', 'headers', 'method'].includes(path[0])) {
+        fail(`supply an authored fixture for ${value.$ref}`);
+        return undefined;
+      }
+      const ref = { path, extract: value.extract };
+      const existing = Object.entries(request.capture ?? {}).find(([, other]) => isDeepStrictEqual(other, ref));
+      if (existing) return existing[0];
+      const token = `__edd_ref_${++variable}__`;
+      (request.capture ??= {})[token] = ref;
+      return token;
+    };
+    for (const step of list(rule.steps)) {
+      if (step?.type === 'state') { previous = null; continue; }
+      if (!isRecord(step) || step.record === undefined) { fail('each chain event selects an invocation'); return; }
+      if (step.type === 'reply') {
+        previous = null;
+        satisfy({ ...step, where: bind(step.where) }, check, fail, false, strict);
+        continue;
+      }
+      const where = bind({ ...step.where, ...step.assert });
+      const made = matcherRequest(services, { ...step, where });
+      if (made.problem) { fail(made.problem); return; }
+      const route = made.request.route;
+      if (previous?.slot === replySlot(step.record)) fillReadback(previous, made.request, where);
+      const request = scoped(step.record, sent(services.get(step.service), made.request), fail, strict, cursor);
+      previous = { request, route, slot: replySlot(step.record) };
+      if (step.as) sources.set(step.as, request);
+    }
   }
   // What happened asks for first, unless a rule sends the same.
   const first = [];
@@ -1263,6 +1476,7 @@ export function generateFixture(repo, name, directory) {
     }
     const made = isRecord(entry) ? matcherRequest(services, entry) : { problem: 'an entry is no matcher' };
     if (made.problem) unsatisfied.push({ check: 'happened', reason: made.problem });
+    else if (entry.record !== undefined) scoped(entry.record, sent(services.get(entry.service), made.request), (reason) => unsatisfied.push({ check: 'happened', reason }));
     else first.push(sent(services.get(made.request.service), made.request));
   }
   // What a rule asks to be sent or replied; the check's recipe gives the
@@ -1271,7 +1485,10 @@ export function generateFixture(repo, name, directory) {
   // joining texts into a field another rule set (strict), then with.
   const satisfy = (rule, check, fail, own, strict = false) => {
     if (!isRecord(rule)) { fail('it has no rule'); return; }
-    if (rule.type === 'all') list(rule.rules).forEach((sub) => satisfy(sub, check, fail, false, strict));
+    if (rule.type === 'chain') planChain(rule, check, fail, strict);
+    else if (rule.type === 'stable') return; // Only compare observations supplied by an independent, controlled scenario.
+    else if (rule.type === 'no_effect') scoped(rule.record, null, fail, strict);
+    else if (rule.type === 'all') list(rule.rules).forEach((sub) => satisfy(sub, check, fail, false, strict));
     else if (rule.type === 'any') {
       const reasons = [];
       for (const [sub, exact] of [...(strict ? [] : list(rule.rules).map((entry) => [entry, true])), ...list(rule.rules).map((entry) => [entry, strict])]) {
@@ -1289,31 +1506,29 @@ export function generateFixture(repo, name, directory) {
     } else if (rule.type === 'read') {
       const made = readRequest(services, rule);
       if (made.problem) fail(made.problem);
-      else if (rule.record !== undefined) {
-        if (!record) { fail('a read scoped to an invocation requires record.py'); return; }
-        const key = replySlot(rule.record);
-        if (!key) { fail("read.record does not select one of the fixed caller inputs"); return; }
-        const slot = slots.get(key) ?? {};
-        const selected = replyFields(slot, fixed ? null : rule.record?.where, strict);
-        if (selected.problem) fail(selected.problem);
-        (slot.requests ??= []).push(sent(services.get(rule.service), made.request));
-        slots.set(key, slot);
-      } else add(made.request);
+      else scoped(rule.record, sent(services.get(rule.service), made.request), fail, strict);
     } else if (rule.type === 'effect') {
+      if (!timesOf(rule.count)) { scoped(rule.record, null, fail, strict); return; }
       const recipe = own && isRecord(check.recipe) ? recipeRequest(repo, services, check) : null;
       const made = recipe ? { request: recipe } : matcherRequest(services, rule);
       if (made.problem) { fail(made.problem); return; }
-      for (let count = timesOf(rule.count); count > 0; count -= 1) add(made.request);
+      const cursor = new Map();
+      for (let index = 0; index < timesOf(rule.count); index += 1) {
+        const request = sent(services.get(rule.service), made.request);
+        if (rule.record === undefined) globalCounts.set(request, index + 1);
+        scoped(rule.record, request, fail, strict, cursor);
+      }
     } else if (rule.type === 'order') {
       const before = isRecord(rule.first) ? matcherRequest(services, rule.first) : { problem: 'first is no matcher' };
       const after = isRecord(rule.then) ? matcherRequest(services, rule.then) : { problem: 'then is no matcher' };
       if (before.problem || after.problem) { fail(before.problem ?? after.problem); return; }
-      add(before.request);
-      add(after.request);
+      const cursor = new Map();
+      scoped(rule.first.record, sent(services.get(rule.first.service), before.request), fail, strict, cursor);
+      scoped(rule.then.record, sent(services.get(rule.then.service), after.request), fail, strict, cursor);
     } else if (rule.type === 'state') {
       const made = stateRequest(services, rule);
       if (made.problem) fail(made.problem);
-      else if (made.request) add(made.request);
+      else scoped(rule.record, made.request ? sent(services.get(rule.service), made.request) : null, fail, strict);
     } else if (rule.type === 'reply') {
       if (!record) { fail('the kit has no environment/record.py, so no reply is recorded'); return; }
       // A record chosen by what the program was asked has a slot of its own,
@@ -1331,7 +1546,11 @@ export function generateFixture(repo, name, directory) {
   // A check whose part is not written yet waits, apart from the problems.
   const waiting = gating.filter((check) => check.rule === undefined && check.recipe === undefined).map((check) => check.id);
   for (const check of gating.filter((entry) => !waiting.includes(entry.id))) satisfy(check.rule, check, (reason) => unsatisfied.push({ check: check.id, reason }), true);
-  const ordered = [...first.filter((request) => !requests.some((other) => JSON.stringify(other) === JSON.stringify(request))), ...requests];
+  const scopedRequests = [...slots.values()].flatMap((slot) => slot.requests ?? []);
+  const remaining = requests.filter((request) => !globalCounts.has(request)
+    || scopedRequests.filter((other) => coversRequest(other, request)).length < globalCounts.get(request));
+  const witnesses = [...remaining, ...scopedRequests];
+  const ordered = [...first.filter((request) => !witnesses.some((other) => coversRequest(other, request))), ...remaining];
   // The reply records in order, those chosen by what the program was asked
   // after the numbered ones, the last one also holding what "last" asks.
   const chosen = [...slots.keys()].filter((key) => typeof key === 'string' && key.startsWith('where '));

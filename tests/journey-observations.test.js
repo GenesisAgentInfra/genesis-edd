@@ -419,12 +419,24 @@ test('the shared journey handoff runs the pinned proof once and preserves a refu
     "import { appendFileSync } from 'node:fs';",
     "const [, , , step] = process.argv; appendFileSync('commands', step + '\\n');",
     "const replies = {sync:{problems:[]},validate:{valid:true},review:{origin:'review',lines:1,answered:1},check:{passed:true},confirm:{error:'owner decision'}};",
+    "if (process.env.CONFLICT) replies.sync.merged = [{rule_problems:[{code:'stable_count_conflict',check:'c1'}]}];",
+    "if (process.env.BAD_CAPTURE) replies.sync.generated = [{unverified:'missing response.id'}];",
     "console.log(JSON.stringify(replies[step])); if (step === 'confirm') process.exitCode = 2;",
   ].join('\n'));
+  writeFileSync(path.join(project, 'check.out'), 'application data');
+  assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project],
+    { stdio: 'pipe', env: { ...process.env, BAD_CAPTURE: '1' } }), /missing response.id/);
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\n');
+  writeFileSync(path.join(project, 'commands'), '');
+  assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project],
+    { stdio: 'pipe', env: { ...process.env, CONFLICT: '1' } }), /stable_count_conflict/);
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\n');
+  writeFileSync(path.join(project, 'commands'), '');
   assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' }), /owner decision/);
   assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\nvalidate\ncheck\nreview\nconfirm\n');
-  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'check.out'))), { passed: true });
-  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'confirm.out'))), { error: 'owner decision' });
+  assert.equal(readFileSync(path.join(project, 'check.out'), 'utf8'), 'application data');
+  assert.deepEqual(JSON.parse(readFileSync(path.join(review, '..', 'check.out'))), { passed: true });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(review, '..', 'confirm.out'))), { error: 'owner decision' });
 });
 
 test('the read receipt for a projected feed includes only the source fields sent in filtered results', () => {

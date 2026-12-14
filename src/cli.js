@@ -195,7 +195,9 @@ Eval packages
       when the package has no author fixture. Running it again changes
       nothing. Exits 1 when a part or a recipe has a problem (problems):
       that part is left out of the merge, and the others merge, unless the
-      problem belongs to no one part. --part N prints instead what it found
+      problem belongs to no one part. Also exits 1 for an unverified generated
+      fixture or a stable_count_conflict in the merged rules. --part N prints
+      instead what it found
       of parts/N.json alone: ok, its problems, the rule_problems of its rules,
       its checks under unsatisfied or waiting, package_unsatisfied and
       other_parts_with_problems; it exits 1 when that part is not ok.
@@ -913,7 +915,8 @@ function dispatch(argv) {
     if (action === 'sync') {
       const result = syncEval(repo, name, { cases: values.case });
       if (values.part === undefined) {
-        if (result.problems.length) process.exitCode = 1;
+        if (result.problems.length || result.generated.some((fixture) => fixture.unverified)
+            || result.merged.some((item) => item.rule_problems.some((problem) => problem.code === 'stable_count_conflict'))) process.exitCode = 1;
         return result;
       }
       const part = syncPart(repo, name, result, values.part);

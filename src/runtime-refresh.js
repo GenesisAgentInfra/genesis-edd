@@ -8,6 +8,29 @@ import { composeText, sealedCompose } from './compose.js';
 import { digest, localPath, readJSON } from './project.js';
 import { runtimeDigest, validateDeclaration } from './runtime-contract.js';
 import { kit, manifest, runtimeHarness, runtimeProblem } from './runtime-harness.js';
+import { mockCatalog, mockSource, standinImage } from './mock-catalog.js';
+
+// The previous generator shipped these exact bytes. Reconstruct only for
+// ownership checks. Execution still requires current provider revisions.
+const oldRecorder = 'sha256:0a5f053724d5188a314331f363bd4888aa02c862a4fba51b0d70aff8214c20cb';
+const oldServer = 'sha256:65f72111a4f29a3386ea8927b65908ae36da9129ac06956e5ed0a092e7e4d6e0';
+
+function reconstruct(repo, data) {
+  if (data.hashes['environment/record.py'] !== oldRecorder) return runtimeHarness(repo, data);
+  const current = structuredClone(data);
+  for (const service of current.runtime.services ?? []) {
+    const file = mockSource(service.id);
+    if (!file || service.revision !== digest(JSON.stringify([standinImage, oldServer, digest(readFileSync(file))]))) throw new Error();
+    service.revision = mockCatalog([service.id]).services[service.id].revision;
+  }
+  const prior = runtimeHarness(repo, current);
+  const expected = JSON.parse(prior.files[manifest]);
+  expected.runtime = data.runtime;
+  expected.hashes['environment/record.py'] = oldRecorder;
+  if (prior.standins.length) expected.hashes['environment/standin.py'] = oldServer;
+  prior.files[manifest] = JSON.stringify(expected);
+  return { ...prior, intervals: false };
+}
 
 function previousKit(repo, fallback) {
   const file = localPath(repo, `${kit}/${manifest}`);
@@ -21,7 +44,7 @@ function previousKit(repo, fallback) {
     const data = readJSON(file);
     if (data.format === 'genesis.generated/1' && data.digest === runtimeDigest(data.runtime) && data.hashes) {
       validateDeclaration(data.runtime);
-      const prior = runtimeHarness(repo, data);
+      const prior = reconstruct(repo, data);
       // An edited hash must not turn a custom adapter into an owned file.
       // Only the ignore file depends on mutable project-local inputs.
       const expected = JSON.parse(prior.files[manifest]);
@@ -59,7 +82,7 @@ export function refreshPlan(repo, name, previous, next, runtime) {
     const checks = localPath(repo, `${dir}/tests/checks.json`);
     if (!existsSync(checks)) continue;
     const desktop = readJSON(checks)?.journey_case?.desktop === true;
-    const render = (harness, contract) => composeText(harness.standins, harness.launch.standin_image, true, desktop, contract);
+    const render = (harness, contract) => composeText(harness.standins, harness.launch.standin_image, true, desktop, contract, { intervals: harness.intervals });
     const compose = `${dir}/environment/docker-compose.yaml`;
     const file = localPath(repo, compose);
     const placeholder = existsSync(file) && readFileSync(file, 'utf8') === sealedCompose;

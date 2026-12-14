@@ -245,7 +245,8 @@ test('verify, case brief and plan share the pinned services, isolating seeds and
   const text = readFileSync(file(compose), 'utf8');
   assert.match(text, /CHAT_URL: http:\/\/slack:8080/);
   assert.match(text, /BOT_KEY: genesis-test-slack/);
-  assert.deepEqual(parse(text).services.main.volumes, ['evidence:/evidence/services:ro']);
+  assert.deepEqual(parse(text).services.main.volumes, ['evidence:/evidence/services:ro', 'intervals:/run/edd-records:ro']);
+  assert.ok(parse(text).services.slack.volumes.includes('intervals:/run/edd-records'));
   assert.deepEqual(parse(text).services.gmail.volumes, ['evidence:/evidence/services']);
   assert.match(text, /internal: true/);
   assert.doesNotMatch(text, /notion|SECRET_VALUE/);
