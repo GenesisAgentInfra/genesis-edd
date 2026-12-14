@@ -4,6 +4,16 @@ Run sealed EDD packages with Harbor on disposable InstaBox VMs. The operator
 supplies the machine account. Each client receives an expiring Genesis ticket
 and the trusted HTTPS origin. See the [run commands](../../skills/run-eval/references/runs.md#instabox).
 
+## Read-only Web Replay
+
+This standalone runner can serve the reviewed snapshot inside a sealed
+package. It has no shared snapshot download endpoint. Use local capture
+and preparation, or configure a managed runner with `GET /v1/replays/{digest}`
+and a matching private Twins registry with reviewed snapshots mounted
+read-only. Both services must support the endpoint for a shared fetch on a
+cache miss. The VM never needs registry credentials. See
+[Web Replay](../../skills/write-eval/references/environment.md#read-only-web-replay).
+
 ## Deploy one replica
 
 Run `python3 stage.py /path/to/new/runner-context` from this directory. Deploy
@@ -97,3 +107,10 @@ Hosted jobs selecting `documenso` run the official Documenso 2.22.0 application 
 Use the [v2 envelope API](https://docs.documenso.com/docs/developers/api/migrate-to-envelopes) to list, create, edit and delete folders and draft documents or templates. The proxy accepts a multipart JSON `payload` plus one PDF under `files` (32 KiB maximum). It also permits adding, editing and removing recipients and fields. Recipient domains must be example.test or a subdomain of invalid. An unassigned template role may have an empty email. Delivery, signing, webhooks, direct links and UI access are unavailable. Offline Docker returns 501 for this provider.
 
 Seed up to five entries in total across `folders`, `envelopes`, `documents` and `templates`. Supply parent folders before their children. The runner resolves fixture IDs to native folder IDs and attaches a one-page blank PDF to each seeded draft. Snapshots use an independent database read, with documents and templates together under `envelopes`. They include signing order, field coordinates and recipient links. Request evidence records file name, size and SHA-256 and omits uploaded file bytes. Keep the scenario within 80 calls, 50 folders, 20 envelopes and 60,000 bytes per result or snapshot. An unverifiable snapshot or cleanup fails the run. The runner removes both containers and checks their absence before releasing the VM.
+
+## Optional browser provider
+
+The default runner has no sign-in desktop. See [Browser provider
+integration](BROWSER.md) to enable private test accounts, a single worker
+recording and isolated browser tests on a dedicated runner. The ordinary
+job route and the local Docker path do not grant access to a saved account.

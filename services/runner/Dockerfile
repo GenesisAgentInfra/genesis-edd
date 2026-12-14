@@ -9,6 +9,7 @@ RUN stripe version && instabox version && useradd -m runner
 WORKDIR /srv
 COPY server.py twins.py issue.py native_stripe.py native_supabase.py native_unstructured.py native_documenso.py session.py reserve.py ./
 COPY native/ native/
+COPY browser_*.py observed_*.py journey_audit.py desktop_recorder.py browser-requirements.txt ./
 COPY vm/ vm/
 ENV INSTABOX_NO_TELEMETRY=1 INSTABOX_QUIET=1 PYTHONDONTWRITEBYTECODE=1
 USER runner

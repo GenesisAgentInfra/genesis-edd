@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,11 @@ import { lintPart, mergeParts, newEval } from '../src/eval.js';
 import { generateFixture, planEval } from '../src/plan.js';
 import { CHANGE, readyProject, SPECS, writeSpec } from './helpers/edd.js';
 import { exportSpec } from '../src/spec.js';
+
+function oneInput(repo, needs = []) {
+  const brief = newEval(repo, CHANGE, { journey: true, caseBrief: true });
+  return { covers: brief.success_path.map((s) => s.id), record: 1, needs };
+}
 
 const assets = fileURLToPath(new URL('../skills/write-eval/assets/', import.meta.url));
 
@@ -113,7 +119,7 @@ test('a fixed caller case survives planning and its proof cannot invent another 
   const { repo, root } = readyProject(t, { check: false });
   const journey = path.join(root, 'evals', 'journey');
   const kit = path.join(repo, '.genesis', 'edd', 'harness');
-  const format = { instruction: 'lookup R7', world: 'R7 is reserved', expected: 'return its status', desktop: true };
+  const format = { stages: [oneInput(repo)], instruction: 'lookup R7', world: 'R7 is reserved', expected: 'return its status', desktop: true };
   const file = path.join(repo, 'case.json');
   writeFileSync(file, JSON.stringify(format));
   const options = { journey: true, caseFile: 'case.json' };
@@ -150,6 +156,7 @@ test('the environment brief preserves the frozen prerequisites of every group in
     .replace('- **WHEN** 报告提交返回成功', '- **GIVEN** Report B has a valid attachment\n- **WHEN** 报告提交返回成功'));
   exportSpec(repo, CHANGE);
   writeFileSync(path.join(repo, 'case.json'), JSON.stringify({
+    stages: [oneInput(repo, [{ service: 'web', route: 'GET /requests' }])],
     instruction: 'Submit the batch', world: 'Two reports', expected: 'Report submission results', services: ['web'],
   }));
   newEval(repo, CHANGE, { journey: true, caseFile: 'case.json' });
@@ -158,8 +165,19 @@ test('the environment brief preserves the frozen prerequisites of every group in
   writeFileSync(kit, JSON.stringify({ ...harness, standin_image: 'python@sha256:' + '1'.repeat(64) }));
   planEval(repo, CHANGE, { groupSize: 1 });
   const world = readFileSync(path.join(root, 'briefs/worker-world-journey.md'), 'utf8');
+  assert.match(world, /REQUIREMENT .*在报告提交失败时不发送成功通知/);
+  assert.match(world, /REQUIREMENT .*在报告提交成功时只发送一条成功通知/);
   assert.match(world, /GIVEN Report A has an invalid attachment/);
   assert.match(world, /GIVEN Report B has a valid attachment/);
+  assert.match(world, /Omit empty output-only collections/);
+  for (const role of ['worker', 'review']) {
+    const brief = readFileSync(path.join(root, 'briefs', role + '-1.md'), 'utf8');
+    assert.match(brief, /REQUIREMENT .*在报告提交失败时不发送成功通知/);
+    assert.match(brief, /check the method as well as the result/);
+    assert.equal(brief.includes('Generate the part with one short Python program'), role === 'worker');
+    assert.match(brief, /swapping a later key while keeping labels and totals intact/);
+    assert.match(brief, /retain the partial evidence as a manual observation/);
+  }
 });
 
 test('a separately authored world cannot let another part pass discovery from an echo', (t) => {
@@ -317,7 +335,7 @@ test('a fixed format named in the frozen requirement needs only its recorded out
     .replace(/^.* MUST .*$/m, statement).replace(/(- \*\*THEN\*\* ).+/, '$1' + result));
   exportSpec(repo, CHANGE);
   writeFileSync(path.join(repo, 'case.json'), JSON.stringify({
-    instruction: 'Export a report', world: 'A catalog contains books', expected: 'Report the format',
+    stages: [oneInput(repo)], instruction: 'Export a report', world: 'A catalog contains books', expected: 'Report the format',
   }));
   newEval(repo, CHANGE, { journey: true, caseFile: 'case.json' });
   const journey = path.join(root, 'evals/journey');
@@ -381,6 +399,12 @@ test('review submission retains the original rule and detects a changed initial 
     'assert json.loads(part.read_text())["manual"][0]["observation"]=="rule"',
     'review=json.loads(answer.read_text()); assert review["review"]["origin"]=="review" and len(review["review"]["inputs"])==2',
     'assert review["lines"][0]["verdict"]=="not_observable"',
+    'try: submit_review(part, answer, ["faithful"])',
+    'except ValueError: pass',
+    'else: raise AssertionError("reused review packet")',
+    'review_parts(part,world)',
+    'submit_review(part,answer,[("not_observable","Read the same explanation")])',
+    'assert json.loads(answer.read_text())["lines"][0]["note"]=="Read the same explanation"',
   ].join('\n');
   execFileSync('python3', ['-B', '-c', script, path.resolve(assets, '../scripts')], { cwd: repo });
 });
@@ -405,26 +429,105 @@ test('relative priority and identity inspect a single returned row regardless of
   execFileSync('python3', ['-c', script, assets], { cwd: root });
 });
 
-test('the shared journey handoff runs the pinned proof once and preserves a refused confirmation', (t) => {
+function journeyHandoff(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'edd-handoff-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, 'project');
-  const review = path.join(project, '.genesis/edd/library/review');
-  mkdirSync(review, { recursive: true });
-  writeFileSync(path.join(review, '1.json'), JSON.stringify({ review: { origin: 'review', inputs: { '1.json': 'digest' } }, lines: [{ verdict: 'faithful' }] }));
+  const folder = path.join(project, '.genesis/edd/library');
+  const parts = path.join(folder, 'evals/journey/parts');
+  mkdirSync(path.join(folder, 'review'), { recursive: true });
+  mkdirSync(parts, { recursive: true });
+  for (const file of ['1.json', 'world.json']) writeFileSync(path.join(parts, file), '{}');
   const source = fileURLToPath(new URL('../skills/write-eval/scripts/finish.mjs', import.meta.url));
   const finish = path.join(root, 'finish.mjs');
   writeFileSync(finish, readFileSync(source));
+  return { root, project, folder, finish };
+}
+
+test('the shared journey handoff runs the pinned proof once and preserves a refused confirmation', (t) => {
+  const { root, project, folder, finish } = journeyHandoff(t);
+  const hash = 'sha256:' + createHash('sha256').update('{}').digest('hex');
+  writeFileSync(path.join(folder, 'review/1.json'), JSON.stringify({
+    review: { origin: 'review', inputs: { '1.json': hash, 'world.json': hash } }, lines: [{ verdict: 'faithful' }],
+  }));
   writeFileSync(path.join(root, 'run.mjs'), [
     "import { appendFileSync } from 'node:fs';",
     "const [, , , step] = process.argv; appendFileSync('commands', step + '\\n');",
-    "const replies = {sync:{problems:[]},validate:{valid:true},review:{origin:'review',lines:1,answered:1},check:{passed:true},confirm:{error:'owner decision'}};",
+    "const replies = {sync:{problems:[]},validate:{valid:true},review:{origin:'review',lines:1,answered:1,parallel:true},check:{passed:true,proved:['journey'],already_proved:[]},confirm:{error:'owner decision'}};",
     "console.log(JSON.stringify(replies[step])); if (step === 'confirm') process.exitCode = 2;",
   ].join('\n'));
   assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' }), /owner decision/);
   assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\nvalidate\ncheck\nreview\nconfirm\n');
-  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'check.out'))), { passed: true });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'check.out'))), { passed: true, proved: ['journey'], already_proved: [] });
   assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'confirm.out'))), { error: 'owner decision' });
+  const launcher = path.join(root, 'run.mjs');
+  writeFileSync(launcher, readFileSync(launcher, 'utf8').replace('parallel:true', "parallel:false,next_run:{decision:'run_environment'}"));
+  writeFileSync(path.join(project, 'commands'), '');
+  const result = JSON.parse(execFileSync(process.execPath, [finish, 'library', '--repo', project]));
+  assert.equal(result.confirmed, null);
+  assert.equal(result.next_run.decision, 'run_environment');
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\nvalidate\ncheck\nreview\n');
+  writeFileSync(launcher, readFileSync(launcher, 'utf8').replace('parallel:false', "parallel:true,repair:[{verdict:'vacuous',note:'Missing second event'}]"));
+  writeFileSync(path.join(project, 'commands'), '');
+  assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' }), (error) => {
+    assert.equal(error.status, 1);
+    assert.deepEqual(JSON.parse(error.stderr), { status: 'needs_repair', proved: ['journey'], already_proved: [], reviewed: 1, confirmed: null,
+      report: '.genesis/edd/library/review.json', proof_report: 'check.out',
+      repair: [{ verdict: 'vacuous', note: 'Missing second event' }] });
+    return true;
+  });
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\nvalidate\ncheck\nreview\n');
+});
+
+test('the shared journey handoff proves an independently reviewed revision at most once', async (t) => {
+  for (const scenario of ['success', 'sync', 'validate', 'check', 'stale', 'world', 'again', 'failed', 'unchanged']) {
+    await t.test(scenario, (t) => {
+      const { root, project, finish } = journeyHandoff(t);
+      // Publish at a deterministic point inside the pinned CLI command, without timers.
+      writeFileSync(path.join(root, 'run.mjs'), `
+        import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+        import { createHash } from 'node:crypto';
+        const scenario = ${JSON.stringify(scenario)};
+        const step = process.argv[3];
+        appendFileSync('commands', step + '\\n');
+        const base = '.genesis/edd/library/';
+        const parts = base + 'evals/journey/parts/';
+        const review = base + 'review/1.json';
+        const second = existsSync(review);
+        const trigger = ['sync','validate'].includes(scenario) ? scenario : 'check';
+        const hash = name => 'sha256:' + createHash('sha256').update(readFileSync(parts + name)).digest('hex');
+        if (!second && step === trigger && scenario !== 'unchanged') {
+          const old = hash('1.json');
+          writeFileSync(parts + '1.json', '{"revision":1}');
+          if (scenario === 'world') writeFileSync(parts + 'world.json', '{"seed":{}}');
+          const inputs = { '1.json': scenario === 'stale' ? old : hash('1.json'), 'world.json': hash('world.json') };
+          writeFileSync(review, JSON.stringify({ review: { origin: 'review', inputs }, lines: [{ verdict: 'faithful' }] }));
+        }
+        if (second && step === 'check' && scenario === 'again') writeFileSync(parts + '1.json', '{"revision":2}');
+        const replies = { sync:{problems:[]}, validate:{valid:true}, check:{passed:true,proved:[second ? 'new' : 'old']},
+          review:{origin:'review',lines:1,answered:1,parallel:true}, confirm:{confirmed:true} };
+        if ((!second && (scenario === step || (scenario === 'unchanged' && step === 'check')))
+           || (second && scenario === 'failed' && step === 'check')) {
+          console.log(JSON.stringify({error:'proof failure'}));
+          process.exitCode = 1;
+        } else console.log(JSON.stringify(replies[step]));
+      `);
+      const run = () => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' });
+      const first = ['sync', 'validate', 'check'];
+      const commands = () => readFileSync(path.join(project, 'commands'), 'utf8').trim().split('\n');
+      if (['stale', 'world', 'again', 'failed', 'unchanged'].includes(scenario)) {
+        assert.throws(run, ['failed', 'unchanged'].includes(scenario) ? /proof failure/ : /changed during proof/);
+        assert.deepEqual(commands(), ['again', 'failed'].includes(scenario) ? [...first, ...first] : first);
+        return;
+      }
+      const result = JSON.parse(run());
+      assert.deepEqual(result.proved, ['new']);
+      assert.equal(result.reproved, true);
+      assert.equal(result.confirmed.confirmed, true);
+      const count = scenario === 'success' ? first.length : first.indexOf(scenario) + 1;
+      assert.deepEqual(commands(), [...first.slice(0, count), ...first, 'review', 'confirm']);
+    });
+  }
 });
 
 test('the read receipt for a projected feed includes only the source fields sent in filtered results', () => {
@@ -486,6 +589,39 @@ for name,expected,changed in misses_all(rule,correct):
 `, scripts, assets]);
 });
 
+test('lint-part warns about public JSON paths only for a reply without named fields', (t) => {
+  const { repo, root } = readyProject(t, { check: false });
+  writeSpec(repo, SPECS.example.replace('revision: 1', 'revision: 2').trimEnd()
+    + '\n- **EVIDENCE** reply\n- **AND** The status is failed\n- **EVIDENCE** reply status\n');
+  exportSpec(repo, CHANGE);
+  newEval(repo, CHANGE, { journey: true });
+  const dir = path.join(root, 'evals/journey');
+  const file = path.join(dir, 'tests/checks.json');
+  const checks = JSON.parse(readFileSync(file));
+  const [bare, named] = checks.checks;
+  mkdirSync(path.join(dir, 'parts'), { recursive: true });
+  const lint = (check, where) => {
+    const rule = { type: 'reply', record: { where: { stdin: 'Submit' } }, where };
+    writeFileSync(path.join(dir, 'parts/1.json'), JSON.stringify({ rules: { [check.id]: rule } }));
+    return lintPart(repo, CHANGE, '1');
+  };
+  const draft = lint(bare, { 'stdout.json.items.*.status': 'failed', exit_status: 0 });
+  assert.equal(draft.ok, true);
+  assert.deepEqual(draft.problems, []);
+  assert.equal(draft.warnings.length, 1);
+  assert.equal(draft.warnings[0].check, bare.id);
+  assert.match(draft.warnings[0].text, /stdout\.json\.items\.\*\.status.*public.*contract/i);
+  for (const field of ['stdin', 'stderr', 'stdout', 'stdout.json.', 'stdout.json..status', 'stdout.json.bad path']) {
+    assert.equal(lint(bare, { [field]: 'failed' }).ok, false, field);
+  }
+  assert.equal(lint(bare, { 'stdout.json.status': { imaginary: true } }).ok, false);
+  assert.equal(lint(named, { 'stdout.json.status': 'failed' }).ok, true);
+  assert.equal(lint(named, { 'stdout.json.other': 'failed' }).ok, false);
+  delete named.reply_fields;
+  writeFileSync(file, JSON.stringify(checks));
+  assert.equal(lint(named, { 'stdout.json.other': 'failed' }).ok, false);
+});
+
 test('relative order can disambiguate a label only with identities checked on the same declared array and invocation', (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'edd-ranked-identity-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -506,4 +642,33 @@ test('relative order can disambiguate a label only with identities checked on th
   assert.match(verify(2, row)[0].text, /rule_field_unknown/);
   assert.match(verify(1, { title, edition: 'East' })[0].text, /rule_field_unknown/);
   assert.match(verify(1, row, ['books.0.title'])[0].text, /rule_field_unknown/);
+});
+
+test('shared seeds omit only empty unused hosted collection placeholders', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-shared-seeds-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const dir = path.join(repo, 'journey');
+  const kit = path.join(repo, '.genesis/edd/harness/standins');
+  for (const folder of [kit, ...['tests', 'parts', 'environment/standins'].map((k) => path.join(dir, k))]) {
+    mkdirSync(folder, { recursive: true });
+  }
+  const config = { collections: { inbox: [{ id: 'A' }] }, routes: [
+    { method: 'GET', path: '/log', action: 'list', collection: 'log' },
+    { method: 'POST', path: '/send', action: 'create', collection: 'outbox' },
+  ] };
+  const seed = { inbox: [], log: [], unused: [], outbox: [], extra: [{ id: 'keep' }] };
+  for (const service of ['gmail', 'custom']) writeFileSync(path.join(kit, service + '.json'), JSON.stringify(config));
+  writeFileSync(path.join(dir, 'tests/checks.json'), JSON.stringify({
+    schema_version: '1.2', behavior_evidence: true, checks: [], fixtures: [],
+    journey_case: { instruction: 'Check the inbox', world: 'No messages', expected: 'None' },
+  }));
+  const world = JSON.stringify({ seed: { gmail: seed, custom: seed } });
+  writeFileSync(path.join(dir, 'parts/world.json'), world);
+  const target = (svc) => path.join(dir, 'environment/standins', svc + '.json');
+  writeFileSync(target('gmail'), JSON.stringify({ collections: { unused: [] } }));
+  assert.deepEqual(mergeParts(repo, dir).problems, []);
+  assert.deepEqual(JSON.parse(readFileSync(target('gmail'))).collections, { inbox: [], log: [], extra: seed.extra });
+  assert.deepEqual(JSON.parse(readFileSync(target('custom'))).collections, seed);
+  assert.equal(readFileSync(path.join(dir, 'parts/world.json'), 'utf8'), world);
+  assert.deepEqual(mergeParts(repo, dir).written, []);
 });

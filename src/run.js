@@ -1,10 +1,13 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { parallelRunInputs } from './parallel.js';
+import { matchesDesktopMovie } from './desktop.js';
 import { stageDaytonaTask } from './daytona.js';
+import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
+import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
@@ -12,7 +15,7 @@ import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated
 import {
   PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
-  validateEval,
+  browserNetworkDisabled, inspectStages, requireSpec, sealedOf, validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
 import { appendDecision, appendRunIndex, latestDecision, readRunIndex } from './records.js';
@@ -581,6 +584,23 @@ export function countedChecks(id, checks, judgeGating = []) {
   }));
   return (Array.isArray(checks) ? checks : []).map((check) => (check?.kind === JUDGE_KIND
     ? { ...check, role: gating.has(judgeKey(id, check.then)) ? 'gating' : 'diagnostic', declared_role: check.role ?? null } : check));
+}
+
+// A required handoff belongs to the frozen journey, not a hand-written
+// verifier. Its ID cannot collide with a user check (which excludes ".").
+// Add it only to real runs. A fixture has no adapter-generated callback.
+export function handoffChecks(stages) {
+  const checks = [];
+  for (const stage of Array.isArray(stages) ? stages : []) {
+    if (stage?.handoff?.required !== true) continue;
+    checks.push({ id: 'handoff.' + stage.record, role: 'gating', kind: 'handoff', record: stage.record,
+      intent: 'Verify the selected content and destination in one accepted request after callback ' + stage.record });
+  }
+  return checks;
+}
+
+function runChecks(id, declared, judgeGating) {
+  return countedChecks(id, declared.checks, judgeGating).concat(handoffChecks(declared.journey_case?.stages));
 }
 
 // The compose projects Harbor gives one package of a run, read from the
@@ -1840,7 +1860,12 @@ function harborCall(harbor, item, given, options) {
   const logs = path.join(target, 'logs');
   mkdirSync(logs, { recursive: true });
   const attempts = options.attempts ?? 1;
-  if (options.backend === 'instabox') return hostedCall(item, target, logs, options, packageSteps(directory).length || 1);
+  if (options.backend === 'instabox') {
+    const call = hostedCall(item, target, logs, options, packageSteps(directory).length || 1);
+    // Only the validated, per-run option selects the independent display.
+    if (options.browserOrigin) call.connectedBrowser = true;
+    return call;
+  }
   const overlay = stopOverlay(directory, target);
   const capture = options.desktop === true;
   const modules = [...(capture ? [path.join(ROOT, 'src/harbor')] : []), options.harness, ...(options.modules ?? [])].filter(Boolean).map((entry) => path.resolve(entry));
@@ -1895,13 +1920,154 @@ function runCalls(calls, jobs, what) {
   throw new Error(`${reason}${left.size ? ` Its calls that were still running (${ids([...left.keys()])}) were told to stop.` : ''} Nothing is recorded for ${ids(calls.map((call, index) => index))}, and this ${what} is left unfinished.`);
 }
 
+// The agent directory of a multi-step package is moved into the last step
+// by Harbor. A failed cloud attempt can retain just its diagnostic movie.
+// Accept exactly one regular file under this case, never a symlink or an
+// arbitrary path supplied by the runner. Old recorders did not emit a sidecar.
+function desktopCapture(target, candidates, source = 'desktop') {
+  const movies = candidates.map((folder) => path.join(folder, source + '.mp4')).filter(existsSync);
+  if (movies.length !== 1) return { desktop_recording_error: `Expected one ${source} recording for this attempt.` };
+  const file = movies[0];
+  const relative = path.relative(target, file);
+  try {
+    const root = realpathSync(target);
+    const info = statSync(file);
+    if (relative.startsWith('..') || realpathSync(file) !== path.join(root, relative) || !info.isFile() || !info.size) {
+      return { desktop_recording_error: 'Invalid or empty desktop recording.' };
+    }
+    const receipt = path.join(path.dirname(file), source + '.json');
+    if (!existsSync(receipt)) return source === 'browser' ? { desktop_recording_error: 'Missing browser recording receipt.' }
+      : { desktop_recording: relative, desktop_recording_status: 'legacy' };
+    if (realpathSync(receipt) !== path.join(root, path.relative(target, receipt)) || !statSync(receipt).isFile() || statSync(receipt).size > 4096) {
+      return { desktop_recording_error: 'Invalid desktop recording receipt.' };
+    }
+    const { bytes, sha256, width, height, frames, duration_seconds, capture_seconds, interrupted, black_display, trial } = readJSON(receipt);
+    if (bytes !== info.size || ![frames, width, height].every((n) => Number.isSafeInteger(n) && n > 0)
+      || !Number.isFinite(duration_seconds) || duration_seconds <= 0 || !Number.isFinite(capture_seconds) || capture_seconds < 0
+      || typeof interrupted !== 'boolean' || typeof black_display !== 'boolean') {
+      return { desktop_recording_error: 'Invalid desktop recording measurements.' };
+    }
+    const checksum = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    const fd = openSync(file, 'r');
+    try {
+      for (let size; (size = readSync(fd, buffer)) > 0;) checksum.update(buffer.subarray(0, size));
+      if (checksum.digest('hex') !== sha256) return { desktop_recording_error: 'Desktop recording checksum mismatch.' };
+      if (!matchesDesktopMovie(fd, { bytes, width, height, frames, duration_seconds })) {
+        return { desktop_recording_status: 'diagnostic', desktop_recording_error: 'Invalid MP4 or inconsistent video dimensions, duration or frame count.' };
+      }
+    } finally { closeSync(fd); }
+    const truncated = duration_seconds + 0.25 < capture_seconds;
+    return { desktop_recording: relative, desktop_recording_status: interrupted || truncated ? 'diagnostic' : 'complete',
+      ...(source === 'browser' ? { browser_trial: trial } : {}),
+      desktop_metadata: { bytes, sha256, width, height, frames, duration_seconds, capture_seconds, interrupted, black_display },
+      ...(truncated ? { desktop_recording_error: 'Recording duration does not cover the agent run.' } : {}) };
+  } catch {
+    return { desktop_recording_error: 'Could not read the desktop recording or its receipt.' };
+  }
+}
+
+// A private browser runs outside the VM. The client pairs each downloaded
+// recording with its own published Harbor result. Never infer this pairing
+// from timestamps, or substitute a recording from the candidate's display.
+function browserTrials({ target, logs, attempts }, trials) {
+  const byName = new Map(trials.map((trial) => [trial.name, trial]));
+  const captures = Array.from({ length: attempts }, (_, i) =>
+    desktopCapture(target, [path.join(logs, 'attempt-' + (i + 1))], 'browser'));
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const { browser_trial: name } of captures) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  return captures.map(({ browser_trial: name, ...capture }) => {
+    if (!capture.desktop_recording || (name === undefined && capture.desktop_metadata.interrupted)) return { capture };
+    if (!byName.has(name) || duplicates.has(name) || trials.length > attempts) {
+      return { capture: { desktop_recording_error: 'Browser recording does not identify a unique Harbor trial for this attempt.' } };
+    }
+    return { trial: byName.get(name), capture };
+  });
+}
+
+// Bind the adapter's generated callback to record.py's exact input. Keep
+// the raw body, headers and both digests out of the run and its warnings.
+export function callbackObservations(directory, stages, verifiers = [path.join(directory, 'verifier')]) {
+  const triggers = stages.filter((stage) => stage?.event?.service === 'slack' && stage.event.name === 'block_actions');
+  if (!triggers.length) return [];
+  const read = (file) => {
+    const relative = path.relative(directory, file);
+    if (relative.startsWith('..') || realpathSync(file) !== path.join(realpathSync(directory), relative)
+      || !statSync(file).isFile()) throw new Error('Invalid callback evidence');
+    return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
+  };
+  // Harbor can move the agent log into a step. Never choose arbitrarily
+  // between two copies of a record, even when the copies agree.
+  const agents = new Set([directory, ...verifiers.map((folder) => path.dirname(folder))]);
+  const generated = new Map();
+  try {
+    for (const folder of agents) {
+      const file = path.join(folder, 'agent', 'callbacks.jsonl');
+      if (!existsSync(file)) continue;
+      const text = read(file);
+      if (!text.endsWith('\n')) throw new Error('Incomplete callback log');
+      for (const line of text.slice(0, -1).split('\n')) {
+        const { record, stdin } = JSON.parse(line);
+        if (!Number.isSafeInteger(record) || record < 1 || typeof stdin !== 'string') {
+          throw new Error('Incomplete callback record');
+        }
+        // Reject a partial inner JSON value, but hash the original bytes.
+        JSON.parse(stdin);
+        generated.set(record, generated.has(record) ? null : createHash('sha256').update(stdin).digest('hex'));
+      }
+    }
+  } catch { generated.clear(); }
+  const observed = verifiers.flatMap((folder) => {
+    try {
+      const { interactions, invocations } = JSON.parse(read(path.join(folder, 'behavior.json')));
+      return interactions.map((row) => ({ row, invocations }));
+    } catch { return []; }
+  });
+  return triggers.map((stage) => {
+    const rows = observed.filter(({ row }) => row?.record === stage.record);
+    const { row, invocations } = rows.length === 1 ? rows[0] : {};
+    let observation = 'unknown';
+    const required = stage.handoff?.required === true;
+    let result = 'unknown';
+    if (row && row.handoff_record === stage.handoff?.record) {
+      if (row.observation === 'not_matched') observation = 'not_matched';
+      if (Array.isArray(invocations)) {
+        const inputs = invocations.filter((call) => call?.record === stage.record);
+        const actual = inputs.length === 1 ? inputs[0].stdin_sha256 : null;
+        const expected = generated.get(stage.record);
+        if (expected && typeof actual === 'string' && /^[0-9a-f]{64}$/.test(actual)) {
+          if (row.observation === 'matched') observation = expected === actual ? 'matched' : 'not_matched';
+          // A verifier can compare the receipts but cannot authenticate the
+          // adapter input. Require both sides in this very same trial.
+          if (required && actual === expected && invocations.length >= stage.handoff.record &&
+            invocations.slice(0, stage.handoff.record).every((call, index) =>
+              call?.record === index + 1 && call.exit_status === 0 && !call.signal)) {
+            if (observation === 'not_matched' && row.handoff_result === 'fail') result = 'fail';
+            if (observation === 'matched' && row.handoff_result === 'pass' &&
+              typeof row.fields_sha256 === 'string' && /^[0-9a-f]{64}$/.test(row.fields_sha256)) result = 'pass';
+          }
+        }
+      }
+    }
+    return { record: stage.record, ...(stage.handoff ? { handoff_record: stage.handoff.record } : {}),
+      observation, ...(required ? { handoff_result: result } : {}),
+      ...(observation === 'matched' && Number.isSafeInteger(row?.possible_crossed_controls) &&
+        row.possible_crossed_controls >= 2 && row.possible_crossed_controls % 2 === 0
+        ? { possible_crossed_controls: row.possible_crossed_controls } : {}) };
+  });
+}
+
 // What a Harbor call left: every attempt with its results, read from the
 // trial folders, and the package's combined results, written beside them.
 function readCase(call, item, checks, result) {
   const { target, logs, attempts } = call;
   const job = path.join(logs, 'harbor');
-  // Each trial's result.json is read once. Attempts follow the order the
-  // trials started in, or their names when a trial does not say.
+  // Each trial's result.json is read once. Unless the private browser
+  // identifies the trial, order by start time or by name when unavailable.
   const trials = existsSync(job) ? readdirSync(job, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && existsSync(path.join(job, entry.name, 'result.json')))
     .map((entry) => {
@@ -1929,14 +2095,45 @@ function readCase(call, item, checks, result) {
   // The gating checks the helper counts in the reward it writes: those
   // declared gating with gate or gate_code. A judge is recorded as a
   // diagnostic check there, also when the user made its line gating.
-  const helperGating = checks.filter((check) => (check.kind === JUDGE_KIND ? check.declared_role ?? null : check.role) === 'gating');
+  const helperGating = checks.filter((check) => check.kind !== 'handoff' && (check.kind === JUDGE_KIND ? check.declared_role ?? null : check.role) === 'gating');
   const rewardOf = (file) => {
     let value;
     try { value = readJSON(file).reward; } catch { /* reported by the comparison */ }
     return value;
   };
-  const entries = trials.map((trial, index) => {
+  const browser = item.journey_case?.stages?.some((stage) => stage.needs.some((need) => need.interface === 'browser'));
+  const recording = browser || item.journey_case?.desktop === true;
+  const movieFolders = (folder) => [path.join(folder, 'agent'), ...layout.steps.map((step) => path.join(folder, 'steps', step, 'agent'))];
+  const rows = call.connectedBrowser ? browserTrials(call, trials) : trials.map((trial) => ({ trial }));
+  if (call.connectedBrowser && (result.timed_out || result.status !== 0)) {
+    // The client publishes each result before acknowledging remote cleanup.
+    // A later failed attempt leaves earlier acknowledged results intact.
+    const last = rows.findLast((_, i) => existsSync(path.join(logs, 'attempt-' + (i + 1))));
+    if (last?.trial) last.capture.desktop_recording_error ??=
+      'Private browser client stopped before confirming completion and cleanup. See logs/harbor.log.';
+  }
+  while (rows.length < attempts) rows.push({});
+  const entries = rows.map(({ trial, capture }, index) => {
+    if (!trial) {
+      const reason = capture?.desktop_recording_error ?? 'Harbor left no trial result for this attempt.';
+      if (execution.status === 'completed') execution = { status: 'error', reason };
+      recorded.push([]);
+      return { attempt: index + 1, trial: null, status: 'missing', reason, ...capture,
+        results: unknown(), reward: null, started_at: null, finished_at: null };
+    }
     const entry = { attempt: index + 1, trial: `logs/harbor/${trial.name}`, status: 'completed' };
+    if (capture || recording || existsSync(path.join(trial.directory, 'agent', 'desktop.mp4'))) {
+      Object.assign(entry, capture ?? desktopCapture(target, movieFolders(trial.directory)));
+      // A browser observation needs a reviewable recording. Keep the older
+      // desktop-only contract for packages that never required this evidence.
+      if ((browser || call.connectedBrowser) && !entry.desktop_recording_error) {
+        if (entry.desktop_recording_status !== 'complete' || !entry.desktop_metadata?.capture_seconds) {
+          entry.desktop_recording_error = 'Browser review requires a complete recording and its measurement receipt.';
+        } else if (entry.desktop_metadata.black_display) {
+          entry.desktop_recording_error = 'Browser review is unavailable because the recorded display stayed black.';
+        }
+      }
+    }
     const { outcome } = trial;
     if (!outcome) {
       // A result Harbor did not finish writing is an attempt without evidence.
@@ -1954,13 +2151,40 @@ function readCase(call, item, checks, result) {
       entry.reason = `${raised.step ? `step ${raised.step}: ` : ''}${raised.info.exception_type}: ${raised.info.exception_message}`;
       if (execution.status === 'completed') execution = { status: 'error', reason: entry.reason };
     }
+    if (entry.desktop_recording_error && !raised) {
+      entry.status = 'error';
+      entry.reason = entry.desktop_recording_error;
+      if (execution.status === 'completed') execution = { status: 'error', reason: entry.reason };
+    }
     // A package with steps has a verifier for each step.
     const { folders: verifiers, results: read } = verifierResults(trial.directory, layout);
+    const interactions = callbackObservations(trial.directory, item.journey_case?.stages ?? [], verifiers);
+    if (interactions.length) {
+      entry.interactions = interactions;
+      for (const { record, observation, possible_crossed_controls: crossed } of interactions) {
+        if (crossed) warnings.add(item.id + ' attempt ' + entry.attempt +
+          ': ' + crossed + ' controls may refer to each other’s messages at record ' + record +
+          '. Inspect these bindings separately. Only the selected action was replayed.');
+        if (observation !== 'matched') warnings.add(item.id + ' attempt ' + entry.attempt +
+          ': interaction at record ' + record + ' is ' + observation + '. Check behavior.json and callbacks.jsonl.');
+      }
+    }
     // A check that failed in a package the user chose to run without a
     // credential its live dependency needs (item.withheld) has no result of
     // the code: it is blocked, by the missing credential.
-    const results = item.withheld?.length ? read.map((found) => (found?.result === 'fail' && !found.blocked
-      ? { ...found, result: 'unknown', blocked: `failed while it ran without ${item.withheld.join(', ')} (--without-env)` } : found)) : read;
+    // Ignore any verifier claim to have checked the adapter log itself.
+    const gates = checks.filter((check) => check.kind === 'handoff');
+    const rows = gates.length ? read.filter((r) => !gates.some((g) => g.id === r?.id)) : read;
+    for (const gate of gates) {
+      const link = interactions.find((row) => row.record === gate.record);
+      const result = item.withheld?.length || entry.status !== 'completed' ? 'unknown' : link?.handoff_result ?? 'unknown';
+      const reason = result === 'pass' ? 'Matched the selected content and destination in one successful write.'
+        : result === 'fail' ? 'The recorded writes violated the required content, destination, count or timing.'
+          : 'Cannot verify the callback and downstream write from this attempt.';
+      rows.push({ id: gate.id, result, evidence: reason + ' See behavior.json for callback ' + gate.record + '.' });
+    }
+    const results = item.withheld?.length ? rows.map((found) => (found?.result === 'fail' && !found.blocked
+      ? { ...found, result: 'unknown', blocked: `failed while it ran without ${item.withheld.join(', ')} (--without-env)` } : found)) : rows;
     // Harbor still grades a trial whose agent or harness raised, as after a
     // rate limit. What its verifier recorded, pass or fail, is no result of
     // the code: every check of that attempt is unknown.
@@ -2019,11 +2243,20 @@ function readCase(call, item, checks, result) {
       reward, ...(rewards ? { rewards } : {}), started_at: outcome.started_at ?? null, finished_at: outcome.finished_at ?? null,
       ...(Object.keys(usage).length ? { usage } : {}) };
   });
-  // An attempt Harbor left no trial for is an attempt without evidence.
-  while (recorded.length < attempts) {
-    recorded.push([]);
-    entries.push({ attempt: entries.length + 1, trial: null, status: 'missing', reason: 'Harbor left no trial result for this attempt.',
-      results: unknown(), reward: null, started_at: null, finished_at: null });
+  for (const entry of entries) {
+    if (!call.connectedBrowser && recording && !entry.trial) {
+      const folders = [path.join(logs, 'attempt-' + entry.attempt)];
+      // A local interrupted call can leave a finalized movie without a result.
+      if (attempts === 1 && existsSync(job)) {
+        for (const child of readdirSync(job, { withFileTypes: true })) {
+          if (child.isDirectory()) folders.push(...movieFolders(path.join(job, child.name)));
+        }
+      }
+      Object.assign(entry, desktopCapture(target, folders));
+    }
+    if (entry.status !== 'completed' && entry.desktop_recording) entry.desktop_recording_status = 'diagnostic';
+    if (entry.desktop_recording_error) warnings.add(`${item.id} attempt ${entry.attempt}: ${entry.desktop_recording_error}`);
+    if (entry.desktop_metadata?.black_display) warnings.add(`${item.id} attempt ${entry.attempt}: the recorded display stayed black. Verify that a headed application used DISPLAY.`);
   }
   writeJSON(path.join(target, 'attempts.json'), { schema_version: '1.0', case: item.id, planned: attempts, attempts: entries });
   if (recorded.some((results) => results.length)) {
@@ -2042,7 +2275,14 @@ function readCase(call, item, checks, result) {
   }
   // Its minutes are those of its attempts.
   const usage = usageOf(entries);
-  return { id: item.id, execution, results, pendingManual: item.journey_case ? manualEntries(item) : [], counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
+  const pendingManual = item.journey_case ? manualEntries(item) : [];
+  // A complete video can show a sign-in page or a network error. Even
+  // incidental live pages without a Spec marker need independent review.
+  for (const origin of new Set(liveBrowserNeeds(item.journey_case).map((need) => need.origin))) {
+    pendingManual.push({ then: `Verify that the recording shows the required content and actions on ${origin}.`,
+      reason: 'A live page can return a login screen or access error.' });
+  }
+  return { id: item.id, execution, results, pendingManual, counts: readCounts(target, checks, attempts), attempts: entries, warnings: [...warnings], usage,
     summary: { id: item.id, execution, gating: { pass: count('pass'), fail: count('fail'), unknown: count('unknown') }, usage, ...(blocked.length ? { blocked } : {}) } };
 }
 
@@ -2061,12 +2301,19 @@ function caseResult(directory, outcome) {
   if (gating.fail > 0) verdict = 'fail';
   else if (outcome.execution.status === 'completed' && gating.pass > 0 && gating.unknown === 0) verdict = 'pass';
   const pending = outcome.pendingManual ?? [];
+  if (verdict === 'pass' && outcome.attempts.some((a) => a.interactions?.some((row) => row.observation !== 'matched'))) {
+    verdict = 'unknown';
+  }
   return { ...outcome.summary, business_verdict: verdict === 'pass' && pending.length ? 'unknown' : verdict,
     ...(pending.length ? { pending_manual: pending } : {}), checks: outcome.results,
-    trials: outcome.attempts.map(({ attempt, trial, status, reason, results, blocked, reward, rewards }) => ({
+    trials: outcome.attempts.map(({ attempt, trial, status, reason, results, blocked, reward, rewards,
+      desktop_recording, desktop_recording_status, desktop_metadata, desktop_recording_error, interactions }) => ({
+      ...(interactions ? { interactions } : {}),
       attempt, status, ...(reason ? { reason } : {}), results, ...(blocked ? { blocked } : {}), reward, ...(rewards ? { rewards } : {}),
-      ...(trial && existsSync(path.join(directory, outcome.id, trial, 'agent', 'desktop.mp4'))
-        ? { desktop_recording: path.join(directory, outcome.id, trial, 'agent', 'desktop.mp4') } : {}),
+      ...(desktop_recording ? { desktop_recording: path.join(directory, outcome.id, desktop_recording) } : {}),
+      ...(desktop_recording_status ? { desktop_recording_status } : {}),
+      ...(desktop_metadata ? { desktop_metadata } : {}),
+      ...(desktop_recording_error ? { desktop_recording_error } : {}),
       trial_result: trial ? path.join(directory, outcome.id, trial, 'result.json') : null,
     })) };
 }
@@ -3089,6 +3336,9 @@ function selectionCheck(outcomes, referenceFor) {
 function recordRun(repo, name, options, held, joined = null) {
   const backend = options.env ?? 'docker';
   if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
+  if (options.browserOrigin !== undefined && (backend !== 'instabox' || options.unavailable !== undefined)) {
+    throw new Error('--browser-origin requires an InstaBox run with --env instabox.');
+  }
   const cloud = backend !== 'docker';
   if (cloud && options.affected) throw new Error('--affected requires local Docker build identities. Choose a full cloud run or use --case.');
   // --affected leaves the choice of packages to the CLI, on the code the run
@@ -3324,7 +3574,7 @@ function recordRun(repo, name, options, held, joined = null) {
     let declaredChecks = null;
     try { declaredChecks = readJSON(path.join(directory, 'tests/checks.json')); } catch { /* listed by validation */ }
     const merged = declaredChecks && typeof declaredChecks === 'object' ? { ...item, directory, ...declaredChecks } : { ...item, directory, checks: [], unreadable: true };
-    return { ...merged, checks: countedChecks(item.id, merged.checks, judgeGating) };
+    return { ...merged, checks: runChecks(item.id, merged, judgeGating) };
   });
   for (const id of options.case ?? []) if (!cases.some((item) => item.id === id)) throw new Error(`No package named ${id}.`);
   // A partial run is for a quick look during a change. It never passes, and
@@ -3375,6 +3625,34 @@ function recordRun(repo, name, options, held, joined = null) {
     throw blocked(`No package is ready to run.${waiting.length ? ` Waiting: ${waiting.join(', ')}.` : ''}`, repo, name, [noRunnableCase(Boolean(loop), { unchecked: waitsCheck })]);
   }
   const executes = !options.unavailable && ready.length > 0;
+  // A kit can describe a screen without authorizing a session. Only the
+  // explicit run option may select it, for exactly one sealed package.
+  let browserOrigin;
+  if (options.browserOrigin !== undefined) {
+    const item = ready.length === 1 && cases.filter(chosen).length === 1 ? ready[0] : null;
+    const origin = item && screenCompatible(harness, item.journey_case);
+    if (!origin || options.browserOrigin !== origin || !sealedOf(item.directory).value) {
+      throw blocked('Cannot use the requested InstaBox live browser.', repo, name, [{
+        code: 'capability_unavailable', kind: 'technical', owner: 'agent', layer: 'kit',
+        message: 'Select one sealed case with desktop recording, genesis-screen-v1 and the exact read-only test account origin.',
+      }]);
+    }
+    browserOrigin = origin;
+  } else if (executes) {
+    const hosted = backend === 'instabox';
+    const gaps = ready.flatMap((item) => {
+      const pages = liveBrowserNeeds(item.journey_case);
+      if (!pages.length || (!hosted && !sealedOf(item.directory).value && !browserNetworkDisabled(item.directory))) return [];
+      return pages.map(({ service }) => ({
+        code: hosted ? 'capability_unavailable' : 'live_browser_unreachable', kind: 'technical', owner: 'agent',
+        layer: 'kit', case: item.id, service,
+        message: hosted ? 'A live page needs a supported screen kit and explicit --browser-origin for this run.'
+          : 'This environment cannot connect a live browser from the sealed package.',
+      }));
+    });
+    if (gaps.length) throw blocked(hosted ? 'InstaBox live browser access requires explicit authorization.'
+      : 'The live browser is unreachable.', repo, name, gaps);
+  }
   // Shared verifier code that differs from the kit's is refused before
   // anything runs.
   if (executes) {
@@ -3585,7 +3863,7 @@ function recordRun(repo, name, options, held, joined = null) {
   const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item),
     needs: liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((variable) => variable.name)) })), options);
   let host = hostOf(order);
-  if (backend === 'instabox' && executes && host.declared.length) {
+  if (backend === 'instabox' && executes && (host.declared.length || (browserOrigin && host.live_missing.length))) {
     throw blocked('Hosted runs accept sealed packages only.', repo, name, [{ code: 'instabox_host_variable', kind: 'technical', owner: 'agent',
       layer: 'package', message: 'The hosted runner cannot forward host credentials or live dependencies.' }]);
   }
@@ -3832,13 +4110,47 @@ function recordRun(repo, name, options, held, joined = null) {
   }
   const started = new Date();
   const remoteTasks = new Map();
+  if (browserOrigin) {
+    const { status } = browserControl('status', { origin: browserOrigin });
+    if (status !== 'saved') {
+      const login = status === 'login_required';
+      const pending = status === 'awaiting_owner';
+      throw blocked('The InstaBox browser session is not ready.', repo, name, [{
+        code: pending ? 'browser_awaiting_owner' : login ? 'browser_login_required' : 'browser_unavailable',
+        kind: 'technical', owner: 'user', layer: 'machine',
+        origin: browserOrigin, candidate_access: 'unverified', simulation_fallback: false,
+        ...(login || pending ? { owner_steps: ownerLoginSteps(browserOrigin, status) } : {}),
+        message: pending ? 'A private sign-in is pending. Wait for the owner to finish in the existing tab.'
+          : login ? 'Ask the owner to sign in on the unrecorded private desktop.'
+          : 'Check the private browser service, site policy and runner access.',
+      }]);
+    }
+  }
+  // Recheck the selected backend before uploading the task or creating a
+  // machine. Older packages keep the VM's original compatibility checks.
+  const stagedCases = executes ? order.filter((item) => item.journey_case?.stages) : [];
+  if (stagedCases.length) {
+    const catalog = backend === 'instabox' ? cloudCatalog() : null;
+    const handoff = requireSpec(repo, name).handoff;
+    for (const item of stagedCases) {
+      const result = inspectStages(harnessDirectory, handoff, item.journey_case, catalog, true);
+      const chosen = catalog ? result.cloud : result.local;
+      if (chosen.status === 'checked') continue;
+      const problems = [...result.gaps, ...chosen.gaps];
+      if (!problems.length) problems.push({ reason: 'Live catalog ' + chosen.status + '. Check runner access and retry.' });
+      throw blocked('Cannot exercise this journey in the selected environment.', repo, name,
+        problems.map(({ reason, ...facts }) => ({ code: 'capability_unavailable', kind: 'technical', owner: 'agent',
+          layer: 'kit', case: item.id, message: reason, ...facts })));
+    }
+  }
   if (cloud && executes) {
     const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), `genesis-edd-${backend}-`)));
     held.push(scratch);
     for (const item of order) {
       try {
         const staged = stageDaytonaTask(item, { scratch, tree: rebuilt?.tree ?? repo, files: rebuilt?.files, harness: harnessDirectory });
-        remoteTasks.set(item.id, { directory: staged, ...(backend === 'instabox' ? { hosts: stageInstaBox(staged) } : {}) });
+        remoteTasks.set(item.id, { directory: staged, ...(backend === 'instabox'
+          ? { hosts: stageInstaBox(staged, { screen: Boolean(browserOrigin) }), browserOrigin } : {}) });
       } catch (error) {
         throw blocked(`Cannot prepare the ${backend} task.`, repo, name, [{ code: `${backend}_staging_failed`, kind: 'technical', owner: 'agent',
           layer: 'package', case: item.id, message: error.message }]);
@@ -3942,7 +4254,8 @@ function recordRun(repo, name, options, held, joined = null) {
       // A baseline on the rebuilt start code builds every image from that folder.
       const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
       return harborCall(harborCommand(), task, path.join(directory, item.id),
-        { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+        { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, browserOrigin: remoteTasks.get(item.id)?.browserOrigin,
+          model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');
@@ -3988,6 +4301,21 @@ function recordRun(repo, name, options, held, joined = null) {
   }
   const status = options.unavailable ? 'not_run' : !executes ? 'blocked'
     : outcomes.every((outcome) => outcome.execution.status === 'completed') ? 'completed' : 'error';
+  // A profile can be revoked while opening the worker, after preflight.
+  // Ask the trusted provider once on execution error. Candidate output,
+  // a 403 or a missing movie alone must never trigger a sign-in prompt.
+  let browserRecovery;
+  const browserStatus = browserOrigin && status === 'error' && browserControl('status', { origin: browserOrigin }).status;
+  if (browserStatus === 'login_required' || browserStatus === 'awaiting_owner') {
+    const pending = browserStatus === 'awaiting_owner';
+    browserRecovery = {
+      code: pending ? 'browser_awaiting_owner' : 'browser_login_required', origin: browserOrigin, checked: 'after_error',
+      candidate_access: 'unverified', simulation_fallback: false, automatic_retry: false,
+      owner_steps: ownerLoginSteps(browserOrigin, browserStatus),
+    };
+    const notice = pending ? 'A private sign-in is pending.' : 'The browser provider now requires sign-in.';
+    warnings.push(`${notice} The cause of the run error is unconfirmed. Check prior side effects before authorizing another run.`);
+  }
   // The run's own minutes, from its start to its end, and the sums of its
   // attempts: their minutes and what the adapter reported they used. The
   // builds made for the build identities before the start count too
@@ -4108,6 +4436,7 @@ function recordRun(repo, name, options, held, joined = null) {
     ...(liveWithheld.length ? { live_withheld: liveWithheld } : {}),
     // The checks an outside service blocked, each with its cause: unknown,
     // never a failure of the code or a pass.
+    ...(browserRecovery ? { browser_recovery: browserRecovery } : {}),
     ...(blockedChecks.length ? { blocked_checks: { total: blockedChecks.length, gating: blockedChecks.filter((entry) => entry.role === 'gating').length, checks: blockedChecks } } : {}),
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
@@ -4293,6 +4622,7 @@ function recordRun(repo, name, options, held, joined = null) {
     skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
     ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
     host_env: record.host_env, ...(record.live_withheld ? { live_withheld: record.live_withheld } : {}),
+    ...(record.browser_recovery ? { browser_recovery: record.browser_recovery } : {}),
     ...(record.blocked_checks ? { blocked_checks: record.blocked_checks } : {}), ...(approval ? { cost_approval: approval } : {}),
     ...(identity ? { build_digest: buildDigest, identity: identityFacts(identity.identities) } : {}),
     ...(checked ? { selection_check: checked } : {}),
@@ -4365,9 +4695,9 @@ export function compareRuns(repo, name, { run, against } = {}) {
   // Each package's checks as they are now, with the roles the run counted.
   const root = eddDirectory(repo, name);
   const cases = (record.cases ?? []).map((item) => {
-    let declared = [];
-    try { declared = readJSON(path.join(root, 'evals', item.id, 'tests/checks.json')).checks ?? []; } catch { /* no longer there */ }
-    return { id: item.id, checks: countedChecks(item.id, declared, record.judge_gating) };
+    let declared = {};
+    try { declared = readJSON(path.join(root, 'evals', item.id, 'tests/checks.json')) ?? {}; } catch { /* no longer there */ }
+    return { id: item.id, checks: runChecks(item.id, declared, record.judge_gating) };
   });
   const outcomes = cases.map((item) => {
     const folder = path.join(runsDirectory, run, item.id);

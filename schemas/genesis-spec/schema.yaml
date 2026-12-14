@@ -9,7 +9,13 @@ artifacts:
     instruction: |
       Use the agent-spec skill and its spec-format reference. Read the user's
       request, accepted requirements and relevant business map if available.
-      Write one small spec per cohesive capability. Each requirement has a stable
+      For one ordered goal prefer a Workflow Spec (genesis_spec: 2) in one
+      file per change. Follow the skill's Workflow Spec example. Write
+      Objective, Initial State, Workflow stages with TRIGGER and EXPECTED,
+      and Constraints. Name earlier objects with PRODUCES and USES. Genesis
+      validates the OpenSpec projection. All stages must be resolved before
+      export. The template below is for v1 requirement deltas.
+      For v1 write one small spec per cohesive capability. Each requirement has a stable
       REQ- identifier, source and explicit/confirmed/proposed status in frontmatter.
       Use ADDED or MODIFIED Requirements and WHEN/THEN scenarios. For MODIFIED,
       preserve the full existing requirement block, stable name and all scenarios
