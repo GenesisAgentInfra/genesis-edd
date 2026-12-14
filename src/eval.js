@@ -1,3 +1,4 @@
+import { eventProblem, eventSeed } from './external-events.js';
 import { inputBindingPlan } from './input-bindings.js';
 import { localCatalog } from './catalog.js';
 import { accessProblem, adapterEvents, catalogBrief, checkStages, cloudCatalog, designStages, instructionSlotGaps, liveBrowserNeeds, liveBrowserSource, screenCompatible, screenOrigin, screenServices } from './capabilities.js';
@@ -1580,7 +1581,7 @@ function journeyCaseProblem(value) {
   if (!record(value) || !['instruction', 'world', 'expected'].every((key) => nonempty(value[key]))) {
     return 'a shared case needs non-empty instruction, world and expected strings';
   }
-  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts', 'lookups', 'stages', 'web_replay'].includes(key))) return 'unknown shared case field';
+  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts', 'lookups', 'stages', 'web_replay', 'external_events'].includes(key))) return 'unknown shared case field';
   if (value.services !== undefined && !(Array.isArray(value.services) && value.services.every((name) => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name)))) return 'services lists stand-in service names';
   const pin = value.web_replay;
   if (pin !== undefined && (!value.services?.includes('web-replay') || !record(pin) || Object.keys(pin).length !== 2 ||
@@ -1589,7 +1590,7 @@ function journeyCaseProblem(value) {
   }
   if (value.desktop !== undefined && typeof value.desktop !== 'boolean') return 'desktop is true or false';
   if (value.receipts !== undefined && !receiptSelection(value.receipts)) return 'receipts maps a service to named request body fields, for example ["body.text"].';
-  return lookupProblem(value);
+  return eventProblem(value.external_events, value.services) || lookupProblem(value);
 }
 
 function authoringSource(repo, name, draft) {
@@ -1810,6 +1811,12 @@ function loadJourneyCase(repo, name, caseFile, source, { design = false } = {}) 
   if (form && journeyCase.instruction.split('\n').some((line) => line.trim() && !form.test(line.trim()))) {
     throw new Error('The shared case instruction does not match the kit adapter instruction_line.');
   }
+  if (journeyCase.external_events) {
+    const { checks } = journeyOutline(scenariosOf(source.handoff));
+    if (journeyCase.external_events.some((r) => !checks.some((c) => c.id === r.check))) {
+      throw new Error('--case-file: external event needs a check on the selected success path.');
+    }
+  }
   const proposals = evidenceProposals(source.handoff, journeyCase, value.evidence_proposals);
   return { journeyCase, proposals, bindings: value.input_bindings };
 }
@@ -1855,6 +1862,7 @@ export function designJourney(repo, name, { caseFile, draft = false, write = fal
     ];
     return { ...brief, change: name, executable: false, status: gaps.length ? 'environment_pending' : 'design',
       case_format: { ...brief.case_format,
+        external_events: 'For an external change during one invocation, bind {id, when, action, delay_ms, observe, before, check}. Use dynamic response references. See references/external-events.md. Only the simulator performs the external action.',
         input_bindings: 'For a later JSON input, declare {record, path, field, type, from}. Use a typed path to a data value, and a prior independent {record, channel, source, action} or initial for an existing ID. A plan does not grant access or prove the value.',
         evidence_proposals: 'Optional list of {scenario, line, source, observe} for outcomes without Spec EVIDENCE. Count THEN and AND from 1 per scenario. Choose human, desktop, reply, runner or a service bound on that stage. Only reply can add reply_fields, e.g. ["trains.0.id"]. Describe the observation and any cross-check. Proposals remain pending review or proof.' },
       environment: { gaps },
@@ -2674,6 +2682,30 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     const expanded = recipeOf(check.recipe, standin);
     if (expanded.problems.length) expanded.problems.forEach((text) => problem(owner.get(check.id) ?? null, check.id, text, true));
     else check.rule = expanded.rule;
+  }
+  // A removed rule must not survive in a previous provider seed. Never
+  // project an invalid case or construct seed paths from unvalidated names.
+  const journey = checks.journey_case;
+  if (journey && !journeyCaseProblem(journey)) {
+    for (const service of new Set(journey.services)) {
+      const file = SEEDS + '/' + service + '.json';
+      let seed = seeds.get(service);
+      if (!seed) {
+        let config = {};
+        const source = path.join(directory, file);
+        if (existsSync(source)) {
+          try { config = readJSON(source); } catch { config = null; }
+          if (!record(config)) {
+            problem(null, null, file + ' is not a readable seed.');
+            continue;
+          }
+        }
+        if (!Object.hasOwn(config, 'events') && !journey.external_events?.some((r) => r.when.service === service)) continue;
+        seed = { file, config, collections: new Map() };
+        seeds.set(service, seed);
+      }
+      seed.config = eventSeed(seed.config, journey.external_events, service);
+    }
   }
   const words = checks.journey_case ? [checks.journey_case.instruction].filter(nonempty) : parts.map(({ part }) => part.instruction).filter(nonempty);
   return {
@@ -4904,6 +4936,20 @@ function validateCase(context, item, fail, warn, issue) {
         const preflight = inspectStages(kit.directory, handoff, checks.journey_case, null, true);
         for (const { reason, ...facts } of preflight.gaps) issue('capability_unavailable', reason, facts);
       } else warn('Shared case has no stage bindings. Service capabilities remain unassessed.');
+      const events = checks.journey_case.external_events;
+      for (const event of events ?? []) {
+        if (!Array.isArray(checks.checks) || !checks.checks.some((check) => check?.id === event.check &&
+            check.role === 'gating' && record(check.rule))) fail('External reaction must bind a gating rule on the success path.');
+      }
+      for (const service of checks.journey_case.services ?? []) {
+        const filename = SEEDS + '/' + service + '.json';
+        try {
+          const seed = JSON.parse(read(filename) ?? '{}');
+          if (canonical(seed) !== canonical(eventSeed(seed, events, service))) fail('Provider events differ from the bound case. Run eval sync.');
+        } catch {
+          if (events) fail('Unreadable provider seed for external events.');
+        }
+      }
       if (read('instruction.md') !== checks.journey_case.instruction.trim() + '\n') fail('instruction.md differs from the shared caller input. Run eval sync.');
       for (const message of planner.sourceProblems(kit.directory, directory, checks)) {
         issue('source_unreachable', message, {});

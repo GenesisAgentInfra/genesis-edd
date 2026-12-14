@@ -313,6 +313,13 @@ def main():
         else:
             job = request('POST','/v1/jobs',payload)['job']
         route = '/v1/jobs/'+job
+        # A launcher can verify this specific submission without inspecting
+        # credentials, copying the task, or parsing progress messages.
+        if isinstance(job, str) and re.fullmatch('[0-9a-f]{32}', job):
+            pending = target/'submission.tmp'
+            pending.write_text(json.dumps({'job':job, 'payload_sha256':hashlib.sha256(payload).hexdigest()},
+                                          indent=2)+'\n', encoding='utf-8')
+            pending.replace(target/'submission.json')
         last = None
         while True:
             status = request('GET',route)

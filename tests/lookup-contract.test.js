@@ -65,6 +65,14 @@ test('real filters, row identity and invocation determine whether a discovery is
   assert.deepEqual(problems(), []);
 });
 
+test('source lookups always probe the initial world, even when a read triggers a live event', (t) => {
+  const { checks, problems, seed } = kit(t);
+  seed.config.events = [{ id: 'buy', when: { service: 'catalog', method: 'GET', path: '/books' },
+    action: { service: 'catalog', method: 'PATCH', path: '/books/B', body: { topic: 'sold' } } }];
+  checks.journey_case.lookups = [lookup, { ...lookup, returns: [{ id: 'B', topic: 'science' }] }];
+  assert.deepEqual(problems([seed]), []);
+});
+
 test('unreachable routes, unclassified POSTs and private endpoints cannot be discovery witnesses', (t) => {
   const { checks, problems } = kit(t);
   checks.journey_case.lookups = [{ ...lookup, target: '/unserved?test=do-not-print' }];

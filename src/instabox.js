@@ -1,3 +1,4 @@
+import { eventProblem } from './external-events.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +63,9 @@ export function hostedCompatibility(kit, names, environment) {
         issue('has an unreadable seed.');
         continue;
       }
-      if (seed && Object.keys(seed).some((key) => key !== 'collections')) issue('needs a seed with collections only.');
+      if (seed && Object.keys(seed).some((key) => !['collections','events'].includes(key))) issue('needs a seed with collections only or declared external events.');
+      if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => twins.has(n)), { provider: true }) ||
+          seed.events.some((rule) => rule.when.service !== service))) issue('has invalid or unsupported external events.');
       const collections = { ...config.collections, ...seed?.collections };
       for (const [name, items] of Object.entries(collections)) {
         if (!Object.hasOwn(shipped.collections, name)) issue('uses a collection absent from the shipped definition.');
@@ -138,7 +141,9 @@ export function stageInstaBox(task, { screen = false } = {}) {
     }
     if (hosted.has(name)) {
       const seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
-      if (Object.keys(seed).some((key) => key !== 'collections')) throw new Error('Hosted seeds must contain collections only.');
+      if (Object.keys(seed).some((key) => key !== 'collections' && !(key === 'events' && twins.has(name)))) {
+        throw new Error('Hosted seeds must contain collections only or validated twin events.');
+      }
     }
     hosts[name] = name === loopback ? '127.0.0.1' : '127.0.0.' + (Object.keys(hosts).length+2);
     delete doc.services[name];
