@@ -1,10 +1,17 @@
+import { replayCommand } from './web-replay.js';
+import { browserControl } from './browser-tools.js';
 import { presentRunSuggestion, runEnvironmentChoice } from './run-environment.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertOutsideRepo, initProject, projectRoot } from './project.js';
 import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
-import { lintPart, newEval, rebindEval, syncEval, syncPart, validateEval } from './eval.js';
+import { localCatalog } from './catalog.js';
+import { cloudCatalog } from './capabilities.js';
+import { inspectEnvironment } from './eval-environment.js';
+import { auditJourney } from './journey-audit.js';
+import { inspectObservedSubject } from './observed-subject.js';
+import { designJourney, kitDirectory, lintPart, newEval, rebindEval, syncEval, syncPart, validateEval } from './eval.js';
 import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
 import { combineReview, planEval } from './plan.js';
 import { confirmEval, reviewEval } from './confirm.js';
@@ -12,7 +19,7 @@ import {
   abandonChange, acceptLoop, budgetLoop, declineLoop, disputeLoop, endLoop, loopPhase, loopStatus, recordTests, reviewLoop, startLoop, writeReport,
 } from './loop.js';
 import { checkWorkflow, workflowStatus } from './workflow.js';
-import { parallelStatus, startParallel, submitParallel } from './parallel.js';
+import { parallelActive, parallelStatus, startParallel, submitParallel } from './parallel.js';
 import { followTask, pauseTask } from './continuation-session.js';
 import {
   acceptDirect, budgetDirect, declineDirect, directLive, directStatus, endDirect, endDirectLoop, readDirect, routesToDirect, runDirectTests, startDirect,
@@ -82,6 +89,10 @@ Spec
   spec instructions NAME | spec status NAME
       What OpenSpec asks for next, and the change with its current export.
   spec validate NAME
+      A Workflow Spec (genesis_spec: 2) covers one ordered journey with
+      Objective, Initial State, Workflow stages and Constraints. Plain Workflow
+      Markdown starts proposed. Every stage needs provenance before export.
+      Use eval new NAME --journey --case-brief to see the frozen stages.
       Checks the draft: requirement sources and states, scenarios (every
       requirement has one, with a GIVEN or WHEN step and a THEN step, each
       written "- **GIVEN|WHEN|THEN|AND** text"; a step-like line in another
@@ -122,8 +133,34 @@ Parallel eval path for new projects
   eval confirm NAME --evaluator --by NAME --ref REF [other plan options]
       Records the independent eval author's review and run plan on the parallel path.
 
+Private test browser
+  browser status --origin HTTPS_ORIGIN
+  browser connect --origin HTTPS_ORIGIN --consent
+  browser save --origin HTTPS_ORIGIN --request ID --consent
+  browser abort --origin HTTPS_ORIGIN --request ID
+  browser revoke --origin HTTPS_ORIGIN --consent
+      Use your private sign-in display. Never paste passwords or session data.
+      Saving a profile does not authorize a job. Use --browser-origin on a compatible cloud run.
+
 Eval packages
-  eval new NAME [--draft] [--trace-input PATH | --journey [--case-file FILE | --case-brief]]
+  eval catalog [--service NAME] [--cloud]
+      List project and shipped service capabilities. --cloud reads the ticketed runner catalog.
+  eval design NAME [--draft] [--case-file FILE [--write]]
+      Read the offline brief or check one journey design. --write saves design.json without granting access.
+  replay capture --approved (--input FILE | --origin HTTPS_ORIGIN --path TARGET ...) [--cache DIR]
+  replay find --origin HTTPS_ORIGIN [--path TARGET ...] [--cache DIR]
+  replay fetch --origin HTTPS_ORIGIN --digest SHA256 [--cache DIR]
+  replay inspect --origin HTTPS_ORIGIN --digest SHA256 [--path TARGET ...] [--cache DIR]
+  replay prepare --origin HTTPS_ORIGIN --digest SHA256 --world FILE [--base FILE] [--path TARGET ...] [--cache DIR]
+      Prepare a reviewed read-only web-replay seed. Never changes a live dependency.
+  eval environment NAME [--draft] [--env docker|instabox] [--replay SHA256 --origin HTTPS_ORIGIN [--cache DIR]]
+      Recheck saved bindings. Omit --env to show both choices. No run, login or proof.
+  eval audit NAME [--draft] --case-file FILE [--controls FILE]
+      Check one frozen journey against positive and mutated evidence. Advisory only.
+  eval inspect --receipts FILE
+      Diagnose subject continuity in one projected trial. This cannot certify a run.
+  eval new NAME [--draft] [--trace-input PATH | --journey [--case-file FILE | --case-brief] [--preflight] [--cloud]]
+      --preflight checks required pages with --case-brief or stage bindings with --case-file, without writing a package. --cloud adds hosted discovery.
       --case-file binds one shared caller instruction, initial world and expected result to a journey.
       Writes one Harbor task package per scenario that has none, under
       .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
@@ -279,7 +316,7 @@ Confirmation
       rest of the result; --full echoes the whole record (confirmation).
 
 Runs
-  run start NAME [--env docker|instabox|daytona] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+  run start NAME [--env docker|instabox|daytona] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
@@ -541,7 +578,11 @@ const OPTIONS = {
     instructions: {}, status: {}, validate: {}, export: {},
   },
   eval: {
-    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' }, 'case-file': { type: 'string' }, 'case-brief': { type: 'boolean' } },
+    audit: { draft: { type: 'boolean' }, 'case-file': { type: 'string' }, controls: { type: 'string' } },
+    design: { draft: { type: 'boolean' }, 'case-file': { type: 'string' }, write: { type: 'boolean' } },
+    environment: { draft: { type: 'boolean' }, env: { type: 'string' }, replay: { type: 'string' },
+      origin: { type: 'string' }, cache: { type: 'string' } },
+    new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' }, 'case-file': { type: 'string' }, 'case-brief': { type: 'boolean' }, preflight: { type: 'boolean' }, cloud: { type: 'boolean' } },
     validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: {},
     'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
@@ -557,7 +598,7 @@ const OPTIONS = {
   },
   run: {
     start: {
-      env: { type: 'string' },
+      env: { type: 'string' }, 'browser-origin': { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'retry-after': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
@@ -738,6 +779,50 @@ function dispatch(argv) {
   if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.1.0' };
   const [command, action, name] = argv;
   if (command === 'map') return mapTool(action, argv.slice(2));
+  if (command === 'replay') {
+    const { values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
+      repo: { type: 'string' }, origin: { type: 'string' }, approved: { type: 'boolean' },
+      path: { type: 'string', multiple: true }, input: { type: 'string' }, digest: { type: 'string' },
+      world: { type: 'string' }, base: { type: 'string' }, cache: { type: 'string' },
+    } });
+    return replayCommand(action, values);
+  }
+  if (command === 'browser') {
+    const { values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
+      repo: { type: 'string' }, origin: { type: 'string' }, consent: { type: 'boolean' }, request: { type: 'string' },
+    } });
+    const result = browserControl(action, values);
+    if (result.status === 'unavailable') process.exitCode = 1;
+    return result;
+  }
+  if (command === 'eval' && action === 'inspect') {
+    const { values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
+      repo: { type: 'string' }, receipts: { type: 'string' },
+    } });
+    if (!values.receipts) throw new Error('eval inspect requires --receipts FILE.');
+    let input;
+    try { input = JSON.parse(readFileSync(path.resolve(values.repo ?? '.', values.receipts), 'utf8')); }
+    catch { throw new Error('Expected a readable JSON receipt projection.'); }
+    const result = inspectObservedSubject(input);
+    if (result.status !== 'matched') process.exitCode = 1;
+    return { ...result, advisory: true, verdict: null };
+  }
+  if (command === 'eval' && action === 'catalog') {
+    const { values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
+      repo: { type: 'string' }, cloud: { type: 'boolean' }, service: { type: 'string', multiple: true },
+    } });
+    const catalog = values.cloud ? cloudCatalog() : localCatalog(kitDirectory(projectOf(values.repo)));
+    if (values.cloud && catalog.status !== 'available') {
+      process.exitCode = 1;
+      return catalog;
+    }
+    if (values.service) {
+      const missing = values.service.filter((name) => !Object.hasOwn(catalog.services, name));
+      catalog.services = Object.fromEntries(Object.entries(catalog.services).filter(([name]) => values.service.includes(name)));
+      if (missing.length) { catalog.missing = missing; process.exitCode = 1; }
+    }
+    return catalog;
+  }
   if (command === 'workflow') {
     if (['follow', 'pause'].includes(action)) {
       const { values } = parseArgs({ args: argv.slice(3), options: {
@@ -805,13 +890,37 @@ function dispatch(argv) {
   }
 
   if (command === 'eval') {
-    if (action === 'new') return newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'], journey: values.journey === true, caseFile: values['case-file'], caseBrief: values['case-brief'] });
+    if (action === 'audit') {
+      const result = auditJourney(repo, name, { caseFile: values['case-file'], draft: values.draft, controls: values.controls });
+      if (result.status === 'evidence_pending' || (values.controls && result.status !== 'controls_covered')) process.exitCode = 1;
+      return result;
+    }
+    if (action === 'design') return designJourney(repo, name, { caseFile: values['case-file'], draft: values.draft, write: values.write });
+    if (action === 'environment') {
+      const result = inspectEnvironment(repo, name, values);
+      if (result.status === 'environment_pending') process.exitCode = 1;
+      return result;
+    }
+    if (action === 'new') {
+      const result = newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'], journey: values.journey === true,
+        caseFile: values['case-file'], caseBrief: values['case-brief'], preflight: values.preflight, cloud: values.cloud });
+      if (values.preflight && !values['case-brief'] && (result.preflight.status !== 'checked' || (values.cloud ? result.preflight.cloud : result.preflight.local).status !== 'checked')) process.exitCode = 1;
+      return result;
+    }
     // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
     if (action === 'review') {
       const result = reviewEval(repo, name);
       // The user's decisions as the combined verdicts leave them.
       if (values.combine) {
-        return { ...combineReview(repo, name, result), must_decide: reviewEval(repo, name).must_decide
+        const parallel = parallelActive(repo, name, result.spec);
+        const combined = combineReview(repo, name, result);
+        const reviewed = reviewEval(repo, name);
+        const repair = reviewed.delivery.repair.map((issue) => ({
+          ...issue, note: reviewed.lines.find((line) => line.package === issue.package && line.then === issue.then)?.review?.note,
+        }));
+        const ready = reviewed.delivery.state === 'ready' && !repair.length;
+        return { ...combined, parallel, repair, ...(!ready ? { suggestion: null } : !parallel ? { next_run: runEnvironmentChoice() } : {}),
+          must_decide: reviewed.must_decide
           .map(({ code, package: item, then, reason, note, message }) => ({ code, ...(item ? { package: item } : {}), ...(then ? { then } : {}), why: reason ?? note ?? message })) };
       }
       const template = values.template === undefined ? null : writeTemplate(repo, values.template, result);
@@ -870,12 +979,15 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
+    if (values['browser-origin'] !== undefined && values.env !== 'instabox') {
+      throw new Error('Select --env instabox explicitly when granting --browser-origin.');
+    }
     if (values.env === undefined && values.unavailable === undefined) {
       process.exitCode = 2;
       return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
-    const { 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
-    const result = startRun(repo, name, { ...rest, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
+    const { 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
+    const result = startRun(repo, name, { ...rest, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
       approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;

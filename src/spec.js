@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
-import { parse, parseDocument } from 'yaml';
+import { parse, parseDocument, stringify } from 'yaml';
+import { parseWorkflow } from './business-workflow.js';
 import { adoptionOf, baseLine, correctedAdoption } from './base.js';
 import {
   MAP_COMPUTED, SCHEMA, captureContext, changeDirectory, codeNamedSteps, digest, genesisRule, listFiles, localPath,
@@ -45,19 +48,25 @@ const KEYWORDS = ['GIVEN', 'WHEN', 'THEN', 'AND'];
 // The eval routing markers of a scenario, written like steps and never read as
 // one: `- **PATH** success|branch` once per scenario, and `- **EVIDENCE**
 // <value>` right after the THEN or AND line of the outcome it annotates, its
-// value a service id, human, or reply with the paths of the reply's fields
-// that show the result, if any. They reach the export, not what a
+// value a service id, human with optional browser services, or reply with
+// optional field paths. They reach the export, not what a
 // confirmation covers.
 const MARKER = /^\s*-\s*\*\*(PATH|EVIDENCE)\*\*\s*(.*)$/;
 const MARKERS = ['PATH', 'EVIDENCE'];
 const PATHS = ['success', 'branch'];
 const SERVICE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const FIELD = /^[^\s.]+(?:\.[^\s.]+)*$/;
-const EVIDENCE_FORMS = 'a service id (lowercase letters, digits and -), human, reply, or reply followed by field paths such as leads.0.author';
+const EVIDENCE_FORMS = 'a service id (lowercase letters, digits and -), human, human browser followed by distinct service ids (excluding human, reply and browser), reply, or reply followed by field paths such as leads.0.author';
 // An EVIDENCE value as the export writes it, with single spaces, or null when
 // it is none of those forms.
 function evidenceOf(value) {
   const [head, ...fields] = String(value).trim().split(/\s+/);
+  if (head === 'human' && fields[0] === 'browser') {
+    const services = fields.slice(1);
+    if (!services.length || new Set(services).size !== services.length ||
+        services.some((id) => !SERVICE.test(id) || ['human', 'reply', 'browser'].includes(id))) return null;
+    return [head, ...fields].join(' ');
+  }
   const valid = head === 'reply' ? fields.every((field) => FIELD.test(field)) : !fields.length && SERVICE.test(head);
   return valid ? [head, ...fields].join(' ') : null;
 }
@@ -252,12 +261,75 @@ function headingOf(file, text, genesis, position) {
   return { id: `REQ-ADOPTED-${digest(posix(file)).slice(7, 15)}-${position}`, name: heading };
 }
 
+// Each stage projects to one success scenario for existing OpenSpec readers.
+// Global constraints are checked once over the entire run, at the last stage.
+// Older verifiers key outcomes by normalized text. Qualify only collisions.
+function workflowDelta(workflow) {
+  const { stages, objective, initial_state: initial, constraints } = workflow;
+  const key = (text) => text.replace(/\s+/g, ' ').trim();
+  const counts = new Map();
+  for (const line of [...stages.flatMap((s) => s.expected), ...constraints]) {
+    counts.set(key(line), (counts.get(key(line)) ?? 0) + 1);
+  }
+  const emitted = new Set();
+  const lines = ['## ADDED Requirements'];
+  const outcomes = (scope, values, markers) => values.forEach((text, index) => {
+    const projected = counts.get(key(text)) > 1 ? `[${scope}.${index + 1}] ${text}` : text;
+    if (emitted.has(key(projected))) throw new Error(`Ambiguous Workflow outcome: ${projected}`);
+    emitted.add(key(projected));
+    lines.push(`- **THEN** ${projected}`);
+    if (markers?.[index]) {
+      if (!evidenceOf(markers[index])) throw new Error(`Invalid EVIDENCE for ${scope} outcome ${index + 1}: expected ${EVIDENCE_FORMS}.`);
+      lines.push(`- **EVIDENCE** ${markers[index]}`);
+    }
+  });
+  stages.forEach((stage, index) => {
+    lines.push('', `### Requirement: ${stage.requirement} ${stage.name}`, '', `MUST ${objective}`, '',
+      `#### Scenario: ${stage.name}`, '', '- **PATH** success');
+    if (index === 0) for (const item of initial) lines.push(`- **GIVEN** ${item}`);
+    lines.push(`- **WHEN** ${stage.trigger}`);
+    outcomes(stage.id, stage.expected, stage.evidence);
+    if (index === stages.length - 1) outcomes('workflow.constraints', constraints, workflow.constraint_evidence);
+  });
+  return lines.join('\n') + '\n';
+}
+
+// Run the same pinned strict validator on the generated delta. Never replace
+// the author's Markdown or create artifacts in the user's change on validate.
+function validateDelta(name, delta, args) {
+  const root = mkdtempSync(path.join(tmpdir(), 'edd-spec-'));
+  try {
+    const target = path.join(root, 'openspec', 'changes', name, 'specs', 'workflow');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(path.join(target, 'spec.md'), delta);
+    return openspec(root, args, { allowFailure: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const bareWorkflow = (body) => /^## Objective[ \t]*$/m.test(body) && /^## Workflow[ \t]*$/m.test(body);
+
 // The frontmatter and body of a spec file. A file without Genesis frontmatter
 // reads as written by the agent: every requirement proposed, from one source
 // of kind agent.
 function specDocument(file, content) {
   const match = FRONTMATTER.exec(content);
-  if (match) return { genesis: true, metadata: parse(match[1]), body: content.slice(match[0].length) };
+  let metadata;
+  try { metadata = match ? parse(match[1]) : null; } catch (cause) { throw new Error(`Invalid YAML: ${cause.message}`); }
+  const body = match ? content.slice(match[0].length) : content;
+  if (metadata?.genesis_spec === 2 || (!match && bareWorkflow(body))) {
+    const workflow = parseWorkflow(body);
+    // Bare Markdown has no evidence of user consent. Its first spec confirm
+    // persists the inferred proposal metadata alongside the original body.
+    const proposal = () => ({
+      genesis_spec: 2, revision: 1, open_questions: [],
+      sources: { draft: { kind: 'agent', ref: posix(file), quote: 'Workflow draft supplied without recorded provenance.' } },
+      requirements: Object.fromEntries(workflow.stages.map(({ requirement }) => [requirement, { source: 'draft', state: 'proposed' }])),
+    });
+    return { genesis: true, metadata: metadata ?? proposal(), body: workflowDelta(workflow), workflow };
+  }
+  if (match) return { genesis: true, metadata, body };
   const requirements = {};
   content.split(REQUIREMENT_SPLIT).slice(1).forEach((block, index) => {
     const identity = headingOf(file, block.split(/\r?\n/)[0], false, index + 1);
@@ -650,10 +722,12 @@ export function validateSpec(repo, name) {
   let mapFlows = null;
   let mapDiffers = [];
   let impact = null;
+  let workflow;
+  let delta;
   const report = (upstream = {}) => ({
     change: name, valid: errors.length === 0, ready_for_eval_design: errors.length === 0 && blockers.length === 0,
     errors, blockers, gaps, warnings, context, specs, impact, excluded, map_differs: mapDiffers,
-    openspec: upstream, openspec_advisory_issues: advisory,
+    openspec: upstream, openspec_advisory_issues: advisory, ...(workflow && { workflow }),
   });
   const error = (code, message, { kind = 'technical', ...details } = {}) => {
     errors.push(message);
@@ -734,14 +808,18 @@ export function validateSpec(repo, name) {
     let content;
     try { content = lf(readFileSync(file, 'utf8')); } catch (cause) { fail(cause.message); continue; }
     let document;
-    try { document = specDocument(relative, content); } catch (cause) { fail(`Invalid YAML: ${cause.message}`); continue; }
+    try { document = specDocument(relative, content); } catch (cause) { fail(cause.message); continue; }
     if (!document.genesis && !adopted) { fail('Missing Genesis YAML frontmatter.'); continue; }
     if (!document.genesis) {
       warnings.push(`${relative} has no Genesis frontmatter: its requirements are read as the agent's proposals (source kind agent, state proposed), which no export holds.`);
     }
     const { metadata, body } = document;
     if (!record(metadata)) { fail('Frontmatter must be an object.'); continue; }
-    if (metadata.genesis_spec !== 1) fail('genesis_spec must be 1.');
+    if (document.workflow) {
+      if (files.length !== 1) fail('A Workflow Spec defines the whole journey. Use one spec.md for this change.');
+      workflow = document.workflow;
+      delta = body;
+    } else if (metadata.genesis_spec !== 1) fail('genesis_spec must be 1 or 2.');
     if (!Number.isInteger(metadata.revision) || metadata.revision < 1) {
       warnings.push(`${relative}: revision is not a positive whole number (${JSON.stringify(metadata.revision ?? null)}).`);
     } else {
@@ -766,7 +844,7 @@ export function validateSpec(repo, name) {
         else questions.push({ path: relative, ...question });
       });
     }
-    if (document.genesis) {
+    if (document.genesis && !document.workflow) {
       const extra = preambleText(content, body);
       preambles.set(posix(path.relative(specRoot, file)), { path: relative, extra });
       if (extra) {
@@ -821,7 +899,7 @@ export function validateSpec(repo, name) {
         error('explicit_exceeds_quote', `${relative}: ${cited.join(', ')} are ${cited.length} explicit requirements resting on one quote that makes ${stated} statement${stated === 1 ? '' : 's'}, counted by sentence (a heuristic). Each explicit requirement needs the words that state it as its own source; a rule the user did not state is not explicit.`, { path: relative, requirement_ids: cited });
       }
     }
-    for (const entry of scanScenarios(content, (text, position) => headingOf(relative, text, document.genesis, position)?.id ?? text.trim())) {
+    for (const entry of scanScenarios(document.workflow ? body : content, (text, position) => headingOf(relative, text, document.genesis, position)?.id ?? text.trim())) {
       findings.push({ ...entry, path: relative, genesis: document.genesis });
     }
     specs.push({ path: relative, sha256: digest(content), revision: metadata.revision, content });
@@ -846,7 +924,11 @@ export function validateSpec(repo, name) {
     });
   }
   const excludedIds = new Set(excluded.map((entry) => entry.requirement));
-  confirmationFindings(repo, name, { context, specs, states, excludedIds, error, warnings });
+  if (workflow && excluded.length && excluded.length !== states.size) {
+    business('workflow_incomplete', 'A Workflow cannot skip a proposed stage or one held by an open question. Resolve the remaining stages before export.',
+      { requirement_ids: [...excludedIds] });
+  }
+  confirmationFindings(repo, name, { context, specs, workflow, states, excludedIds, error, warnings });
   for (const entry of findings) {
     const message = `${entry.path}:${entry.line}: ${entry.message}.`;
     const details = { path: entry.path, line: entry.line, ...(entry.requirement ? { requirement_id: entry.requirement } : {}), ...(entry.scenario !== undefined ? { scenario: entry.scenario } : {}) };
@@ -875,7 +957,8 @@ export function validateSpec(repo, name) {
   }
   let upstream;
   try {
-    upstream = openspec(repo, ['validate', name, '--type', 'change', '--strict', '--json', '--no-interactive'], { allowFailure: true });
+    const args = ['validate', name, '--type', 'change', '--strict', '--json', '--no-interactive'];
+    upstream = workflow ? validateDelta(name, delta, args) : openspec(repo, args, { allowFailure: true });
   } catch (cause) {
     error('validator_unavailable', `OpenSpec could not validate the change: ${cause.message}`, { layer: 'machine' });
     return report();
@@ -923,7 +1006,7 @@ export function validateSpec(repo, name) {
 // the export shows. In a change started by 0.8 or later a confirmation
 // without such a record is an error, which blocks the export; in an older
 // change, and for a requirement no export holds, it is a warning.
-function confirmationFindings(repo, name, { context, specs, states, excludedIds, error, warnings }) {
+function confirmationFindings(repo, name, { context, specs, workflow, states, excludedIds, error, warnings }) {
   const confirmed = [...states].filter(([, entry]) => entry.state === 'confirmed' && entry.genesis);
   if (!confirmed.length) return;
   const release = releaseOf(repo, name, context);
@@ -941,7 +1024,7 @@ function confirmationFindings(repo, name, { context, specs, states, excludedIds,
   for (const [id, entry] of confirmed) {
     const requirement = texts.get(id);
     if (!requirement) continue;
-    const now = requirementDigest(requirement);
+    const now = requirementDigest(requirement, workflow);
     const records = recorded.entries.filter((item) => item.requirement === id);
     const covering = records.filter((item) => item.text_digest === now);
     const shown = record(requirement.confirmation) ? requirement.confirmation : {};
@@ -991,9 +1074,11 @@ function releaseOf(repo, name, context) {
 // excluded; the Spec files stay whole, with their digests.
 export function specHandoff(repo, name, result) {
   const held = new Set((result.excluded ?? []).map((entry) => entry.requirement));
+  if (result.workflow && !result.ready_for_eval_design) throw refuse('The complete Workflow needs an accepted source for every stage.', result.gaps);
   const payload = {
     format: 'genesis.spec-handoff', version: 2, change: name,
     context: result.context, specs: result.specs,
+    ...(result.workflow && { workflow: result.workflow }),
     requirements: specRequirements(result.specs).filter((requirement) => !held.has(requirement.id)), impact: result.impact,
     ...(result.excluded?.length ? { excluded: result.excluded } : {}),
   };
@@ -1058,6 +1143,34 @@ function readHandoff(file, id) {
   return { handoff: value };
 }
 
+// A workflow is a single source of truth across export, import and later
+// reads. A v1 handoff may include arbitrary supporting documents.
+function workflowProblem({ workflow, specs, requirements, excluded }) {
+  if (workflow === undefined) {
+    for (const spec of specs ?? []) {
+      if (typeof spec?.content !== 'string') continue;
+      const content = lf(spec.content);
+      const match = FRONTMATTER.exec(content);
+      // Legacy imports can carry unrelated notes, including Markdown examples.
+      if (!match || !match[1].includes('genesis_spec')) continue;
+      try {
+        if (parse(match[1])?.genesis_spec === 2) return 'omits the Workflow declared by its source document';
+      } catch { /* Opaque supporting document of a legacy import. */ }
+    }
+    return null;
+  }
+  if (specs?.length !== 1 || !record(workflow) || excluded?.length) return 'needs a complete Workflow and its single original document';
+  try {
+    const [spec] = specs;
+    const doc = specDocument(spec.path, lf(spec.content));
+    if (!isDeepStrictEqual(doc.workflow, workflow)) return 'has a Workflow that disagrees with its source document';
+    if (!Array.isArray(doc.metadata.open_questions) || doc.metadata.open_questions.length) return 'holds unresolved Workflow questions';
+    const source = specRequirements(specs);
+    if (!isDeepStrictEqual(requirements, source)) return 'has Workflow requirements that disagree with its source document';
+  } catch (cause) { return `has an invalid Workflow: ${cause.message}`; }
+  return null;
+}
+
 // Whether a handoff holds together without reading anything else: each Spec
 // file it holds has the digest it records, its requirements are those its
 // Spec files state, less the ones it lists as excluded, and none of them is
@@ -1067,6 +1180,8 @@ function handoffProblems(handoff) {
   const problems = [];
   if (handoff.format !== 'genesis.spec-handoff' || handoff.version !== 2) problems.push('is not a genesis.spec-handoff of version 2');
   if (!Array.isArray(handoff.requirements) || !Array.isArray(handoff.specs ?? [])) return [...problems, 'has no requirements list'];
+  const mismatch = workflowProblem(handoff);
+  if (mismatch) problems.push(mismatch);
   const excludedIds = new Set((Array.isArray(handoff.excluded) ? handoff.excluded : []).map((entry) => entry?.requirement));
   if (handoff.source === 'import') {
     problems.push(...requirementProblems(handoff.requirements).map((entry) => entry.message));
@@ -1346,6 +1461,7 @@ function exportResult({ name, id, file, handoff, source, unchanged, previous, wa
   const map = handoff.context?.map;
   const mapShown = map?.status === 'available' && (map.freshness !== 'verified' || map.mode !== 'map' || map.analysis_status === 'partial');
   const must = {
+    ...(handoff.workflow && { workflow: handoff.workflow }),
     requirements: review.map((requirement) => ({
       requirement: requirement.requirement, name: requirement.name, state: requirement.state,
       kind: requirement.basis.kind, source: requirement.basis.source, quote: requirement.basis.quote,
@@ -1530,7 +1646,9 @@ export function importSpec(repo, name, options = {}) {
     if (given.change !== undefined && given.change !== name) fail('import_invalid', `${shownFile} is for the change ${JSON.stringify(given.change)}, not ${name}.`);
     const problems = requirementProblems(given.requirements);
     for (const entry of problems) fail(entry.code, `${shownFile}: ${entry.message}`, entry.requirement ? { requirement_id: entry.requirement } : {});
-    if (!problems.length) requirements = given.requirements.map((requirement) => importedRequirement(requirement, shownFile));
+    // Preserve exact quoted sources for Workflow comparisons, including YAML
+    // block scalars. workflowProblem checks every field against the source.
+    if (!problems.length) requirements = given.workflow ? given.requirements : given.requirements.map((requirement) => importedRequirement(requirement, shownFile));
     if (given.specs !== undefined) {
       if (!Array.isArray(given.specs)) fail('import_invalid', `${shownFile}: specs must be a list of documents with path and content.`);
       else {
@@ -1584,6 +1702,11 @@ export function importSpec(repo, name, options = {}) {
     if (requirements.length && excluded.length === requirements.length) {
       ask('requirements_all_excluded', `Every requirement of ${shownFile} is proposed or held back by an open question, so the import would hold none.`, { requirement_ids: excluded.map((entry) => entry.requirement) });
     }
+    const mismatch = workflowProblem({ workflow: given.workflow, specs, requirements, excluded });
+    if (mismatch) fail('workflow_invalid', `${shownFile} ${mismatch}.`);
+    if (given.workflow && given.excluded !== undefined && (!Array.isArray(given.excluded) || given.excluded.length)) {
+      fail('workflow_invalid', `${shownFile} cannot exclude a Workflow stage.`);
+    }
   }
   // The context: genesis.json of the change when there is one, its Map
   // checked and worked out again; otherwise the project as it is now.
@@ -1609,13 +1732,14 @@ export function importSpec(repo, name, options = {}) {
   if (releaseOf(repo, name, context).strict) {
     const recorded = readConfirmations(repo, name).entries;
     const unrecorded = requirements.filter((requirement) => requirement.state === 'confirmed' && !held.has(requirement.id)
-      && !recorded.some((item) => item.requirement === requirement.id && item.text_digest === requirementDigest(requirement))).map((requirement) => requirement.id);
+      && !recorded.some((item) => item.requirement === requirement.id && item.text_digest === requirementDigest(requirement, given.workflow))).map((requirement) => requirement.id);
     if (unrecorded.length) {
       warnings.push(`${shownFile} marks ${unrecorded.join(', ')} confirmed, and ${folder}${CONFIRMATIONS} holds no record of the user's words for ${unrecorded.length === 1 ? 'its' : 'their'} text: the import takes the file's word for it (confirmation_unrecorded). Show the user ${unrecorded.length === 1 ? 'this requirement' : 'these requirements'} before anything rests on ${unrecorded.length === 1 ? 'it' : 'them'}.`);
     }
   }
   const payload = {
     format: 'genesis.spec-handoff', version: 2, change: name, context, specs,
+    ...(given.workflow && { workflow: given.workflow }),
     requirements: requirements.filter((requirement) => !held.has(requirement.id)), impact,
     ...(excluded.length ? { excluded } : {}), source: 'import', imported,
   };
@@ -1701,9 +1825,13 @@ export function readConfirmations(repo, name) {
 // statement and every scenario's name and GIVEN, WHEN and THEN lines, as
 // spec export's must_show holds them. Any change of what the user read changes
 // it; the state, the source and the confirmation do not.
-export const requirementDigest = (requirement) => digest(JSON.stringify({
+export const requirementDigest = (requirement, workflow) => digest(JSON.stringify({
   name: requirement.name, statement: requirement.statement,
   scenarios: (requirement.scenarios ?? []).map(({ name, given, when, then }) => ({ name, given, when, then })),
+  // Confirmations also cover the shared business context and object links.
+  // Evidence choices are evaluator metadata and can change independently.
+  ...(workflow && { initial: workflow.initial_state, constraints: workflow.constraints,
+    order: workflow.stages.map(({ id, uses, produces }) => ({ id, uses, produces })) }),
 }));
 
 // Words that answer nothing: the user did not confirm. A quote is read clause
@@ -1783,9 +1911,13 @@ export function confirmSpec(repo, name, options = {}) {
     const relative = path.relative(directory, file);
     const content = lf(readFileSync(file, 'utf8'));
     let document;
-    try { document = specDocument(relative, content); } catch (cause) { fail('spec_invalid', `${relative}: Invalid YAML: ${cause.message}`, { path: relative }); continue; }
+    try { document = specDocument(relative, content); } catch (cause) { fail('spec_invalid', `${relative}: ${cause.message}`, { path: relative }); continue; }
+    if (document.workflow && files.length !== 1) {
+      fail('spec_invalid', 'A Workflow Spec defines the whole journey. Use one spec.md for this change.', { path: relative });
+      continue;
+    }
     for (const requirement of specRequirements([{ path: relative, content }])) {
-      if (!found.has(requirement.id)) found.set(requirement.id, { requirement, file, relative, content, genesis: document.genesis });
+      if (!found.has(requirement.id)) found.set(requirement.id, { requirement, file, relative, content, genesis: document.genesis, workflow: document.workflow, metadata: document.metadata });
     }
   }
   const confirmable = [];
@@ -1817,8 +1949,8 @@ export function confirmSpec(repo, name, options = {}) {
   const exported = new Map((current.source === 'export' ? current.handoff?.specs ?? [] : []).map((spec) => [posix(spec.path), spec.revision]));
   const byFile = new Map();
   for (const entry of confirmable) byFile.set(entry.file, [...(byFile.get(entry.file) ?? []), entry]);
-  const records = confirmable.map(({ requirement }) => {
-    const fields = { requirement: requirement.id, text_digest: requirementDigest(requirement), quote, by, ref, delegated, at };
+  const records = confirmable.map(({ requirement, workflow }) => {
+    const fields = { requirement: requirement.id, text_digest: requirementDigest(requirement, workflow), quote, by, ref, delegated, at };
     return { id: digest(JSON.stringify(fields)), ...fields };
   });
   const target = confirmationsFile(repo, name);
@@ -1830,7 +1962,7 @@ export function confirmSpec(repo, name, options = {}) {
   for (const [file, entries] of byFile) {
     const { content, relative } = entries[0];
     const match = FRONTMATTER.exec(content);
-    const document = parseDocument(match[1]);
+    const document = parseDocument(match ? match[1] : stringify(entries[0].metadata));
     for (const { requirement } of entries) {
       document.setIn(['requirements', requirement.id, 'state'], 'confirmed');
       document.setIn(['requirements', requirement.id, 'confirmation'], document.createNode(confirmation));
@@ -1838,7 +1970,7 @@ export function confirmSpec(repo, name, options = {}) {
     const before = exported.get(posix(relative));
     const revision = document.get('revision');
     if (Number.isInteger(before) && Number.isInteger(revision) && revision <= before) document.set('revision', before + 1);
-    writeFileSync(file, `---\n${document.toString({ lineWidth: 0 })}---\n${content.slice(match[0].length)}`);
+    writeFileSync(file, `---\n${document.toString({ lineWidth: 0 })}---\n${match ? content.slice(match[0].length) : content}`);
     written.push(relative);
   }
   return {

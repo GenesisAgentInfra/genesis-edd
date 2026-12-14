@@ -19,6 +19,13 @@ import {
   refusedBeforeRun, assertEnded, assertFinalDue, refusedWith,
 } from './helpers/loop.js';
 
+// Set the duration before the baseline records its aggregate usage. Editing
+// attempts afterwards leaves the original wall-clock overhead in run.json.
+const timedBaseline = (seconds) => ({
+  [FAILURE]: { ...BEFORE[FAILURE], $seconds: seconds },
+  [SUCCESS]: { ...BEFORE[SUCCESS], $seconds: seconds },
+});
+
 // Rewrites an attempts.json so that every attempt took this many seconds.
 function timeAttempts(file, seconds) {
   const recorded = readJSON(file);
@@ -559,10 +566,8 @@ test('loop start takes the budget the user confirmed, unless flags give another,
 });
 
 test('loop start warns when the baseline\'s attempts show the confirmed budget may not hold the runs, and the budget still stops the loop', (t) => {
-  const project = withBaseline(t);
-  const { repo, base, runs } = project;
   // Each package made one attempt of 15 minutes: a full run takes 30.
-  for (const id of [FAILURE, SUCCESS]) timeAttempts(path.join(runs, base.run_id, id, 'attempts.json'), 15 * 60);
+  const { repo, base } = withBaseline(t, { results: timedBaseline(15 * 60) });
   const started = startLoop(repo, CHANGE);
   assert.deepEqual(started.loop.budget, { iterations: 5, minutes: null, run_minutes: 30 });
   assert.deepEqual(started.budget_fit, { needed_minutes: 150, minutes: 30, unit: 'run minutes', cost_needed: null, cost_cap: null, fits: false, basis: 'baseline_attempts' });
@@ -671,10 +676,9 @@ test('loop start estimates a screen run from one attempt of each package and the
   // Every attempt of the baseline took 7.5 minutes: a screen run of one
   // attempt each takes about 15, the final run of 3 and 1 about 30.
   const timed = () => {
-    const project = readyProject(t, { live: [FAILURE], attempts: 3 });
+    const project = readyProject(t, { live: [FAILURE], attempts: 3, results: timedBaseline(7.5 * 60) });
     const base = startRun(project.repo, CHANGE, { baseline: true, expect: writeExpectations(project.repo, EXPECT) });
     assert.deepEqual(base.attempts, { [FAILURE]: 3, [SUCCESS]: 1 });
-    for (const id of [FAILURE, SUCCESS]) timeAttempts(path.join(project.runs, base.run_id, id, 'attempts.json'), 7.5 * 60);
     return { ...project, base };
   };
   const project = timed();
