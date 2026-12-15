@@ -137,11 +137,13 @@ Parallel eval path for new projects
 
 Project model credentials
   model inspect
-  model set --provider openai|anthropic --ttl run|1h|24h|forever [--stdin]
-  model status|forget --provider openai|anthropic
+  model set --provider openai|anthropic --ttl run|1h|24h|forever [--stdin] [--shared]
+  model status|forget --provider openai|anthropic [--shared]
       Inspect reads provider hints only. Use the local hidden prompt or a private pipe.
-      Run uses the provider environment variable without saving. Saved keys stay in
-      this project's local OS keychain. Each hosted run requires explicit selection.
+      --ttl run uses the provider environment variable without saving.
+      Saved keys default to this project. --shared selects a separate entry in
+      this OS user's keychain across projects. Select shared-keychain explicitly
+      for an approved hosted run. There is no fallback between sources.
 
 Private test browser
   browser status --origin HTTPS_ORIGIN
@@ -327,7 +329,7 @@ Confirmation
 
 Runs
   run start NAME [--env docker|instabox|daytona]
-                 [--model-provider openai|anthropic --model-source environment|keychain] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+                 [--model-provider openai|anthropic --model-source environment|keychain|shared-keychain] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
@@ -804,7 +806,7 @@ function dispatch(argv) {
     try {
       ({ values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
         repo: { type: 'string' }, ...(action === 'inspect' ? {} : { provider: { type: 'string' },
-          ttl: { type: 'string' }, stdin: { type: 'boolean' } }),
+          ttl: { type: 'string' }, stdin: { type: 'boolean' }, shared: { type: 'boolean' } }),
       } }));
     } catch {
       throw new Error('Invalid model command. Provide keys only through the hidden prompt or a private pipe.');

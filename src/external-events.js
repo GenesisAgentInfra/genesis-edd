@@ -14,12 +14,15 @@ function values(value, refs, depth = 0) {
   return Object.values(value).every((x) => values(x, refs, depth + 1));
 }
 
+function operationPath(path, dynamic = false) {
+  return typeof path === 'string' && path.startsWith('/') && !path.startsWith('/__standin') &&
+    path.length <= 1024 && path.slice(1).split('/').every((part) => safe(part) ||
+      (dynamic && part.startsWith('{') && part.endsWith('}') && ref.test(part.slice(1, -1))));
+}
+
 function operation(op, services, extra = [], dynamic = false) {
   return fields(op, ['service', 'method', 'path', ...extra]) && services.includes(op.service) &&
-    ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(op.method) && typeof op.path === 'string' &&
-    op.path.startsWith('/') && !op.path.startsWith('/__standin') && op.path.length <= 1024 &&
-    op.path.slice(1).split('/').every((part) => safe(part) ||
-      (dynamic && part.startsWith('{') && part.endsWith('}') && ref.test(part.slice(1, -1))));
+    ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(op.method) && operationPath(op.path, dynamic);
 }
 
 function observedOperation(op, services, extra = []) {
@@ -61,10 +64,26 @@ export function eventProblem(rules, services, { provider = false } = {}) {
         !['GET','POST'].includes(read.method) || read.service !== r.action.service ||
         typeof read.at !== 'string' || !dot.test(read.at) || typeof read.equals !== 'string' ||
         !ref.test(read.equals) || !Array.isArray(r.before) || !r.before.length ||
-        !r.before.every((x) => observedOperation(x, services))) {
+        !r.before.every((x) => observedOperation(x, services, ['path_aliases']))) {
       return here + 'bind a gating check, observation (at and equals) and all protected downstream routes';
     }
+    for (const op of r.before) {
+      if (!Object.hasOwn(op, 'path_aliases')) continue;
+      const aliases = op.path_aliases;
+      if (!Array.isArray(aliases) || !aliases.length || aliases.length > 8 ||
+          !operationPath(op.path) || !aliases.every((path) => operationPath(path)) ||
+          new Set([op.path, ...aliases]).size !== aliases.length + 1) {
+        return here + 'before.path_aliases needs 1–8 distinct literal paths different from the literal primary path';
+      }
+    }
   }
+}
+
+// Expand for capability and fixture lookup only. The verifier keeps one
+// required operation per before entry, regardless of its accepted spellings.
+export function protectedRoutes(before) {
+  return before.flatMap(({ path_aliases = [], ...op }) =>
+    [op, ...path_aliases.map((path) => ({ ...op, path }))]);
 }
 
 // Regenerate reactions from the bound case, leaving unrelated collections intact.

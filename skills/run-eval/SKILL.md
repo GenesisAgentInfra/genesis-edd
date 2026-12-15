@@ -27,10 +27,12 @@ At the handoff from write-eval, offer **Run locally (Docker)** and **Run in the 
 
 If the app needs a model, use the [model access handoff](references/runs.md#model-access).
 For a direct run with no handoff, inspect the model route and ask for the
-provider, credential source and retention as in write-eval. Offer saved access
-only for that project and provider. For InstaBox, confirm permission for this
-run's cloud transfer, number of attempts and spend before adding
-`--model-provider openai|anthropic --model-source environment|keychain`
+provider, credential source and retention as in write-eval. Default to
+project-specific access. Only use a shared key when the user has chosen it
+for the current project and provider. Never try a different source if the
+chosen key is missing. For InstaBox, confirm permission for this run's cloud
+transfer, number of attempts and spend before adding
+`--model-provider openai|anthropic --model-source environment|keychain|shared-keychain`
 and recording the user's own `--approved-by` and `--ref`. Reuse an explicit
 choice covering this run. Never put a secret in a flag or message.
 For local runs keep the existing Docker host-variable approval flow.

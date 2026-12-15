@@ -336,7 +336,7 @@ def main():
     if provider:
         local = json.loads(sys.argv[6])
         if (opts.get('browser_origin') or provider not in ('openai','anthropic')
-                or local.get('source') not in ('environment','keychain')):
+                or local.get('source') not in ('environment','keychain','shared-keychain')):
             raise ValueError('Invalid provider selection')
         if request('GET','/healthz',runner=runner,timeout=8).get('model_key') != 'rsa-oaep-sha256-v1':
             raise RuntimeError('Runner does not support temporary model access')

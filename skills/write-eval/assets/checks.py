@@ -1552,8 +1552,11 @@ def check_external(spec, evidence, observed):
         return subset(expected, actual) or isinstance(actual, list) and any(subset(expected, item) for item in actual)
 
     reads = sorted(i for i, e in entries.items() if i > event["after_seq"] and subset(request, e) and success(e) and saw(e))
-    effects = [sorted(i for i, e in entries.items() if subset(op, e))
-               for op in map(bound, spec["before"])]
+    effects = []
+    for op in map(bound, spec["before"]):
+        # All spellings share the same filters and require one success between them.
+        paths = (op.pop("path"), *op.pop("path_aliases", []))
+        effects.append(sorted(i for i, e in entries.items() if e.get("path") in paths and subset(op, e)))
     observed.update(after_seq=event["after_seq"], read_seq=reads[0] if reads else None,
                     effect_seqs=sorted({i for group in effects for i in group}))
     if not reads:
