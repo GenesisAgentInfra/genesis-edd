@@ -118,7 +118,7 @@ Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-work
 
 每个技能都能单独使用，顺序由 agent 决定。想自己指定的话，在 Claude Code 里用 `/genesis-edd:agent-spec`，在 Codex 里输入 `$` 然后选 `agent-spec`。
 
-Genesis 用你的编码 agent 做推理，所以不需要另外的 Genesis 服务或模型密钥。
+编写评测用的是你的编码 agent。如果被测应用本身需要调用模型，write-eval 会先问你用哪家模型、密钥要在本机保留多久。你可以选仅本次、1 小时、24 小时或保留到手动删除。选择保存时使用系统钥匙串。到期立即停用，下次查询或使用时尝试删除。授权[云端模型调用](skills/run-eval/references/runs.md#model-access)后，临时云机在本次运行期间使用密钥。请在本机终端输入，勿把密钥发进聊天。
 
 ## 由你决定的事
 

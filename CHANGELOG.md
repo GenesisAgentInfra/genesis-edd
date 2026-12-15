@@ -3,6 +3,19 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.17.0
+
+Before writing an eval, EDD checks whether the project uses a model and
+asks how to provide access. Use an existing environment variable for a run
+or save a project key in the local system keychain for an hour, a day or
+until removal. An approved InstaBox run uses a temporary gateway for OpenAI
+or Anthropic. See [model access](skills/run-eval/references/runs.md#model-access)
+for supported endpoints, retention and removal.
+
+A journey can now bind a delayed action to a provider response and verify
+that the agent read the result before acting. See [external events](skills/write-eval/references/external-events.md)
+for setup and the differences between local and hosted execution.
+
 ## 0.16.0
 
 After write-eval, choose where to run the sealed package: local Docker or the hosted InstaBox runner. For unattended commands pass `--env docker` or `--env instabox` explicitly. A run without a selection exits 2 with both options and starts nothing. Fixture proofs still run locally.

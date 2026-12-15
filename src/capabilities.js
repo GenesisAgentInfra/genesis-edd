@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT, readJSON } from './project.js';
+import { eventProblem } from './external-events.js';
 import { localCatalog, supportsBrowserRoute, supportsRoute } from './catalog.js';
 import { hostedCompatibility, hostedService, runnerTools } from './instabox.js';
 
@@ -27,7 +28,7 @@ export function readCloudCatalog(data) {
     const entry = { kind: v.kind, routes_sha256: v.routes_sha256 };
     for (const [field, re] of Object.entries({
       routes: signatures, interfaces: /^(http|mcp|browser)$/, collections: label, operations: label,
-      evidence: /^(requests|state)$/, events: label, compatible_client_routes_sha256: sha,
+      evidence: /^(requests|state|external_events)$/, events: label, compatible_client_routes_sha256: sha,
     })) {
       if (!Array.isArray(v[field]) || !v[field].every((value) => matches(re, value))) return invalid;
       entry[field] = v[field];
@@ -522,6 +523,27 @@ function assessStages(kit, scenarios, journey, local, cloud, requireKit, pending
   }
   const localGaps = [...services].filter((key) => own(local.services, key)?.hosted_only)
     .map((service) => ({ service, reason: 'local protocol is a placeholder that requires a hosted sandbox' }));
+  const eventError = eventProblem(journey.external_events, journey.services);
+  if (eventError) gap(null, eventError);
+  for (const event of eventError ? [] : list(journey.external_events)) {
+    const { when, action, observe, before } = event;
+    for (const op of [when, action, observe, ...before]) {
+      const service = op.service;
+      const route = op.method + ' ' + op.path.replace(/\{(?:response|body)\.[^/]+?\}/g, 'bound');
+      const entry = own(local.services, service);
+      if (!entry || !supportsRoute(entry.routes, route)) gap(null, 'unsupported external event route', { service, route });
+      if (plan?.status === 'checked') {
+        const remote = own(plan.services, service);
+        if (remote?.kind !== 'twin' || !remote.events?.includes('after_request') ||
+            !remote.evidence?.includes('external_events') || !supportsRoute(remote.routes, route)) {
+          plan.gaps.push({ service, reason: 'hosted external action or receipt unavailable' });
+        }
+      }
+    }
+    if (when.service !== action.service) {
+      localGaps.push({ service: when.service, reason: 'cross-service external actions require hosted twins' });
+    }
+  }
   if (plan && (plan.gaps.length || (plan.status === 'checked' && gaps.length))) plan.status = 'blocked';
   const live = liveBrowserNeeds(journey);
   return { ...(live.length ? { live_browser: { access: 'unverified', hosted: screen ? 'requires_session' : 'unsupported' } } : {}),

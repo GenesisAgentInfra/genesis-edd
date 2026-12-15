@@ -1,3 +1,5 @@
+import { MODEL_PROVIDER_ENV } from './model-access.js';
+import { eventProblem } from './external-events.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +64,9 @@ export function hostedCompatibility(kit, names, environment) {
         issue('has an unreadable seed.');
         continue;
       }
-      if (seed && Object.keys(seed).some((key) => key !== 'collections')) issue('needs a seed with collections only.');
+      if (seed && Object.keys(seed).some((key) => !['collections','events'].includes(key))) issue('needs a seed with collections only or declared external events.');
+      if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => twins.has(n)), { provider: true }) ||
+          seed.events.some((rule) => rule.when.service !== service))) issue('has invalid or unsupported external events.');
       const collections = { ...config.collections, ...seed?.collections };
       for (const [name, items] of Object.entries(collections)) {
         if (!Object.hasOwn(shipped.collections, name)) issue('uses a collection absent from the shipped definition.');
@@ -115,7 +119,7 @@ export function runnerTools() {
 }
 
 // Only transform the portable copy. Keep the kit and original checks intact.
-export function stageInstaBox(task, { screen = false } = {}) {
+export function stageInstaBox(task, { screen = false, modelProvider } = {}) {
   const dir = path.join(task, 'environment');
   const file = path.join(dir, 'docker-compose.yaml');
   if (!existsSync(file)) throw new Error('The hosted runner needs a generated Compose task.');
@@ -138,7 +142,9 @@ export function stageInstaBox(task, { screen = false } = {}) {
     }
     if (hosted.has(name)) {
       const seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
-      if (Object.keys(seed).some((key) => key !== 'collections')) throw new Error('Hosted seeds must contain collections only.');
+      if (Object.keys(seed).some((key) => key !== 'collections' && !(key === 'events' && twins.has(name)))) {
+        throw new Error('Hosted seeds must contain collections only or validated twin events.');
+      }
     }
     hosts[name] = name === loopback ? '127.0.0.1' : '127.0.0.' + (Object.keys(hosts).length+2);
     delete doc.services[name];
@@ -156,7 +162,20 @@ export function stageInstaBox(task, { screen = false } = {}) {
     main.extra_hosts = hosts;
     if (!doc.networks?.default?.internal) throw new Error('Hosted stand-ins require a sealed network.');
   } else if (main.network_mode !== 'none') throw new Error('Hosted tasks must disable public networking.');
-  if (names.length || screen) main.volumes = ['./.edd-receipts:/evidence/services:ro', './.edd-bus:/opt/edd-bus:ro'];
+  if (modelProvider !== undefined) {
+    if (typeof modelProvider !== 'string' || !Object.hasOwn(MODEL_PROVIDER_ENV, modelProvider) || screen) throw new Error('Unsupported hosted model configuration.');
+    const variable = MODEL_PROVIDER_ENV[modelProvider];
+    const base = modelProvider === 'openai' ? 'OPENAI_BASE_URL' : 'ANTHROPIC_BASE_URL';
+    main.environment ??= {};
+    if (Array.isArray(main.environment) || typeof main.environment !== 'object'
+        || [base, variable, ...(modelProvider === 'openai' ? ['OPENAI_API_BASE'] : ['ANTHROPIC_AUTH_TOKEN'])]
+          .some((key) => Object.hasOwn(main.environment, key))) {
+      throw new Error('Existing provider configuration conflicts with hosted model access. Keep the project route or explicitly resolve it before running.');
+    }
+    main.environment[variable] = 'genesis-vm-only';
+    main.environment[base] = 'http://127.0.0.1:18127' + (modelProvider === 'openai' ? '/v1' : '');
+  }
+  if (names.length || screen || modelProvider) main.volumes = ['./.edd-receipts:/evidence/services:ro', './.edd-bus:/opt/edd-bus:ro'];
   main.stop_grace_period ??= '0s';
   writeFileSync(file, stringify(doc, { lineWidth: 0 }));
   return hosts;
@@ -164,11 +183,14 @@ export function stageInstaBox(task, { screen = false } = {}) {
 
 export function hostedCall(item, target, logs, options, steps) {
   const attempts = options.attempts ?? 1;
+  const access = options.modelAccess;
   const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
     ...(options.browserOrigin ? { browser_origin: options.browserOrigin } : {}),
+    ...(access ? { model_provider: access.provider } : {}),
     hosted_required: Object.keys(item.hosts).filter((name) => hosted.has(name)) };
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,
-    command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args)],
+    command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args),
+      ...(access ? [JSON.stringify({ source: access.source, repo: options.modelRepo, node: process.execPath })] : [])],
     env: {}, unset: options.withheld ?? [] };
 }

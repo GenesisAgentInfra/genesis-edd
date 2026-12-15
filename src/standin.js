@@ -8,7 +8,7 @@ export function standinServer() {
   const assets = path.join(ROOT, 'skills/write-eval/assets');
   const engine = readFileSync(path.join(assets, 'standin.py'), 'utf8');
   const modules = path.join(assets, 'protocols');
-  const parts = ['PROTOCOLS = {}'];
+  const parts = [readFileSync(path.join(assets, 'local_events.py'), 'utf8'), 'local_events = LocalEvents', 'PROTOCOLS = {}'];
   for (const file of readdirSync(modules).filter((name) => name.endsWith('.py')).sort()) {
     const name = path.basename(file, '.py');
     if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error('Invalid protocol module name');

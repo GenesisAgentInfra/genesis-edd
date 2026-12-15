@@ -35,7 +35,13 @@ sys.path.insert(0, sys.argv[1])
 import standin
 from checks import contains_record, returned_item
 job = json.load(sys.stdin)
-services = {k: standin.Service(standin.merge(v)) for k, v in job['services'].items()}
+# The lookup probe tests the starting collections. Its sample reads must
+# never schedule the live provider's one-shot actions.
+services = {}
+for name, files in job["services"].items():
+    config = standin.merge(files)
+    config.pop("events", None)
+    services[name] = standin.Service(config)
 results = []
 for r in job['requests']:
     service = services[r['service']]

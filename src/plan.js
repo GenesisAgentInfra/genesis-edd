@@ -1,3 +1,4 @@
+import { eventProblem, eventSeed } from './external-events.js';
 // eval plan: what the lead hands on once the kit and the packages are laid
 // out. The kit gets the shipped stand-in config of each service the Spec's
 // EVIDENCE names; each package gets its Compose file from the kit's stand-in
@@ -17,7 +18,7 @@ import { hostedCompatibility } from './instabox.js';
 import { liveBrowserNeeds } from './capabilities.js';
 import { bindingProblem, bindFixtureKeys } from './bindings.js';
 import { checkLookups, lookupProblem } from './lookups.js';
-import { ROOT, digest, readJSON } from './project.js';
+import { ROOT, digest, localPath, readJSON } from './project.js';
 import {
   TEMPLATE_MARK, inspectStages, requiresBrowser, isLive, liveBrowserProblem, workflowPackageProblem, eddDirectory, expandRecipe, findScenario,
   instructionForm, kitDirectory, packageSteps, readCases, requireSpec, requiresObservation, reviewFile, sealedCompose, thenKey,
@@ -676,6 +677,8 @@ export function planEval(repo, name, { groupSize } = {}) {
     const problem = liveBrowserProblem(kit, item.checks);
     if (problem) errors.push(`${item.id}: ${problem}`);
     const shared = item.checks.journey_case;
+    const eventError = eventProblem(shared?.external_events, shared?.services);
+    if (eventError) { errors.push(eventError); continue; }
     if (workflow || item.checks.capability_version || shared?.stages !== undefined || requiresBrowser(handoff.handoff)) {
       if (!shared || typeof shared.instruction !== 'string' || !Array.isArray(shared.services ?? [])) {
         errors.push('Invalid or missing shared case for stage bindings.');
@@ -709,7 +712,20 @@ export function planEval(repo, name, { groupSize } = {}) {
   if (hasLive) warnings.push('Generated Compose files stay sealed. Live access requires a separately configured environment and user consent. Project-owned Compose files are preserved.');
   else if (!standins.length) warnings.push('The kit has no stand-in configs under .genesis/edd/harness/standins/: main runs without network access.');
   if (!existsSync(path.join(kit, 'environment/Dockerfile'))) warnings.push('The kit has no environment/Dockerfile, which the Compose files build main from.');
-  const record = existsSync(path.join(kit, 'environment/record.py'));
+  const adapter = adapterOf(kit, harness);
+  // An existing launcher can depend on the bundled recorder even when a
+  // clean checkout omits it. Install it before deriving mounts and briefs.
+  // A project with no recorder invocation keeps its existing behavior.
+  const recorder = path.join(kit, 'environment/record.py');
+  if (!existsSync(recorder) && adapter?.text.split('\n').some((line) =>
+    !line.trimStart().startsWith('#') &&
+    /(?:^|[\s"'])\/opt\/record\.py(?:["']?\s*,\s*["']|\s+)--evidence(?:["']?\s*,\s*["']|[=\s]+)\/evidence\/replies(?=$|[\s"'])/.test(line))) {
+    const target = localPath(repo, path.relative(repo, recorder));
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(path.join(ASSETS, 'record.py'), target, constants.COPYFILE_EXCL);
+    head.recorder_installed = relative(repo, target);
+  }
+  const record = existsSync(recorder);
   const contract = existsSync(path.join(repo, 'runtime-contract.md')) ? path.join(repo, 'runtime-contract.md') : null;
   const notes = [];
   const note = (file, text) => { if (writeNote(file, text)) notes.push(relative(repo, file)); };
@@ -729,7 +745,11 @@ export function planEval(repo, name, { groupSize } = {}) {
     if (own === null || own === sealedCompose || own.startsWith(`${MARK}\n`)) {
       write('environment/docker-compose.yaml', compose);
       for (const { name: service } of standins) {
-        if (!existsSync(path.join(item.directory, 'environment/standins', `${service}.json`))) write(`environment/standins/${service}.json`, '{}\n');
+        const filename = 'environment/standins/' + service + '.json';
+        if (!existsSync(path.join(item.directory, filename))) {
+          const seed = eventSeed({}, item.checks.journey_case?.external_events, service);
+          write(filename, JSON.stringify(seed, null, 2) + '\n');
+        }
       }
     } else kept.push('environment/docker-compose.yaml');
     if (item.checks.schema_version === '1.2' && readText(path.join(item.directory, 'tests/test.sh'))?.includes(TEMPLATE_MARK)) {
@@ -767,7 +787,6 @@ export function planEval(repo, name, { groupSize } = {}) {
     }
   }
   if (!groups.length) warnings.push('No package of checks.json 1.2 has a scenario, so no brief is written.');
-  const adapter = adapterOf(kit, harness);
   const form = instructionForm(kit);
   if (form.problem) warnings.push(`${form.problem}: eval sync checks no instruction line until it is one.`);
   const facts = { name, repo, spec: handoff.id, count: groups.length, standins, record, contract, rules: ruleTable(warnings), updates: standinRules(warnings), adapter, terms: specTerms(handoff.handoff) };
@@ -1071,11 +1090,15 @@ function matcherRequest(services, matcher) {
   const route = request.route;
   for (const [field, condition] of Object.entries(where).filter(([key]) => key.startsWith('response.'))) {
     const value = wanted(condition);
-    if (value === undefined || !route) continue;
+    // Existence of a generated response field says nothing about its
+    // value on input. Only explicit values can be mapped back into a write.
+    if (value === undefined || !route || condition?.present === true) continue;
     const answered = field.slice('response.'.length);
     const template = Array.isArray(route.sequence) ? route.sequence[0]?.body : route.body;
     const leaf = template === undefined ? undefined : answered.split('.').reduce((node, key) => (isRecord(node) || Array.isArray(node) ? node[key] : undefined), template);
     const ref = typeof leaf === 'string' ? leaf.match(/^\{([\w.]+)\}$/)?.[1] : null;
+    if (route.action === 'update' && answered === (route.key ?? 'id') &&
+        request.path.split('/').some((segment) => segment === encodeURIComponent(String(value)))) continue;
     if (ref === 'id' && route.action === 'create') setPath(request.body ??= {}, route.key ?? 'id', value);
     else if (ref && ref !== 'id') setRef(request, ref, value);
     else if (template === undefined && ['create', 'update'].includes(route.action)) setPath(request.body ??= {}, answered, value);
@@ -1365,7 +1388,46 @@ function sent(entry, request) {
 // replies, as the fixture would in main, then judges the checks on that
 // evidence with the shipped checks.py: { results: { id: [result, evidence] } }
 // or { error }.
-const SIMULATE = `
+const FOLLOW = `import re, time, urllib.parse
+followed = set()
+def matches(expected, actual):
+    if type(expected) is not type(actual):
+        return False
+    if isinstance(expected, dict):
+        return all(k in actual and matches(v, actual[k]) for k, v in expected.items())
+    if isinstance(expected, list):
+        return len(expected) == len(actual) and all(map(matches, expected, actual))
+    return expected == actual
+
+def follow(r, status, response, deliver):
+    if status == 207 or not 200 <= status < 300:
+        return
+    for step in r.get("observe", []):
+        if step["id"] in followed or not matches(step["match"], {"body":r.get("body"),"response":response}):
+            continue
+        followed.add(step["id"])
+        op = step["read"]
+        def resolve(x):
+            if isinstance(x, list):
+                return [resolve(v) for v in x]
+            if not isinstance(x, dict):
+                return x
+            if "$ref" not in x:
+                return {k: resolve(v) for k,v in x.items()}
+            v = {"body": r.get("body"), "response": response}
+            for k in x["$ref"].split("."):
+                v = v[int(k)] if isinstance(v,list) else v[k]
+            if type(v) not in (str,int,float,bool):
+                raise ValueError("Missing trigger value")
+            return v
+        def segment(m):
+            return urllib.parse.quote(str(resolve({"$ref":m[1]})),safe="")
+        target = re.sub("[{]([^{}]+)[}]",segment,op["target"])
+        if step.get("query"):
+            target += "?" + urllib.parse.urlencode(resolve(step["query"]))
+        deliver({**resolve(op), "target":target}, step["delay_ms"])
+`;
+const SIMULATE = `${FOLLOW}
 import json, sys
 from datetime import datetime, timedelta, timezone
 from itertools import count
@@ -1377,10 +1439,15 @@ epoch, ticks = datetime.now(timezone.utc), count()
 standin.now = lambda: (epoch + timedelta(milliseconds=next(ticks))).isoformat(timespec="milliseconds")
 job = json.load(open(sys.argv[2], encoding="utf-8"))
 root = job["evidence"]
-services = {name: standin.Service(standin.merge(configs), f"{root}/services/{name}.jsonl", f"{root}/services/{name}.state.json") for name, configs in job["services"].items()}
+services = standin.scenario(job["services"], f"{root}/services")
 def send(r):
     raw = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else b""
-    services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
+    status, reply, _ = services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
+    def deliver(req, delay):
+        if services[r["service"]].events:
+            services[r["service"]].events.flush()
+        send(req)
+    follow(r, status, reply, deliver)
 for r in job["requests"]:
     send(r)
 for i, record in enumerate(job["replies"], 1):
@@ -1427,9 +1494,32 @@ for line in sys.stdin:
         urllib.request.urlopen(request, timeout=10).read()
     except urllib.error.HTTPError as error:
         error.read()`;
+
+// Only positive controls perform this extra read automatically. The agent
+// receives neither this script nor the event plan.
+const FOLLOW_SEND = FOLLOW + `
+import json, os, sys, urllib.error, urllib.request
+def send(r, delay=0):
+    if delay:
+        time.sleep(delay / 1000)
+    data = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else None
+    request = urllib.request.Request(os.environ[r["url_env"]].rstrip("/") + r["target"], data=data, method=r["method"])
+    for name, value in r["headers"].items():
+        request.add_header(name, value.replace(r["token"], os.environ.get(r["token_env"], r["token"])))
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        error.read()
+        return
+    if r.get("observe"):
+        follow(r, response.status, json.loads(raw) if raw else None, send)
+for line in sys.stdin:
+    if line.strip():
+        send(json.loads(line))`;
 function sendRequests(requests) {
   if (!requests.length) return [];
-  return [`python3 -c ${quoted(SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS'];
+  return [`python3 -c ${quoted(requests.some((r) => r.observe) ? FOLLOW_SEND : SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS'];
 }
 
 function fixtureScript(requests, replies) {
@@ -1620,6 +1710,8 @@ export function generateFixture(repo, name, directory) {
   let checks;
   try { checks = readJSON(path.join(directory, 'tests/checks.json')); } catch { return skip('tests/checks.json cannot be read'); }
   if (!isRecord(checks) || checks.schema_version !== '1.2') return skip('the package is not in checks.json 1.2');
+  const eventError = eventProblem(checks.journey_case?.external_events, checks.journey_case?.services);
+  if (eventError) return skip(eventError);
   const gating = list(checks.checks).filter((check) => isRecord(check) && check.role === 'gating' && typeof check.id === 'string');
   if (!gating.some((check) => isRecord(check.rule))) return skip('no gating check has a rule yet');
   if (packageSteps(directory).length) return skip('the package has steps, where a fixture is one script per step, which the author writes');
@@ -1784,7 +1876,17 @@ export function generateFixture(repo, name, directory) {
   };
   // A check whose part is not written yet waits, apart from the problems.
   const waiting = gating.filter((check) => check.rule === undefined && check.recipe === undefined).map((check) => check.id);
-  for (const check of gating.filter((entry) => !waiting.includes(entry.id))) {
+  // A human may judge the meaning of a required write. Keep its structured
+  // observation in the positive sample without promoting it to a verdict.
+  const protectedWrites = list(checks.journey_case?.external_events).flatMap((event) => event.before);
+  const requiredObservation = (rule) => isRecord(rule) && (
+    (rule.type === 'effect' && protectedWrites.some((op) => op.service === rule.service &&
+       op.method === rule.method && (op.path === rule.path || routePattern(rule.path).test(op.path)))) ||
+    (['any', 'all'].includes(rule.type) && list(rule.rules).some(requiredObservation)));
+  const samples = protectedWrites.length ? list(checks.journey).flatMap((step) => list(step?.manual))
+    .filter((line) => requiredObservation(line?.observation))
+    .map((line) => ({ id: line.check, rule: line.observation })) : [];
+  for (const check of [...gating.filter((entry) => !waiting.includes(entry.id)), ...samples]) {
     satisfy(check.rule, check, (reason, stagedUpdate) => {
       if (stagedUpdate) pendingUpdates.push({ check: check.id, reason, stagedUpdate });
       else unsatisfied.push({ check: check.id, reason });
@@ -1868,11 +1970,29 @@ export function generateFixture(repo, name, directory) {
         continue;
       }
     }
-    if (state && ['PATCH', 'PUT'].includes(row.method) && staged.some((r) => r.url_env === row.url_env &&
-        r.method === row.method && r.target === row.target)) requests.splice(i, 1);
+    if (state && ['PATCH', 'PUT'].includes(row.method) &&
+        (staged.some((r) => r.url_env === row.url_env && r.method === row.method && r.target === row.target) ||
+         requests.some((r) => effects.has(r) && isDeepStrictEqual(r, row)))) requests.splice(i, 1);
   }
   const issued = groups.flat();
   const ordered = [...first.filter((request) => !issued.some((other) => isDeepStrictEqual(other, request))), ...requests];
+  for (const event of checks.journey_case?.external_events ?? []) {
+    const { when, observe } = event;
+    // The first request to a route may concern a different subject. Select
+    // the triggering request only after its response is available.
+    const triggers = [...ordered, ...replies.flatMap((slot) => slot.requests ?? [])].filter((r) =>
+      r.service === when.service && r.method === when.method && r.target.split('?')[0] === when.path);
+    const entry = services.get(observe.service);
+    if (!triggers.length || !entry) {
+      unsatisfied.push({ check: event.check, reason: 'Positive control needs the external trigger request and a configured observation service.' });
+      continue;
+    }
+    const read = sent(entry, { method: observe.method, path: observe.path, query: {}, body: observe.body });
+    const match = { body: when.body, response: when.response };
+    for (const trigger of new Set(triggers)) {
+      (trigger.observe ??= []).push({ id: event.id, match, read, query: observe.query, delay_ms: event.delay_ms ?? 0 });
+    }
+  }
   const records = replies.map((slot) => ({ ...(slot.requests ? { requests: slot.requests } : {}), stdout: slot.json ? JSON.stringify(slot.json) : String(slot.stdout ?? ''), stderr: String(slot.stderr ?? ''),
     exit_status: Number.isInteger(slot.exit_status) ? slot.exit_status : 0,
     ...(slot.stdin_json ? { stdin: JSON.stringify(slot.stdin_json) } : Object.hasOwn(slot, 'stdin') ? { stdin: String(slot.stdin) } : {}) }));
