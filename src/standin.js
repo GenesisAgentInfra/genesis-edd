@@ -8,6 +8,7 @@ import { ROOT } from './project.js';
 // The service, channel, human actor and boundaries must all be known up front.
 export function eventProblem(service, events, seed, journey) {
   if (events === undefined) return null;
+  if (journey?.external_events?.length) return 'Choose either scheduled Slack replies or request-triggered external events for a journey.';
   if (service !== 'slack' || !Array.isArray(events) || !journey || typeof journey.instruction !== 'string') return 'Only a shared journey can schedule events.slack as a list.';
   const records = journey.instruction.split('\n').filter((line) => line.trim()).length;
   const keys = ['type', 'parentRecord', 'afterRecord', 'channel', 'user', 'text', 'ts'];
@@ -29,7 +30,7 @@ export function standinServer() {
   const assets = path.join(ROOT, 'skills/write-eval/assets');
   const engine = readFileSync(path.join(assets, 'standin.py'), 'utf8');
   const modules = path.join(assets, 'protocols');
-  const parts = ['PROTOCOLS = {}'];
+  const parts = [readFileSync(path.join(assets, 'local_events.py'), 'utf8'), 'local_events = LocalEvents', 'PROTOCOLS = {}'];
   for (const file of readdirSync(modules).filter((name) => name.endsWith('.py')).sort()) {
     const name = path.basename(file, '.py');
     if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error('Invalid protocol module name');

@@ -6,6 +6,7 @@ import {
   checksConfirmation, eddDirectory, kitDirectory, kitSettings, legacyPackages, manualLines, unnamedMessage, unnamedPackages, unpackagedScenarios, validateEval,
 } from './eval.js';
 import { reviewEval } from './confirm.js';
+import { inspectEnvironment } from './eval-environment.js';
 import {
   acceptedBudgetFacts, acceptedHolding, budgetLimits, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
   referenceCandidate, restoreHint, runTools, sameCode, sameCodeResults, undecidedLive, usableRun, withHostNote,
@@ -52,6 +53,33 @@ const clean = (gap) => {
 const thrown = (error, layer) => (Array.isArray(error?.gaps) && error.gaps.length ? error.gaps.map(clean)
   : [{ code: error?.code ? String(error.code).toLowerCase() : 'unreadable', kind: 'technical', owner: 'agent', layer, message: error?.message ?? String(error) }]);
 const nonEmpty = (entries) => Array.isArray(entries) ? entries.length > 0 : isRecord(entries) ? Object.keys(entries).length > 0 : Boolean(entries);
+
+// Revalidate a saved design against the current Spec and kit without selecting
+// a provider. Keep case content and project-supplied status out of the report.
+function savedDesign(repo, name, records, source, draft) {
+  if (!records || !source || !existsSync(path.join(records, 'design.json'))) return null;
+  try {
+    const { spec, browser, gaps, evidence, choice, input_plan } = inspectEnvironment(repo, name, { draft });
+    if (spec !== source) return null;
+    return {
+      file: `.genesis/edd/${name}/design.json`, spec, draft, executable: false, evidence,
+      status: gaps.length ? 'environment_pending' : 'design',
+      ...(input_plan?.length ? { input_plan: input_plan.map(({ slot, record, status, type }) =>
+        ({ slot, record, status, ...(type ? { type } : {}) })) } : {}),
+      gaps: gaps.map(({ scenario, service, slot, scope, reason, origin, route }) => ({
+        scenario, service, slot, scope, reason,
+        ...(route && !origin ? { needs: 'Provide the required HTML page for this GET request.' } : {}),
+      })),
+      browser: browser.map(({ service, binding, access, transport, recording_required, next }) =>
+        ({ service, binding, access, transport, recording_required, needs: next })),
+      ...(gaps.length ? { choice } : {}),
+    };
+  } catch (error) {
+    if (error?.code === 'RUNTIME_INSIDE_PROJECT') throw error;
+    // An invalid or stale design cannot change the available workflow.
+    return null;
+  }
+}
 
 // What the project, the change and its records say now, layer by layer, and
 // every action the CLI would take now: who takes it, the rules it is about,
@@ -111,6 +139,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
       try {
         const validation = validateSpec(repo, name);
         draft = { valid: validation.valid, ready_for_export: validation.ready_for_eval_design, errors: validation.errors ?? [], blockers: validation.blockers ?? [],
+          ...(validation.workflow && { workflow_version: validation.workflow.version }),
           excluded: validation.excluded ?? [], map_differs: validation.map_differs ?? [], gaps: (validation.gaps ?? []).map(clean), warnings: validation.warnings ?? [] };
         specGaps.push(...draft.gaps);
       } catch (error) {
@@ -335,6 +364,8 @@ export function workflowStatus(repo, name, backend = 'docker') {
   const specCodes = codes(specGaps);
   const exportBlocked = handoff ? [] : specCodes.filter((entry) => entry !== 'handoff_missing');
   const endsLoop = running && !status?.accepted;
+  const ordered = handoff?.handoff.workflow || draft?.workflow_version;
+  const author = ordered ? cmd('eval', 'new', '--journey', '--case-brief') : cmd('eval', 'new');
   if (!exists) {
     action(cmd('spec', 'new'), { satisfies: [], needs: [] });
     action([...cmd('spec', 'import'), '--handoff', '<file>'], { satisfies: ['frozen_spec'] });
@@ -349,10 +380,10 @@ export function workflowStatus(repo, name, backend = 'docker') {
   }
   if (exists && evals) {
     if (handoff && unpackaged.length) {
-      action(cmd('eval', 'new'), { satisfies: [], effect: editingEndsLoop ? 'ends_loop' : null, scenarios: unpackaged.length,
+      action(author, { satisfies: [], effect: ordered ? null : editingEndsLoop ? 'ends_loop' : null, scenarios: unpackaged.length,
         blocked_by: needsVerify ? ['runtime_verification_required'] : !cases.length && requiresPreparation(repo, name) ? ['runtime_missing'] : [] });
     }
-    if (!handoff && draft?.valid) action([...cmd('eval', 'new'), '--draft'], { satisfies: [], note: 'packages bound to a draft can be validated and proved, not confirmed, baselined or run' });
+    if (!handoff && draft?.valid && (!ordered || draft.ready_for_export)) action([...author, '--draft'], { satisfies: [], note: 'packages bound to a draft can be validated and proved, not confirmed, baselined or run' });
     if (handoff && (packages.stale.length || packages.draft_bound.length)) {
       action(cmd('eval', 'rebind'), { satisfies: ['frozen_spec'], effect: editingEndsLoop ? 'ends_loop' : null, cases: [...new Set([...packages.stale, ...packages.draft_bound])] });
     }
@@ -627,7 +658,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
     why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in the selected environment).',
     options: [
       { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
-      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: needsRuntime ? cmd(parallelEligible ? 'prepare' : 'inspect') : parallelEligible ? cmd('parallel', 'start') : needsVerify ? verify : cmd('eval', 'new'),
+      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: needsRuntime ? cmd(parallelEligible ? 'prepare' : 'inspect') : parallelEligible ? cmd('parallel', 'start') : needsVerify ? verify : author,
         ...(needsVerify ? { needs: 'separate local execution approval and safe JSON input, or an explicit deferral' } : {}) }] : []),
     ],
   } : null;
@@ -693,6 +724,30 @@ export function workflowStatus(repo, name, backend = 'docker') {
     }
   }
   const continuation = workflowContinuation({ layers, gaps, actions, suggestion });
+  // A design can guide the eval option, but never chooses a path, starts a
+  // provider check or replaces a package, confirmation or active workflow.
+  const canResume = continuation.reason === 'path' || (continuation.reason === 'spec_authoring' && !cases.length && !running && !lock);
+  const design = canResume ? savedDesign(repo, name, records, handoff?.id ?? evals?.draft?.id, !handoff) : null;
+  if (design) layers.design = design;
+  const evalOption = design && pathChoice?.options.find((entry) => entry.path === 'eval');
+  if (evalOption) {
+    const pending = design.status === 'environment_pending';
+    const note = pending
+      ? 'Reuse the saved eval design. Resolve the gaps in layers.design and check only the backend the user selects.'
+      : 'Reuse the saved eval design to prepare the journey package. Proof and review are still required.';
+    const command = pending ? cmd('eval', 'environment') : cmd('eval', 'new', '--journey', '--case-file', design.file);
+    if (parallelEligible) {
+      // The coordinator still starts both workers. Only B gets design guidance.
+      design.evaluator = { role: 'B', command, note };
+    } else if (!needsVerify && !requiresPreparation(repo, name)) {
+      evalOption.command = command;
+      const authoring = actions.find((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new');
+      authoring.command = command;
+      authoring.note = note;
+      pathChoice.why = note;
+      continuation.message = `Use the user’s chosen path or ask if undecided. ${note}`;
+    }
+  }
   return { schema: 'genesis-edd.workflow-status/1', change: name, continuation,
     suggestion: continuationSuggestion(continuation, actions, suggestion),
     layers, gaps, must_show: mustShow, actions, rules: RULES };

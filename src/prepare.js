@@ -9,6 +9,8 @@ import { lockFiles, pythonFiles, prepareRuntime, runtimeDigest, unboundEnv, vali
 import { catalogProvider, mockCatalog, runtimeStandins, standinImage } from './mock-catalog.js';
 import { composeText } from './compose.js';
 import { eventProblem } from './standin.js';
+import { eventSeed } from './external-events.js';
+import { isDeepStrictEqual } from 'node:util';
 import { refreshPlan } from './runtime-refresh.js';
 
 const format = 'genesis.runtime/1';
@@ -266,7 +268,8 @@ function validSeed(file, service, journey) {
   const seed = json(file);
   const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
   return record(seed) && Object.keys(seed).every((key) => key === 'collections' || key === 'events')
-    && !eventProblem(service, seed.events, seed.collections, journey)
+    && (journey?.external_events?.length ? isDeepStrictEqual(seed, eventSeed(seed, journey.external_events, service))
+      : !eventProblem(service, seed.events, seed.collections, journey))
     && (!('collections' in seed) || (record(seed.collections) && Object.values(seed.collections).every(Array.isArray)));
 }
 

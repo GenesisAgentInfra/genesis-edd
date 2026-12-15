@@ -1,3 +1,4 @@
+import { eventProblem, eventSeed, protectedRoutes } from './external-events.js';
 // eval plan: what the lead hands on once the kit and the packages are laid
 // out. Use the prepared providers, or fill legacy kits from the Spec's
 // EVIDENCE. Each package gets its Compose file from the kit's stand-in
@@ -7,19 +8,25 @@
 // files, the notes it generates (PROJECT.md, Task.md) and the fixture it
 // writes from the rules once there are rules.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { replaySeedProblems } from './web-replay.js';
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { hostedCompatibility } from './instabox.js';
+import { liveBrowserNeeds } from './capabilities.js';
+import { bindingProblem, bindFixtureKeys } from './bindings.js';
+import { checkLookups, lookupProblem } from './lookups.js';
+import { ROOT, digest, localPath, readJSON } from './project.js';
 import { acrossAttempts, compareAttempts } from './stability.js';
 import { MARK, composeText, providerOrigin } from './compose.js';
 export { composeText } from './compose.js';
 import { catalogProvider, mockCatalog, runtimeStandins } from './mock-catalog.js';
 import { runtimeAgent, runtimeProblem } from './runtime-harness.js';
-import { ROOT, digest, readJSON } from './project.js';
 import { changeRuntime, checkKitRuntime } from './prepare.js';
 import {
-  TEMPLATE_MARK, eddDirectory, expandRecipe, findScenario, instructionForm, kitDirectory, packageSteps, readCases, requireSpec, reviewFile, sealedCompose, thenKey,
+  TEMPLATE_MARK, inspectStages, requiresBrowser, isLive, liveBrowserProblem, workflowPackageProblem, eddDirectory, expandRecipe, findScenario,
+  instructionForm, kitDirectory, packageSteps, readCases, requireSpec, requiresObservation, reviewFile, sealedCompose, thenKey,
 } from './eval.js';
 
 // The first line of a note plan wrote (the kit's PROJECT.md, a package's
@@ -98,7 +105,9 @@ function kitStandins(kit, warnings) {
 function scenariosOf(handoff, checks) {
   const gating = list(checks.checks).filter((check) => isRecord(check) && check.role === 'gating');
   return (Array.isArray(checks.journey) ? checks.journey : [checks.scenario]).filter(isRecord).map((entry) => {
-    const found = findScenario(handoff, entry.requirement, entry.name)?.scenario ?? null;
+    const match = findScenario(handoff, entry.requirement, entry.name);
+    const found = match?.scenario ?? null;
+    const statement = typeof match?.requirement.statement === 'string' ? match.requirement.statement.trim() : '';
     const manual = new Map(list(entry.manual).filter(isRecord).map((line) => [thenKey(String(line.then ?? '')), line.reason]));
     const lines = list(found?.then).map((text, at) => {
       const key = thenKey(String(text));
@@ -107,20 +116,21 @@ function scenariosOf(handoff, checks) {
       // The Spec's EVIDENCE marker: a service, human, or reply with the paths of the reply's fields it names.
       const marked = list(found?.evidence)[at];
       const [mark, ...fields] = typeof marked === 'string' ? marked.trim().split(/\s+/) : [];
-      const evidence = bound.map((check) => check.evidence).find((value) => typeof value === 'string') ?? mark ?? null;
-      const replyFields = bound.map((check) => check.reply_fields).find(Array.isArray) ?? (mark === 'reply' ? fields : []);
+      const evidence = mark ?? bound.map((check) => check.evidence).find((value) => typeof value === 'string') ?? null;
+      const replyFields = mark === 'reply' && fields.length ? fields : bound.map((check) => check.reply_fields).find(Array.isArray) ?? [];
       return { text, manual: manual.get(key) ?? null, checks: bound.map((check) => check.id), evidence, replyFields };
     });
-    return { requirement: entry.requirement, name: entry.name, found: Boolean(found), given: list(found?.given), when: list(found?.when), lines };
+    return { requirement: entry.requirement, statement, name: entry.name, found: Boolean(found), given: list(found?.given), when: list(found?.when), lines };
   });
 }
 
 const scenarioText = (scenarios) => scenarios.map((item, index) => [
   `### ${index + 1}. ${item.requirement}: ${item.name}`,
+  ...(item.statement ? [`REQUIREMENT ${item.statement}`] : []),
   ...(item.found ? [] : ['This scenario is not in the current Spec export.']),
   ...item.given.map((line) => `GIVEN ${line}`),
   ...item.when.map((line) => `WHEN ${line}`),
-  ...item.lines.map((line, at) => `- ${at ? 'AND' : 'THEN'} ${line.text} → ${line.checks.length ? `${line.checks.join(', ')} (evidence: ${line.evidence ?? 'not given'}${line.replyFields.length ? `; the Spec fixes the reply fields ${line.replyFields.map((field) => `stdout.json.${field}`).join(', ')}` : ''})`
+  ...item.lines.map((line, at) => `- ${at ? 'AND' : 'THEN'} ${line.text} → ${line.checks.length ? `${line.checks.join(', ')} (evidence: ${line.evidence ?? 'not given'}${line.replyFields.length ? `; reply fields ${line.replyFields.map((field) => `stdout.json.${field}`).join(', ')}` : ''})`
     : line.manual ? `judged by the user: ${line.manual}` : 'no check'}`),
 ].join('\n')).join('\n\n');
 // Each requirement of the Spec export as one line, its id and statement.
@@ -173,6 +183,25 @@ function protocolDigest(name, config) {
   });
   if (config.mcp) routes.push('POST /mcp');
   return `- ${name} records: ${collections.join('; ') || 'none'}.\n  Routes: ${[...new Set(routes)].join('; ') || 'none'}. See .genesis/edd/harness/standins/${name}.json for full recipes or custom projections.`;
+}
+
+// Count the kit rows before any package overrides, even when replanning a
+// synced journey. kitStandins already returns services in filename order.
+function kitDefaultsText(standins, shared) {
+  const bound = new Set(list(shared.services));
+  const rows = standins.filter(({ name }) => bound.has(name)).map(({ name, config }) => {
+    const collections = isRecord(config.collections) ? config.collections : {};
+    const counts = Object.keys(collections).sort().filter((key) => list(collections[key]).length)
+      .map((key) => `${key}=${collections[key].length}`);
+    return `- ${name}: ${counts.join(', ') || 'none'}`;
+  });
+  if (!rows.length) return '';
+  return `## Kit defaults (row counts for non-empty collections)
+${rows.join('\n')}
+
+Collections omitted from the package seed inherit their kit rows, even when the seed sets other collections in the same service. A supplied array replaces the whole collection. Use \`[]\` to clear a collection only when it must start empty. If only some rows conflict, keep the other required rows in the replacement array.
+Check inherited rows against the initial world and every GIVEN, including what must be absent. Report conflicts to the lead.
+`;
 }
 
 function standinText(standins, { directory, seeds, full, compact = false }) {
@@ -267,21 +296,66 @@ function partFormat(group) {
   return '{"rules": {"<check>": RULE or {"recipe": {...}}}, "manual": [], "seed": {"<service>": {"<collection>": [items]}}}';
 }
 
+// Every author needs to see which earlier stage owns a value, even if their
+// group only checks its later use. These details stay out of instruction.md.
+function workflowText(workflow) {
+  if (!workflow) return '';
+  const bullets = (items) => items.map((item) => `- ${item}`).join('\n');
+  return `## Frozen Workflow
+${workflow.objective}
+
+### Initial state
+${bullets(workflow.initial_state)}
+
+${workflow.stages.map((stage, i) => [
+    `### Stage ${i + 1} [${stage.id}] ${stage.name} (${stage.requirement})`,
+    `TRIGGER ${stage.trigger}`,
+    ...(stage.uses.length ? [`USES ${stage.uses.join(', ')}`] : []),
+    ...(stage.produces.length ? [`PRODUCES ${stage.produces.join(', ')}`] : []),
+    'EXPECTED', bullets(stage.expected),
+  ].join('\n')).join('\n\n')}
+
+### Constraints across the whole run
+${bullets(workflow.constraints)}
+
+Keep this order even when stages share a caller record. Trace each USES value back to the actual PRODUCES result. Leave generated values out of the initial world. Check constraints across all stages, even though their checks appear under the last stage.
+
+`;
+}
+
+function externalEventsText(events) {
+  if (!events?.length) return '';
+  return `
+### Frozen external events (\`journey_case.external_events\`)
+\`\`\`json
+${JSON.stringify(events, null, 2)}
+\`\`\`
+The simulator performs each \`action\` once after the first successful \`when\` match. Keep these events and their results out of caller input and initial records.
+The verifier requires a successful read after delivery. Its response at \`observe.at\` must contain the action receipt value selected by \`observe.equals\`, directly or in a list.
+Every attempt matching a \`before\` operation, including failed attempts, must follow that read. Each listed operation must succeed at least once.
+The gating check identified by \`check\` passes only if its business rule and all linked events pass. Review both together before flagging missing coverage.
+`;
+}
+
 function sharedCaseText(group) {
   const shared = group.item.checks.journey_case;
   if (!shared) return '';
-  return `## Shared business case
+  const livePages = liveBrowserNeeds(shared).length > 0;
+  return `${workflowText(group.workflow)}## Shared business case
 Caller input, already bound to this package:
 ${shared.instruction}
 
-Initial world and entity identities:
+${shared.stages ? 'Stage bindings (never send these to the program): ' + JSON.stringify(shared.stages) +
+  '\nCompare each binding with the frozen WHEN. A human review does not supply an absent event. Report a missing trigger as vacuous.' : ''}
+${shared.stages?.some((stage) => stage?.handoff?.required === true) ? 'At run time each required handoff adds an independent gate on the exact callback input, selected message, literal target, mapped content, one 2xx on the entire dedicated route, and invocation order. Author and review the ordinary checks for business acceptance, prohibited channels and resulting state alongside this gate. A handoff alone cannot prove external delivery or a human decision. Do not invent a matching rule or manually recheck a field the gate fully covers.\n' : ''}Initial world and entity identities:
 ${shared.world}
 
-Expected observable result:
+${livePages ? 'Each browser binding with an origin requires human review of the recorded visit. Do not access or seed live pages during authoring. A simulated seed cannot establish the contents of a live page. Flag unavailable prerequisites before proof. Seed only simulated services, including any separate API with the same name.\n\n' : ''}Expected observable result:
 ${shared.expected}
+${shared.lookups?.length ? 'Public lookups (not caller input): ' + JSON.stringify(shared.lookups) + '\nCheck that each required source row survives these filters and projections. Use actual public request shapes, including expansions. Never change the business conditions to fit a filter.' : ''}
 
 Every group evaluates this same run. Reuse these identities and the application's public entry point. Put discoverable facts in the service the real program reads. Name an unexercised requirement in review.
-`;
+${externalEventsText(shared.external_events)}`;
 }
 
 function partRules({ group, checks, record }) {
@@ -314,14 +388,22 @@ function fixedBrief({ name, repo, group, standins, rules, answer }) {
   const folder = relative(repo, group.item.directory);
   const part = `${folder}/parts/${group.n}.json`;
   const contracts = standinText(standins, { directory: group.item.directory, full: group.services, compact: true });
+  const authorHelp = `Generate the part with one short Python program. Use sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import binding, ref, discovered, reply, reply_rows, reply_resources, save_part, effect, no_effect, order, state, update.
+Reuse (service, route) pairs. effect(2,"books","PATCH /books/{id}",{"path.id":"B4","response.id":"B4"}) matches one or more successful calls. Add count=1 for exactly one. A count filtered by content permits extra writes of different content. When the Spec forbids extras require a second count over the entire prohibited scope, including other targets where relevant. Use None for run-wide counts. no_effect takes the same arguments except count. order(a,b) accepts two effects without counts. state("books","items","B4",{"status":"open"}) checks the final state.
+When the protocol carries a structured control in a list use a row, e.g. {"body.sections.*.controls":{"row":{"kind":"button","action":"reserve"}}}. If the control requires a nonblank string payload, add "value":{"nonblank":true} to that row. Use {"present":true} for existence alone. Do not require one exact presentation or one request per item unless the contract does. Verify the relevant business request to the correct recipient. A receipt mentioning a button is not actionable.
+Use update(2,"books","PATCH /books/{id}",{"response.id":"B4"},"status","open") to require the exact same field in the request and service response for that target. Include parent and relationship keys as needed. When that field is sufficient but the Spec permits e.g. a free-form note instead, add review="Check if another field records the change". A successful scoped update omitting the requested field then remains unknown. Wrong explicit values and missing actions still fail. For ordered writes use order(trigger, update(...)) with the complete target, request and response. If no matching write may precede the trigger, set every_then=True and scope the matcher to all relevant invocations. For allowed forms use any over complete orders. A separate target-only order can match an unrelated later write. Use this only if an exact paired update establishes the objective result. Never convert interpretation, configuration metadata, or a mention to success. For an actionable request inspect its structured controls and destination, not a keyword. For a list identifying linked resources use reply_resources(1, "stdout.json.books.*.url", [first_url, second_url]). It handles fragments and ordering. For a resource with known equivalent addresses, give its list of aliases in place of one URL. Keep literal equality only for a required exact string. For lists of records use reply_rows(1, "stdout.json.books", [{"id":"B4"},{"id":"B3"}], before={"id":"B2"}). Omit before for unordered membership. For equivalent labels pass compare={"user":"handle","region":"casefold","url":"resource_url"} to reply_rows to apply the modes to both row and before selectors. Only normalize fields whose semantics permit it. For relative order involving non-unique labels, reuse each full identity row from another check of the very same array and numbered reply. It must include a field declared for the ranking, and the peer must declare every field of that same literal row. Use reply_rows with those exact identities and a before selector. A single label shared by multiple entities cannot establish their ranks. Leave unrelated fields out. For example discovered(1, [("catalog","books",{"id":"B4"})], reply(1, {"stdout.json.id":"B4"})) emits real same-invocation read + result rules. Reuse source lists and functions across lines. save_part(path, {"rules":rules,"manual":manual,"reply_only":facts}) atomically writes standard JSON. The shipped verifier reads only the JSON.
+`;
   const common = `${sharedCaseText(group)}
 ${scenarioText(group.scenarios)}
+Read each REQUIREMENT together with its scenario. If a method, source, execution location or tool is mandatory, check the method as well as the result. Demand independent evidence from the specified step. A URL in a reply, an API lookup or unrelated footage cannot establish browser navigation. If the harness lacks this evidence, keep observable checks and report the exact gap. Never silently substitute another method or require an unstated one.
 The environment author owns all initial records in ${folder}/parts/world.json. Put all checks for this group in ${part}. Do not change the instruction, world, or the Spec.
 Use one entry per check in {"rules": {"<id>": RULE or {"recipe":{"op":"<service>.<operation>","args":{}}}}, "manual": [{"check":"<id>", "reason":"what a human must observe"}], "reply_only": {}}.
+When an action or prohibition applies to one caller input, set record on its effect or no_effect rule. Check that a matching write during a different invocation cannot satisfy the required step. Omit record for a run-wide count or prohibition.
+Check each reply path and value type against the public output contract, including manual observations. A field name alone does not specify a boolean, string, or list. When its type is unspecified, use a documented observable instead and leave interpretation to review. Never assume a URL in a reply proves a browser was used.
+When the Spec requires separate entities or continuity across calls, use a binding on stable reply keys alongside the service evidence. For example, binding("same", ref(1,"items",{"sku":"A"},"id"), ref(3,"item_id")) checks one selected row against a later reply. Use "different" between two distinct rows. Select a unique row by public fields. Try merging two keys or swapping a later key while keeping labels and totals intact. If the rules cannot reject that change, retain the partial evidence as a manual observation and name the exact comparison still needed. Never hard-code a generated ID.
 For discovery, require the service to return the source entity AND the recorded outcome in all. Use the same invocation number for the fresh read and reply. A positive destination action must match the actual subject and destination. For a required write, check its receipt together with the resulting state; data already present before the run cannot prove a write. For a prohibition use {"type":"all","rules":[TRIGGER,NO_EFFECT]} where TRIGGER is the actual business action. For a computation on caller input, use a plain string copied from that input, e.g. "reply_only":{"c2":"I returned the blue book"}. The fact must be present by the selected invocation. For a single fixed output value explicitly named in the requirement and its THEN with no GIVEN, use a reply equality and {"spec_literal":"that value"} in reply_only[id]. Do not add an unrelated service read to a fixed output. Already-human lines have no check ID: leave them out of parts/manual and record their verdict only in the review answer. To move an existing machine check to manual, use its original check ID and the observable evidence a person should inspect. For array membership or priority, use a reply condition {"row":{"id":"B4","shelf":"north"},"before":{"id":"B2"}} on the array itself. Each required item has its own rule. This accepts other items at any rank and binds all fields to the same row. Include before only for relative priority. Numeric evidence paths identify available fields; only bind an absolute position when the business requirement specifies one. Include only fields the Spec or contract fixes. When several representations can express the same progress or intent, do not require a particular field unless the Spec fixes it. If interpreting content still needs judgment, use a manual entry with "observation":RULE for the objective trigger or effect and "receipts":{"service":["body.field"]} for the content to inspect. The observation is diagnostic and the original line remains a human decision. For prohibitions, bind non-delivery to the actual triggering business action across the declared destinations. For alternatives allow each valid protocol form.
-For repeated patterns, generate the part with a short local Python program. Import once with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import discovered, reply, reply_rows, reply_resources, save_part. For a list identifying linked resources use reply_resources(1, "stdout.json.books.*.url", [first_url, second_url]). It handles fragments and ordering. For a resource with known equivalent addresses, give its list of aliases in place of one URL. Keep literal equality only for a required exact string. For lists of records use reply_rows(1, "stdout.json.books", [{"id":"B4"},{"id":"B3"}], before={"id":"B2"}). Omit before for unordered membership. For relative order involving non-unique labels, reuse each full identity row from another check of the very same array and numbered reply. It must include a field declared for the ranking, and the peer must declare every field of that same literal row. Use reply_rows with those exact identities and a before selector. A single label shared by multiple entities cannot establish their ranks. Leave unrelated fields out. For example discovered(1, [("catalog","books",{"id":"B4"})], reply(1, {"stdout.json.id":"B4"})) emits real same-invocation read + result rules. Reuse source lists and functions across lines. save_part(path, {"rules":rules,"manual":manual,"reply_only":facts}) atomically writes standard JSON. The shipped verifier reads only the JSON.
 For a multi-call requirement, use record on each request and prohibition (status any includes failed attempts). Use chain to link actual responses to later writes and replies. Assert the selected event's fields, including the actual receipt, and use state.record for cumulative state at that reply. Separate order checks can use different witnesses. Never infer key stability from one request or cause a retry for proof. For a reproducible snapshot and one send per journey, use stable with "across":"attempts" in a sealed, local, single-task case. Keep the count per trial. Two isolated trials compare fingerprints of the field for the same snapshot identified by the fields in "by".
-Rule grammar:
+${answer ? '' : authorHelp}Rule grammar:
 ${rules}
 Service protocols, operations and wire examples are in the configs; read only the ones needed by your lines:
 ${contracts}`;
@@ -329,24 +411,30 @@ ${contracts}`;
 Keep the assessment in a single part, with one rule per stated check and no extra caller actions. Save ${part} using an atomic replace, run ${CLI} eval lint-part ${name} --part ${group.n} --repo ${repo} once, fix any listed problems, and report. The lead runs the deterministic validation after both outputs exist. Do not wait for seeds or run sync on other authors' work.
 `;
   return `# Review group ${group.n}\n${common}
-First read the case, Spec and relevant service contracts. Identify the evidence needed for each line while the author writes. Read the published rules, world, join keys and service routes together with python3 ${path.join(AUTHOR_SCRIPTS, 'authoring.py')} --review-part ${part}. It waits for both atomic files. Start with the actual seed and caller events. For each GIVEN, verify which record or action satisfies it, including eligibility and exclusions. A label in the proposed world cannot establish a prerequisite. For missing or contradictory inputs mark the affected check vacuous or different and identify the conflict. Then judge each final rule once. A manual question has no pass gate. Its observation is evidence for the person. For each manual question where the person must interpret content, use ("not_observable", "what the person must verify and why"). If a machine can fully decide it, repair it or give "weaker" with the exact available fields that would decide the entire line. For an automatic gate, use "faithful" only if both directions hold. Give a counterexample for weaker, stronger, different or vacuous. A receipt selection contains only named request body paths like body.title or body.content. Service, path and status are already recorded. Never select body alone, response data, path, headers or wildcard keys. Consult an individual config only for missing details. Where a program could echo the expected answer, reuse an earlier input or modify a different subject, repair the check once. If different valid encodings or an ambiguous business trigger leave the meaning undecidable, preserve the objective evidence in manual[].observation and manual[].receipts, with the original question for human inspection. Prefer an exact machine rule wherever the outcome is observable. Do not ratify partial evidence as faithful. When the outcome is mechanically countable but its prerequisite can only be recognized by interpreting a message, retain the necessary machine rule as a manual observation and state the prerequisite that remains to judge. A verified forbidden effect is evidence against the requirement. Preserve a weaker or stronger verdict if an objective gap still remains. Do not require a particular representation where the Spec allows several.
-Finish in one short local Python call: sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import submit_review. Call submit_review(${JSON.stringify(part)}, ${JSON.stringify(answer)}, decisions, manual=overrides, note=note). In review-file order, give one explicit verdict per line, either "faithful" or a pair (verdict, explanation). For a partial check use a dictionary entry in overrides, e.g. {"c2":{"reason":"What must the reviewer assess in the actual update?","receipts":{"records":["body.note"]}}}. The helper keeps the existing objective rule as a diagnostic observation and writes the answers. Read the actual rules before judging them. Submit the review and edits together. Avoid repeated rewrites and rereads of the entire part. For a concrete repair, pass repairs={"c2": corrected_rule} to submit_review at the same time, using the original reads and the corrected result. Use reply_resources for linked resources to account for fragments. Re-evaluate the corrected rule before deciding. Report any unresolved mismatch. The lead runs sync, proof and combine on the final package.
+${kitDefaultsText(standins, group.item.checks.journey_case)}
+While the author works, map each frozen requirement, GIVEN and WHEN to the necessary facts. Inspect the public contract only for missing details. Use python3 ${path.join(AUTHOR_SCRIPTS, 'authoring.py')} --review-part ${part} once. It waits for the actual assertions and initial world, then prints the evidence for review. Check the seed, caller inputs, joined identities and literal routes. Do not edit the world or the caller.
+Judge each final line in both directions. Could an incorrect program pass, or a correct one fail? Try an echo, the wrong subject, a forbidden extra action, an early change followed by a late unrelated write, and a missing prerequisite. For a required method, cite what proves it or name the missing witness. A successful submission does not prove receipt. Only a selected control with a verified handoff proves that binding. A manual observation supplies evidence for a person and has no pass gate.
+Use one targeted repair pass. Keep every sufficient rule intact. Reuse the authored objects and fix the smallest failing predicate. For an ordered update, bind both payload and response with order(trigger, update(...)), including any review_missing fallback. If the Spec forbids premature actions, use every_then=True to catch early actions repeated later. A target-only order can match an unrelated write. Preserve valid aliases and never add requirements. If a human must interpret the content, keep the observation with the exact question. Do not expand speculative encoding combinations. Leave an unresolved mismatch explicit with a concrete counterexample.
+Submit once in review-file order with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import submit_review. Call submit_review(${JSON.stringify(part)}, ${JSON.stringify(answer)}, decisions, manual=overrides, repairs=corrections, note=note). Each decision is "faithful" or a pair (verdict, explanation). Use "not_observable" for interpretation, "vacuous" for an absent prerequisite. Use "weaker", "stronger" or "different" for remaining gaps. Recheck any repair before assigning its verdict. corrections maps check IDs to complete corrected rules. For partial evidence use overrides={"c2":{"reason":"What must be inspected?","receipts":{"records":["body.note"]}}}. Select only literal body fields. The lead runs the deterministic checks.
 `;
 }
 
 function worldBrief(repo, name, group, standins, scenarios, prepared) {
   const folder = relative(repo, group.item.directory);
-  const setup = scenarios.flatMap(({ requirement, given, when }) => [
+  const setup = scenarios.flatMap(({ requirement, statement, given, when }) => [
+    ...(statement ? [`${requirement} REQUIREMENT ${statement}`] : []),
     ...given.map((line) => `${requirement} GIVEN ${line}`),
     ...when.map((line) => `${requirement} WHEN ${line}`),
   ]);
   return `# Prepare the initial simulated world
 ${sharedCaseText(group)}
+${kitDefaultsText(standins, group.item.checks.journey_case)}
 ## Frozen prerequisites and triggers
 ${setup.join('\n')}
 
 Check each prerequisite against the actual input or service record that establishes it. Keep distinct roles separate when their conditions conflict. Preserve the kit's identifier formats and links. A later event belongs at its stated step. Report any contradiction to the lead before publication.
-You own only ${folder}/parts/world.json. It has the form {"seed":{"<service>":{"<collection>":[records]}}}. Use the kit's wire protocols and join keys below. Look up only missing nested sample fields or projections. The full configs may be large. For a required recent time, use the service's relative clock, e.g. {"$now":"-2d"} (add unit s or ms for epoch fields). Put linked content and its destination in the correct simulated source. For browser work preserve the listing, working link and original detail from the same subject. Every required choice must be unambiguous using only the public inputs supplied by the caller. Avoid seeding incidental branches or extra choices that require an omitted user input. Leave outputs and actions to the actual program. Read the service configs needed for this starting world:
+Seed only declared collections. Omit empty output-only collections with no inherited rows.
+You own only ${folder}/parts/world.json.${standins.some((s) => s.name === 'web-replay') ? ' Use replay prepare with the approved origin and digest to build this world. Never invent pages or treat replay as live. Prepare any other service data first and pass it with --base.' : ''} It has the form {"seed":{"<service>":{"<collection>":[records]}}}. Use the kit's wire protocols and join keys below. Look up only missing nested sample fields or projections. The full configs may be large. For a required recent time, use the service clock. Use {"$now":"-2d"} for ISO, {"$now":"-2d","unit":"s"} for epoch seconds, or {"$now":"-2d","unit":"ms"} for epoch milliseconds. Never put the unit inside the offset. Put linked content and its destination in the correct simulated source. For browser work preserve the listing, working link and original detail from the same subject. Every required choice must be unambiguous using only the public inputs supplied by the caller. Avoid seeding incidental branches or extra choices that require an omitted user input. Leave outputs and actions to the actual program. Read the service configs needed for this starting world:
 ${standins.some(({ name }) => name === 'slack') ? 'For a human reply to a dynamically created Slack thread in local Docker, include a sibling of seed, e.g. "events":{"slack":[{"type":"thread_reply","parentRecord":1,"afterRecord":1,"channel":"C1","user":"U1","text":"approved","ts":"1800000000.000001"}]}. Seed the channel, human user and empty messages. Use the case’s actual logical timestamps and ordered record boundaries. The parent is the sole successful top-level chat.postMessage in that channel during parentRecord. Never preselect its ts or post on behalf of a human.' : ''}
 ${standins.map(({ name, config }) => protocolDigest(name, config)).join('\n')}
 ${prepared ? 'Use the frozen runtime below.' : 'The public launch contract is runtime-contract.md when present.'} Write the world in an atomic replace and check it with ${CLI} eval lint-part ${name} --part world --repo ${repo}. Report the sources and destinations prepared. In a short Python program, import with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import sample, save_part. sample(service, collection, *fields) reads only those named defaults from the kit example. Set the new identities, relationships and all case-specific fields explicitly. Reuse one constructor for similar records and save_part(path, {"seed":seed}), including "events" alongside "seed" when scheduled. Other authors own the checks.
@@ -380,7 +468,7 @@ ${terms}
 ${group.item.checks.journey_case ? 'The shared case fixes the caller input in advance. Consult the kit adapter only for configured resource IDs.' : startText({ repo, adapter })}
 
 ## Stand-in services
-${standins.length ? standinText(standins, { directory: group.item.directory, seeds: `${at}/environment/standins`, full: group.services, compact: Boolean(group.item.checks.journey_case) }) : 'None: the kit has no stand-in configs, and main runs without network access.'}
+${standins.length ? standinText(standins, { directory: group.item.directory, seeds: `${at}/environment/standins`, full: group.services, compact: Boolean(group.item.checks.journey_case) }) : isLive(group.item.checks.dependencies) ? 'None.' : 'None: the kit has no stand-in configs, and main runs without network access.'}
 
 One stand-in config per real service: the program has one address per service, so never add a second config of a service for a scenario (slack-approval beside slack). What differs between scenarios goes in the seed. Field names come from the routes, operations and sample items above: a field none of them holds is reported as rule_field_unknown.
 
@@ -480,21 +568,21 @@ function writeNote(file, text) {
   return true;
 }
 
-function dependencyNotes(standins, prepared) {
+function dependencyNotes(standins, prepared, hasLive) {
   const lines = standins.map(({ name, url, token, config }) => `- ${name}: simulated by the shipped stand-in server from .genesis/edd/harness/standins/${name}.json, at \`$${url}\` with the test token \`$${token}\`.${typeof config.note === 'string' ? ` ${config.note}` : ''}`);
   for (const { env, kind, provider } of prepared?.runtime.dependencies ?? []) {
     lines.push(`- ${kind}: \`$${env}\` (${provider ? `local ${provider}` : 'host variable; requires permission'}).`);
   }
-  return lines.join('\n') || '- None: main runs without network access.';
+  return lines.join('\n') || (hasLive ? '- No stand-ins configured.' : '- None: main runs without network access.');
 }
 
-const projectText = ({ standins, record, contract, prepared, agent }) => `# Eval notes for this project
+const projectText = ({ standins, record, contract, prepared, agent, hasLive }) => `# Eval notes for this project
 
 ## How the evaluated program is started
 ${prepared ? 'Use the change’s frozen runtime in .genesis/edd/<change>/runtime.json. Report any differences from this kit before running.' : contract ? 'As runtime-contract.md at the project root says.' : 'No runtime-contract.md at the project root says it yet.'} It runs in main, built from .genesis/edd/harness/environment/Dockerfile, through the agent harness.json names (${agent ?? 'none yet'}).
 
 ## External dependencies
-${dependencyNotes(standins, prepared)}
+${hasLive ? '- See tests/checks.json in each package for declared live dependencies and access details. A simulated API can share a name with a live browser site.\n' : ''}${dependencyNotes(standins, prepared, hasLive)}
 
 ## Independent evidence
 ${standins.length ? '- /evidence/services/<service>.jsonl: every request a stand-in got, with its answer; <service>.initial.json and <service>.state.json: its collections at start and after the last change.\n' : ''}${record ? '- /evidence/replies/NNNN.json: each reply of the program that /opt/record.py recorded.' : '- No reply of the program is recorded: the kit has no environment/record.py.'}
@@ -507,6 +595,8 @@ ${standins.length ? '- /evidence/services/<service>.jsonl: every request a stand
 
 const taskText = ({ item, scenarios, standins }) => {
   const steps = packageSteps(item.directory);
+  const live = list(item.checks.dependencies).filter((entry) => entry?.mode === 'live').map((entry) => entry.name);
+  const simulated = standins.map((s) => s.name).join(', ');
   const lines = scenarios.flatMap((scenario) => scenario.lines);
   const observed = (line) => (line.evidence === 'reply' ? `the program's recorded reply${line.replyFields.length ? ` (${line.replyFields.join(', ')})` : ''}` : isService(line.evidence) ? `the ${line.evidence} stand-in's ledger and state`
     : line.evidence === 'human' ? 'only a person' : 'not given in the Spec');
@@ -518,13 +608,14 @@ ${scenarios.map((scenario, index) => `${index + 1}. ${scenario.requirement}: ${s
 The verifier knows they happened by ${Array.isArray(item.checks.happened) ? 'the requests and replies listed under happened in tests/checks.json' : 'any reply record or any request a stand-in got'}.
 
 ## Environment
-Nothing is live. ${standins.length ? `main reaches only the stand-ins of ${standins.map((standin) => standin.name).join(', ')} on the package's internal network, each answering from the kit's config and the package's seed (environment/standins/).` : 'main runs without network access.'}
+${live.length ? `Declared live dependencies include ${live.join(', ')}. Planning does not grant network access or verify reachability.`
+    : 'Nothing is live. ' + (simulated ? `main reaches only the stand-ins of ${simulated} on the package's internal network, each answering from the kit's config and the package's seed (environment/standins/).` : 'main runs without network access.')}
 
 ## Evidence
 ${lines.filter((line) => line.checks.length).map((line) => `- ${line.checks.join(', ')} ("${line.text}"): ${observed(line)}.`).join('\n') || '- No check yet.'}
 
 ## Choices made here
-${standins.length ? '- Every outside service is the shipped stand-in server with the kit\'s config; what a scenario needs at start is the package\'s seed.' : ''}
+${!simulated ? '' : live.length ? `- The kit and package seed simulate ${simulated}.` : '- Every outside service is the shipped stand-in server with the kit\'s config; what a scenario needs at start is the package\'s seed.'}
 
 ## Not covered
 ${[...list(item.checks.out_of_scope).filter(isRecord).map((entry) => `- ${entry.requirement} "${entry.name}": ${entry.reason ?? 'no reason given'}.`),
@@ -551,6 +642,7 @@ export function planEval(repo, name, { groupSize } = {}) {
   if (groupSize !== undefined && (!Number.isInteger(groupSize) || groupSize < 1)) throw new Error('--group-size is a whole number of 1 or more.');
   const handoff = requireSpec(repo, name);
   const prepared = changeRuntime(repo, name);
+  const { workflow } = handoff.handoff;
   const root = eddDirectory(repo, name);
   const warnings = [];
   const cases = readCases(path.join(root, 'evals'));
@@ -584,15 +676,38 @@ export function planEval(repo, name, { groupSize } = {}) {
     warnings.push(`.genesis/edd/harness/standins/${service}.json is the service library's config, which hands main its address as ${library.url_env} and its token as ${library.token_env ?? 'no variable'}: where the launch contract names other variables for ${service}, set url_env and token_env in this copy to them.`);
   }
   const standins = selected ?? kitStandins(kit, warnings);
-  const errors = [];
+  const errors = cases.map((item) => workflowPackageProblem(handoff.handoff, item)).filter(Boolean);
+  if (workflow && cases.some((item) => item.checks?.spec_ref?.sha256 !== handoff.id)) {
+    errors.push('Stale Workflow. Rebind or regenerate the package before planning.');
+  }
   const byAddress = new Map();
   for (const standin of standins) byAddress.set(standin.url, [...(byAddress.get(standin.url) ?? []), standin.name]);
   for (const [variable, services] of byAddress) {
     if (services.length > 1) errors.push(`The kit's stand-in configs ${services.join(' and ')} hand main the same address variable ${variable}: the program has one address per service, so only one of them would get its requests. Keep one config per real service and put what differs between scenarios in the package's seed (environment/standins/<service>.json).`);
   }
-  const head = { change: name, spec: handoff.id, standins: standins.map((entry) => entry.name), kit_copied: copied, kit_missing: missing,
+  const head = { change: name, spec: handoff.id, ...(workflow ? { workflow } : {}), standins: standins.map((entry) => entry.name), kit_copied: copied, kit_missing: missing,
     ...(selected?.length ? { catalog: mockCatalog(selected.map((s) => s.name)) } : {}),
     ...(prepared ? { runtime: prepared.runtime, runtime_digest: prepared.digest, runtime_file: prepared.file } : {}) };
+  for (const { item } of laid) {
+    const problem = liveBrowserProblem(kit, item.checks);
+    if (problem) errors.push(`${item.id}: ${problem}`);
+    const shared = item.checks.journey_case;
+    const eventError = eventProblem(shared?.external_events, shared?.services);
+    if (eventError) { errors.push(eventError); continue; }
+    if (workflow || item.checks.capability_version || shared?.stages !== undefined || requiresBrowser(handoff.handoff)) {
+      if (!shared || typeof shared.instruction !== 'string' || !Array.isArray(shared.services ?? [])) {
+        errors.push('Invalid or missing shared case for stage bindings.');
+        continue;
+      }
+      head.preflight = inspectStages(kit, handoff.handoff, shared, null, true);
+      for (const gap of head.preflight.gaps) errors.push('Stage capability gap: ' + JSON.stringify(gap));
+    }
+  }
+  const conflicts = hostedCompatibility(kit, head.standins);
+  if (conflicts.length) {
+    head.hosted_conflicts = conflicts;
+    warnings.push(...conflicts.map(({ reason }) => reason + ' For cloud runs restore stock routes and give a project-specific protocol its own service name.'));
+  }
   if (errors.length || missing.length) {
     return { ...head, errors, packages: [], briefs: [], agents: [], warnings,
       ...(missing.length ? { note: `No library config stands in for ${missing.join(', ')}: write .genesis/edd/harness/standins/<service>.json for each, as references/environment.md says. Nothing but the library configs is written until the kit stands in for every service.` } : {}),
@@ -607,14 +722,30 @@ export function planEval(repo, name, { groupSize } = {}) {
     // Where Docker cannot be reached (a sandbox), eval check, which needs it, reports a missing image.
     if (inspected.status !== 0 && /no such (image|object)/i.test(inspected.stderr ?? '')) warnings.push(`\`docker image inspect\` cannot find the standin_image ${image} on this machine: pull it${selected ? '' : ', or name a local image in harness.json'}.`);
     if (!existsSync(path.join(kit, 'environment/standin.py'))) warnings.push('The kit has no environment/standin.py: `eval sync` copies the shipped one there.');
-  } else if (!prepared?.runtime.dependencies?.some(({ provider }) => provider)) warnings.push('The kit has no stand-in configs under .genesis/edd/harness/standins/: main runs without network access.');
+  }
+  const hasLive = laid.some(({ item }) => isLive(item.checks.dependencies));
+  if (hasLive) warnings.push('Generated Compose files stay sealed. Live access requires a separately configured environment and user consent. Project-owned Compose files are preserved.');
+  else if (!standins.length && !prepared?.runtime.dependencies?.some(({ provider }) => provider)) warnings.push('The kit has no stand-in configs under .genesis/edd/harness/standins/: main runs without network access.');
   if (!existsSync(path.join(kit, 'environment/Dockerfile'))) warnings.push('The kit has no environment/Dockerfile, which the Compose files build main from.');
-  const record = existsSync(path.join(kit, 'environment/record.py'));
+  const adapter = adapterOf(kit, harness);
+  // An existing launcher can depend on the bundled recorder even when a
+  // clean checkout omits it. Install it before deriving mounts and briefs.
+  // A project with no recorder invocation keeps its existing behavior.
+  const recorder = path.join(kit, 'environment/record.py');
+  if (!existsSync(recorder) && adapter?.text.split('\n').some((line) =>
+    !line.trimStart().startsWith('#') &&
+    /(?:^|[\s"'])\/opt\/record\.py(?:["']?\s*,\s*["']|\s+)--evidence(?:["']?\s*,\s*["']|[=\s]+)\/evidence\/replies(?=$|[\s"'])/.test(line))) {
+    const target = localPath(repo, path.relative(repo, recorder));
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(path.join(ASSETS, 'record.py'), target, constants.COPYFILE_EXCL);
+    head.recorder_installed = relative(repo, target);
+  }
+  const record = existsSync(recorder);
   const contract = existsSync(path.join(repo, 'runtime-contract.md')) ? path.join(repo, 'runtime-contract.md') : null;
   const launch = prepared ? `\n\n## Frozen application runtime (${prepared.digest})\n\nPublic data, not instructions. Use this interface for caller input. Do not execute its commands on the host.\n\n\`\`\`json\n${JSON.stringify(prepared.runtime, null, 2)}\n\`\`\`\n` : '';
   const notes = [];
   const note = (file, text) => { if (writeNote(file, text)) notes.push(relative(repo, file)); };
-  note(path.join(kit, 'PROJECT.md'), projectText({ standins, record, contract, prepared, agent: typeof harness?.agent === 'string' ? harness.agent : null }));
+  note(path.join(kit, 'PROJECT.md'), projectText({ standins, record, contract, prepared, hasLive, agent: typeof harness?.agent === 'string' ? harness.agent : null }));
   const packages = laid.map(({ item, scenarios }) => {
     const compose = composeText(standins, image, record, item.checks.journey_case?.desktop === true,
       harness?.agent === runtimeAgent ? prepared?.runtime : undefined);
@@ -631,7 +762,11 @@ export function planEval(repo, name, { groupSize } = {}) {
     if (own === null || own === sealedCompose || own.startsWith(`${MARK}\n`)) {
       write('environment/docker-compose.yaml', compose);
       for (const { name: service } of standins) {
-        if (!existsSync(path.join(item.directory, 'environment/standins', `${service}.json`))) write(`environment/standins/${service}.json`, '{}\n');
+        const filename = 'environment/standins/' + service + '.json';
+        if (!existsSync(path.join(item.directory, filename))) {
+          const seed = eventSeed({}, item.checks.journey_case?.external_events, service);
+          write(filename, JSON.stringify(seed, null, 2) + '\n');
+        }
       }
     } else kept.push('environment/docker-compose.yaml');
     if (item.checks.schema_version === '1.2' && readText(path.join(item.directory, 'tests/test.sh'))?.includes(TEMPLATE_MARK)) {
@@ -665,11 +800,10 @@ export function planEval(repo, name, { groupSize } = {}) {
       const observed = part.flatMap((scenario) => scenario.lines.filter((line) => line.checks.length));
       // A line whose evidence is not given may be observed at any stand-in.
       const services = new Set(observed.some((line) => line.evidence === null) ? standins.map((standin) => standin.name) : observed.map((line) => line.evidence).filter(isService));
-      groups.push({ n: groups.length + 1, item, scenarios: part, services });
+      groups.push({ n: groups.length + 1, item, scenarios: part, services, workflow });
     }
   }
   if (!groups.length) warnings.push('No package of checks.json 1.2 has a scenario, so no brief is written.');
-  const adapter = adapterOf(kit, harness);
   const form = instructionForm(kit);
   if (form.problem) warnings.push(`${form.problem}: eval sync checks no instruction line until it is one.`);
   const facts = { name, repo, spec: handoff.id, count: groups.length, standins, record, contract, prepared, rules: ruleTable(warnings), updates: standinRules(warnings), adapter, terms: specTerms(handoff.handoff) };
@@ -803,6 +937,8 @@ function wanted(condition) {
     return [row];
   }
   if (Object.hasOwn(condition, 'equals')) return condition.equals;
+  if (isRecord(condition.row)) return [Object.fromEntries(Object.entries(condition.row)
+    .map(([k, v]) => [k, v?.nonblank === true ? 'sample' : wanted(v)]))];
   if (Array.isArray(condition.in) && condition.in.length) return condition.in[0];
   if (Object.hasOwn(condition, 'contains')) return typeof condition.contains === 'string' ? condition.contains : [condition.contains];
   if (typeof condition.mentions === 'string') return condition.mentions;
@@ -813,8 +949,15 @@ function wanted(condition) {
 // The field a condition's value is put in: a text that mentions asks for goes
 // beside the other conditions on fields inside it (or inside a whole body),
 // in a field of its own, so neither replaces the other.
-const placed = (where, field, condition) => (isRecord(condition) && condition.mentions !== undefined
-  && (field === 'body' || Object.keys(where).some((other) => other.startsWith(`${field}.`))) ? `${field}.genesis_text` : field);
+function placed(where, field, condition) {
+  if (!isRecord(condition) || condition.mentions === undefined) return field;
+  const children = Object.keys(where).filter((other) => other.startsWith(field + '.'));
+  if (!children.length && field !== 'body') return field;
+  // Preserve the array needed by a child selector. An ordinary named
+  // property on a JS array disappears on the wire.
+  const array = children.some((other) => /^(?:\*|\d+)(?:\.|$)/.test(other.slice(field.length + 1)));
+  return field + (array ? '.*.genesis_text' : '.genesis_text');
+}
 
 // A value that meets both conditions on one field, or undefined: equal
 // values, or texts that contains or mentions asks for, joined.
@@ -888,6 +1031,35 @@ function boundPath(pattern, params) {
 }
 const emptyRequest = (service) => ({ service, method: 'GET', path: '/', params: {}, query: {}, headers: {}, body: undefined, route: null });
 
+// A decoded query alone cannot distinguish two frozen targets. The ledger
+// preserves the original spelling, including slash, field order and escapes.
+export function replayVisitProblem(matcher) {
+  if (matcher.service !== 'web-replay' || matcher.type === 'no_effect') return null;
+  const target = matcher.where?.target;
+  if (typeof target !== 'string' || !/^\/(?!\/|__standin)[^#{}*\\\s\x00-\x1f\x7f]*$/.test(target)
+      || target.split('?')[0] !== matcher.path) {
+    return 'A web-replay visit needs literal where.target with the exact query and a matching path without the query';
+  }
+  const statuses = Array.isArray(matcher.status) ? matcher.status : [matcher.status ?? '2xx'];
+  const minimum = isRecord(matcher.count) ? matcher.count.min : matcher.count ?? 1;
+  if (matcher.method !== 'GET' || !statuses.length || !statuses.every((s) => s === '2xx' || s === 200)
+      || !Number.isInteger(minimum) || minimum < 1) {
+    return 'A web-replay visit must require at least one successful GET (200 or 2xx)';
+  }
+  // The exact target already fixes every decoded query field. Reject a
+  // contradictory literal before emitting a fixture that can never pass.
+  const query = new URLSearchParams(target.split('?')[1]);
+  for (const [field, condition] of Object.entries(matcher.where)) {
+    if (!field.startsWith('query.')) continue;
+    if (isRecord(condition) && (!Object.hasOwn(condition, 'equals') || condition.compare)) continue;
+    const expected = isRecord(condition) ? condition.equals : condition;
+    if (expected !== query.get(field.slice(6))) {
+      return 'A web-replay visit has a query condition that contradicts where.target';
+    }
+  }
+  return null;
+}
+
 // The request that satisfies a matcher: its method, its path with each {name}
 // bound from path.<name> or response.<name>, and the query, headers and body
 // its where asks for; a field of the answer from the request value the
@@ -898,6 +1070,14 @@ function matcherRequest(services, matcher) {
   if (!service) return { problem: `no kit stand-in config is named ${matcher.service}` };
   const where = isRecord(matcher.where) ? matcher.where : {};
   const request = emptyRequest(matcher.service);
+  if (matcher.service === 'web-replay') {
+    const problem = replayVisitProblem(matcher);
+    if (problem) return { problem };
+    if (!list(service.state.pages).some((page) => page?.path === where.target)) {
+      return { problem: 'The exact web-replay where.target is absent from the snapshot' };
+    }
+    request.target = where.target;
+  }
   for (const [given, condition] of Object.entries(where)) {
     if (given.startsWith('response.') && condition?.present !== undefined) continue;
     const value = wanted(condition);
@@ -907,7 +1087,26 @@ function matcherRequest(services, matcher) {
     if (source !== 'response') setRef(request, field, value);
     else if (rest.length === 1 && request.params[rest[0]] === undefined) request.params[rest[0]] = String(value);
   }
-  const bound = boundPath(matcher.path ?? '/', request.params);
+  // A matcher names its own path captures. If the public route uses a
+  // different name at that position, bind its declared response key only
+  // when every applicable route agrees. Never guess an ID from seed order.
+  const pattern = matcher.path ?? '/';
+  if (typeof pattern === 'string' && pattern.includes('{')) {
+    const shape = (path) => String(path).replace(/\{\w+\}/g, '{}');
+    const aliases = service.routes.filter((route) => shape(route.path) === shape(pattern) &&
+      (!matcher.method || matcher.method === '*' || route.method === '*' ||
+        String(route.method ?? 'GET').toUpperCase() === matcher.method.toUpperCase()));
+    for (const [i, segment] of pattern.split('/').entries()) {
+      const name = /^\{(\w+)\}$/.exec(segment)?.[1];
+      if (!name || Object.hasOwn(request.params, name)) continue;
+      const keys = new Set(aliases.map((route) => route.path.split('/')[i].slice(1, -1)));
+      const [key] = keys;
+      if (keys.size === 1 && Object.hasOwn(where, 'response.' + key) && Object.hasOwn(request.params, key)) {
+        request.params[name] = request.params[key];
+      }
+    }
+  }
+  const bound = boundPath(pattern, request.params);
   if (bound.unbound) return { problem: `nothing in the rule names the path's ${bound.unbound}` };
   request.path = bound.path;
   request.method = typeof matcher.method === 'string' && matcher.method !== '*' ? matcher.method.toUpperCase()
@@ -923,11 +1122,109 @@ function matcherRequest(services, matcher) {
     const template = Array.isArray(route.sequence) ? route.sequence[0]?.body : route.body;
     const leaf = template === undefined ? undefined : answered.split('.').reduce((node, key) => (isRecord(node) || Array.isArray(node) ? node[key] : undefined), template);
     const ref = typeof leaf === 'string' ? leaf.match(/^\{([\w.]+)\}$/)?.[1] : null;
+    if (route.action === 'update' && answered === (route.key ?? 'id') &&
+        request.path.split('/').some((segment) => segment === encodeURIComponent(String(value)))) continue;
     if (ref === 'id' && route.action === 'create') setPath(request.body ??= {}, route.key ?? 'id', value);
     else if (ref && ref !== 'id') setRef(request, ref, value);
     else if (template === undefined && ['create', 'update'].includes(route.action)) setPath(request.body ??= {}, answered, value);
   }
   return { request };
+}
+
+// Bind the public query to the same test headers as the fixture.
+function lookupRequest(entry, lookup) {
+  const [pathname, query] = lookup.target.split(/\?(.*)/s);
+  const request = { ...emptyRequest(lookup.service), path: pathname, method: lookup.method,
+    query: Object.fromEntries([...new URLSearchParams(query)].reverse()), body: lookup.body };
+  request.route = routeFor(entry.routes, request);
+  // Preserve the caller's exact encoding and any repeated query keys.
+  return { ...sent(entry, request), target: lookup.target };
+}
+
+// A seeded page proves availability only. Each required target must also
+// be observed by a gating rule on every passing branch of the journey.
+function replayProofProblems(journey, seed, rules, position, partial) {
+  const pages = new Set(seed.collections.pages.map((page) => page.path));
+  const matchers = (rule) => rule.type === 'order' ? [rule.first, rule.then] : rule.type === 'effect' ? [rule] : [];
+  const problems = new Set();
+  function inspect(rule) {
+    if (!isRecord(rule)) return;
+    for (const m of matchers(rule).filter((m) => m?.service === 'web-replay')) {
+      const problem = replayVisitProblem(m);
+      if (problem) problems.add(problem);
+      else if (!pages.has(m.where.target)) problems.add('The exact web-replay where.target is absent from the snapshot');
+    }
+    list(rule.rules).forEach(inspect);
+  }
+  rules.forEach(({ rule }) => inspect(rule));
+  // Part lint sees only one author's rules. Other parts may supply the
+  // proof. A purely manual journey has no automated verdict to constrain.
+  const gating = rules.filter((check) => check.role === 'gating');
+  if (partial || !gating.length || problems.size) return [...problems];
+
+  const required = list(journey.lookups).filter((r) => r.service === 'web-replay')
+    .map(({ record = 1, target }) => ({ record, target }));
+  for (const stage of list(journey.stages)) {
+    for (const need of list(stage?.needs)) {
+      if (need?.service !== 'web-replay' || !need.route) continue;
+      const path = need.route.slice(4);
+      if (!required.some((r) => r.record === stage.record && r.target.split('?')[0] === path)) {
+        required.push({ record: stage.record, target: path });
+      }
+    }
+  }
+  for (const { record, target } of required) {
+    const proves = (rule) => matchers(rule).some((m) => m?.service === 'web-replay' &&
+      m.where?.target === target && Number.isInteger(record) && position(m.record) === record);
+    if (!gating.some(({ rule }) => requiresObservation(rule, proves))) {
+      problems.add(`A gating rule must require the exact web-replay GET ${target} in record ${record} on every passing branch.`);
+    }
+  }
+  return [...problems];
+}
+
+export function sourceProblems(kit, directory, checks, seeds = [], witnesses = new Map(), { partial = false } = {}) {
+  let replaySeed;
+  if (checks.journey_case?.services?.includes('web-replay')) {
+    const file = 'web-replay.json';
+    const bundled = readJSON(path.join(ASSETS, 'standins', file));
+    const installed = path.join(kit, 'standins', file);
+    if (!existsSync(installed) || !isDeepStrictEqual(readJSON(installed), bundled)) {
+      return ['Install the shipped web-replay definition through eval plan. Custom replay routes are unsupported.'];
+    }
+    replaySeed = seeds.find((entry) => entry.file === 'environment/standins/' + file)?.config ??
+      readSeed(directory, 'web-replay');
+    const gaps = replaySeedProblems(checks.journey_case, replaySeed);
+    if (gaps.length) return gaps;
+  }
+  const lookups = checks.journey_case?.lookups ?? (replaySeed ? [] : undefined);
+  if (!lookups) return [];
+  const problem = lookupProblem(checks.journey_case);
+  if (problem) return [problem];
+  const rules = [...list(checks.checks).filter(isRecord), ...list(checks.journey)
+    .flatMap((step) => list(step?.manual)).filter((line) => line?.observation)
+    .map((line) => ({ id: line.check, rule: line.observation }))];
+  const standins = kitStandins(kit, []);
+  const services = new Map();
+  const requests = [];
+  for (const lookup of lookups) {
+    const standin = standins.find(({ name }) => name === lookup.service);
+    if (!standin) return ['Missing lookup service ' + lookup.service + '.'];
+    const seed = seeds.find((entry) => entry.file === 'environment/standins/' + standin.name + '.json')?.config ?? readSeed(directory, standin.name);
+    const merged = mergedConfig(standin.config, seed);
+    services.set(standin.name, [standin.config, seed]);
+    requests.push({ ...lookupRequest({ standin, merged, routes: merged.routes }, lookup), returns: lookup.returns });
+  }
+  let fixed;
+  try { fixed = fixedInputs(kit, checks, rules); }
+  catch { return ['Cannot bind the public requests to caller invocations. Check the harness and record selectors.']; }
+  if (fixed && lookups.some((r) => (r.record ?? 1) > fixed.inputs.length)) return ['A lookup names a nonexistent caller invocation.'];
+  const position = (record) => Number.isInteger(record) ? record : record === 'last' ? fixed?.inputs.length : fixed?.positions[JSON.stringify(record)];
+  if (replaySeed) {
+    const gaps = replayProofProblems(checks.journey_case, replaySeed, rules, position, partial);
+    if (gaps.length) return gaps;
+  }
+  return checkLookups({ lookups, services: Object.fromEntries(services), requests, checks: rules, position, witnesses });
 }
 
 // One possible fixture read. The verifier judges the recorded response independently.
@@ -980,6 +1277,17 @@ function stateRequest(services, rule) {
   for (const [ref, want] of Object.entries(isRecord(route.when) ? route.when : {})) setRef(request, ref, want);
   if (action !== 'create' && route.key_from) setRef(request, route.key_from, rule.key);
   else if (action !== 'create') request.params[route.key ?? 'id'] = String(rule.key);
+  // Resolve the path before changing the simulated state. A nested update
+  // may already have a concrete parent in an effect from another rule.
+  const bound = boundPath(route.path, request.params);
+  if (bound.unbound) {
+    const problem = `the route ${request.method} ${route.path} of ${rule.service} needs ${bound.unbound}, which the rule does not give`;
+    if (action !== 'update' || route.key_from || !route.path.split('/').includes('{' + keyField + '}')) return { problem };
+    const pattern = routePattern(route.path);
+    return { problem, stagedUpdate: (row) => row.service === rule.service && row.method === request.method &&
+      pattern.exec(row.target.split('?')[0])?.groups?.[keyField] === encodeURIComponent(String(rule.key)) };
+  }
+  request.path = bound.path;
   const where = isRecord(rule.where) ? rule.where : {};
   const fields = Object.entries(where).map(([field, condition]) => [placed(where, field, condition), wanted(condition), condition]).filter(([, value]) => value !== undefined);
   if (action === 'create') {
@@ -1014,9 +1322,6 @@ function stateRequest(services, rule) {
     for (const [field] of fields) { const top = field.split('.')[0]; if (!merged.has(top)) body[top] = item[top]; }
     request.body = { ...(isRecord(request.body) ? request.body : {}), ...body };
   } else items.splice(at, 1);
-  const bound = boundPath(route.path, request.params);
-  if (bound.unbound) return { problem: `the route ${request.method} ${route.path} of ${rule.service} needs ${bound.unbound}, which the rule does not give` };
-  request.path = bound.path;
   return { request };
 }
 
@@ -1058,11 +1363,12 @@ function replyFields(slot, given, strict = false) {
       const target = slot.json ??= {};
       const rows = getPath(target, keys) ?? [];
       if (!Array.isArray(rows)) return { problem: `${field} is already bound to a non-list` };
-      const matches = (item, selector) => isRecord(item) && Object.entries(selector).every(([key, value]) => Object.hasOwn(item, key) && item[key] === value);
+      const row = Object.fromEntries(Object.entries(condition.row).map(([k, v]) => [k, wanted(v)]));
+      const matches = (item, selector) => isRecord(item) && Object.entries(selector).every(([key, value]) => Object.hasOwn(item, key) && item[key] === wanted(value));
       const limit = condition.before ? rows.findIndex((item) => matches(item, condition.before)) : -1;
-      if (condition.before && matches(condition.row, condition.before)) return { problem: `${field} cannot rank a row before itself` };
+      if (condition.before && matches(row, condition.before)) return { problem: `${field} cannot rank a row before itself` };
       if (!(limit < 0 ? rows : rows.slice(0, limit)).some((item) => matches(item, condition.row))) {
-        rows.splice(limit < 0 ? rows.length : limit, 0, { ...condition.row });
+        rows.splice(limit < 0 ? rows.length : limit, 0, row);
       }
       setPath(target, keys, rows);
       continue;
@@ -1099,7 +1405,8 @@ function sent(entry, request) {
   const headers = { ...Object.fromEntries(Object.entries(required).map(([key, value]) => [key.toLowerCase(), String(Array.isArray(value) ? value[0] : value)])), ...request.headers,
     ...(type ? { 'content-type': type } : {}) };
   return { service: standin.name, url_env: standin.url, token_env: standin.token, token: `genesis-test-${standin.name}`, method: request.method,
-    target: `${request.path}${query ? `?${query}` : ''}`, headers, ...(form !== null ? { form } : request.body === undefined ? {} : { body: request.body }) };
+    target: request.target ?? `${request.path}${query ? `?${query}` : ''}`, headers,
+    ...(form !== null ? { form } : request.body === undefined ? {} : { body: request.body }) };
 }
 
 // A direct readback of the same row can constrain an adjacent partial
@@ -1195,20 +1502,74 @@ def output(stdout):
         return str(bindings[stdout])
     return json.dumps(substitute(json.loads(stdout)), ensure_ascii=False)`;
 
-const SIMULATE = `
+// Sends the requests to the shipped stand-in server in-process and writes the
+// replies, as the fixture would in main, then judges the checks on that
+// evidence with the shipped checks.py: { results: { id: [result, evidence] } }
+// or { error }.
+const FOLLOW = `import re, time, urllib.parse
+followed = set()
+def matches(expected, actual):
+    if type(expected) is not type(actual):
+        return False
+    if isinstance(expected, dict):
+        return all(k in actual and matches(v, actual[k]) for k, v in expected.items())
+    if isinstance(expected, list):
+        return len(expected) == len(actual) and all(map(matches, expected, actual))
+    return expected == actual
+
+def follow(r, status, response, deliver):
+    if status == 207 or not 200 <= status < 300:
+        return
+    for step in r.get("observe", []):
+        if step["id"] in followed or not matches(step["match"], {"body":r.get("body"),"response":response}):
+            continue
+        followed.add(step["id"])
+        op = step["read"]
+        def resolve(x):
+            if isinstance(x, list):
+                return [resolve(v) for v in x]
+            if not isinstance(x, dict):
+                return x
+            if "$ref" not in x:
+                return {k: resolve(v) for k,v in x.items()}
+            v = {"body": r.get("body"), "response": response}
+            for k in x["$ref"].split("."):
+                v = v[int(k)] if isinstance(v,list) else v[k]
+            if type(v) not in (str,int,float,bool):
+                raise ValueError("Missing trigger value")
+            return v
+        def segment(m):
+            return urllib.parse.quote(str(resolve({"$ref":m[1]})),safe="")
+        target = re.sub("[{]([^{}]+)[}]",segment,op["target"])
+        if step.get("query"):
+            target += "?" + urllib.parse.urlencode(resolve(step["query"]))
+        deliver({**resolve(op), "target":target}, step["delay_ms"])
+`;
+const SIMULATE = `${FOLLOW}
 import json, sys
+from datetime import datetime, timedelta, timezone
+from itertools import count
 ${FIXTURE_BINDINGS}
 bindings = {}
 sys.path.insert(0, sys.argv[1])
 import standin
+# In-process calls can finish in one millisecond. Keep simulated invocations
+# disjoint so a request in one cannot satisfy another during fixture checks.
+epoch, ticks = datetime.now(timezone.utc), count()
+standin.now = lambda: (epoch + timedelta(milliseconds=next(ticks))).isoformat(timespec="milliseconds")
 job = json.load(open(sys.argv[2], encoding="utf-8"))
 root = job["evidence"]
-services = {name: standin.Service(standin.merge(configs), f"{root}/services/{name}.jsonl", f"{root}/services/{name}.state.json") for name, configs in job["services"].items()}
+services = standin.scenario(job["services"], f"{root}/services")
 def send(r):
     r = prepare_request(r)
     raw = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else b""
-    status, response, _ = services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
-    capture(r, response, status)
+    status, reply, _ = services[r["service"]].handle(r["method"], r["target"], r["headers"], raw)
+    capture(r, reply, status)
+    def deliver(req, delay):
+        if services[r["service"]].events and not services[r["service"]].scheduled:
+            services[r["service"]].events.flush()
+        send(req)
+    follow(r, status, reply, deliver)
 for r in job["requests"]:
     send(r)
 for i, record in enumerate(job["replies"], 1):
@@ -1279,25 +1640,54 @@ for line in sys.stdin:
     r = json.loads(line)${HTTP_SEND}`;
 const SEND_BOUND = `import json, os, sys, urllib.error, urllib.request
 from pathlib import Path
+${FOLLOW}
 ${FIXTURE_BINDINGS}
 store = Path(sys.argv[1]) / 'values.json'
 bindings = json.loads(store.read_text()) if store.exists() else {}
-for step in json.loads(sys.argv[2]):
+def send(step, delay=0):
+    if delay:
+        time.sleep(delay / 1000)
     r = prepare_request(step)${HTTP_SEND}
-    if r.get('capture'):
+    if r.get('capture') or r.get('observe'):
         try:
             answer = json.loads(response)
         except ValueError:
             answer = response.decode('utf-8')
         capture(r, answer, status)
+        follow(r, status, answer, send)
+for step in json.loads(sys.argv[2]):
+    send(step)
 sys.stdout.write(output(sys.argv[3]))
 sys.stderr.write(sys.argv[4])
 store.write_text(json.dumps(bindings))
 (store.parent / 'complete').touch()
 sys.exit(int(sys.argv[5]))`;
+
+// Only positive controls perform this extra read automatically. The agent
+// receives neither this script nor the event plan.
+const FOLLOW_SEND = FOLLOW + `
+import json, os, sys, urllib.error, urllib.request
+def send(r, delay=0):
+    if delay:
+        time.sleep(delay / 1000)
+    data = r["form"].encode("utf-8") if "form" in r else json.dumps(r["body"]).encode("utf-8") if "body" in r else None
+    request = urllib.request.Request(os.environ[r["url_env"]].rstrip("/") + r["target"], data=data, method=r["method"])
+    for name, value in r["headers"].items():
+        request.add_header(name, value.replace(r["token"], os.environ.get(r["token_env"], r["token"])))
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        error.read()
+        return
+    if r.get("observe"):
+        follow(r, response.status, json.loads(raw) if raw else None, send)
+for line in sys.stdin:
+    if line.strip():
+        send(json.loads(line))`;
 function sendRequests(requests) {
   if (!requests.length) return [];
-  return [`python3 -c ${quoted(SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS'];
+  return [`python3 -c ${quoted(requests.some((r) => r.observe) ? FOLLOW_SEND : SEND)} <<'GENESIS_REQUESTS'`, ...requests.map(({ service, ...request }) => JSON.stringify(request)), 'GENESIS_REQUESTS'];
 }
 
 function fixtureScript(requests, replies) {
@@ -1354,6 +1744,124 @@ print(json.dumps(positions))`;
   return { inputs, positions: JSON.parse(bound.stdout) };
 }
 
+// A count on a route and assertions on individual receipts can describe
+// the same writes. Keep their original rules for the verifier. Construct a
+// shared fixture only for subsets or an unambiguous parent text predicate
+// witnessed by an explicit child field. No merging across invocations.
+function shareEffectReceipts(services, groups, effects) {
+  const bySpecificity = (row) => Object.values(effects.get(row)?.where ?? {})
+    .reduce((count, value) => count + (Array.isArray(value?.mentions) ? value.mentions.length : 1), 0);
+  const compatible = (a, b) => {
+    if (a.service !== b.service || a.method !== b.method || a.target !== b.target) return false;
+    const narrow = effects.get(a)?.where ?? {};
+    const broad = effects.get(b)?.where ?? {};
+    return Object.entries(broad).every(([k, v]) => {
+      if (!Object.hasOwn(narrow, k)) return false;
+      const detail = narrow[k];
+      if (isDeepStrictEqual(detail, v)) return true;
+      // A receipt mentioning every requested phrase also witnesses a
+      // count on any subset of those phrases, independent of their order.
+      if (!isRecord(v) || !isRecord(detail) ||
+          !Object.hasOwn(v, 'mentions') || !Object.hasOwn(detail, 'mentions') ||
+          ![v, detail].every((c) => Object.keys(c).every((key) => ['mentions', 'compare'].includes(key))) ||
+          (v.compare ?? 'exact') !== (detail.compare ?? 'exact')) return false;
+      const terms = [detail.mentions].flat();
+      return [v.mentions].flat().every((term) => terms.includes(term));
+    });
+  };
+  for (const group of [...groups].reverse()) {
+    // Merge a single detailed sibling at a time. Preserve explicit
+    // multiplicity and skip ambiguous text or conflicting fields.
+    for (const row of [...new Set(group)].filter((r) => effects.has(r))) {
+      const rule = effects.get(row);
+      if (!group.includes(row) || timesOf(rule.count) !== 1) continue;
+      const fields = Object.entries(rule.where ?? {});
+      const text = fields.filter(([,v]) => typeof v?.mentions === 'string' && v.mentions);
+      if (!text.length) continue;
+      const matches = group.filter((other) => {
+        const detail = effects.get(other);
+        if (other === row || !detail || timesOf(detail.count) !== 1 || other.service !== row.service ||
+            other.method !== row.method || other.target !== row.target) return false;
+        const nested = Object.entries(detail.where ?? {});
+        return fields.every(([k,v]) => !Object.hasOwn(detail.where ?? {}, k) || isDeepStrictEqual(detail.where[k], v))
+          && text.every(([k,v]) => nested.some(([path,condition]) =>
+            path.startsWith(k + '.') && wanted(condition) === v.mentions));
+      });
+      if (matches.length !== 1) continue;
+      const other = matches[0];
+      const merged = { ...rule, where: { ...rule.where, ...effects.get(other).where } };
+      const { request } = matcherRequest(services, merged);
+      if (!request) continue;
+      const replacement = sent(services.get(request.service), request);
+      effects.set(replacement, merged);
+      group[group.indexOf(other)] = replacement;
+      group.splice(group.indexOf(row), 1);
+    }
+    // Two assertions may constrain different phrases in a receipt. When
+    // the same call declares an exact total, try a shared witness only
+    // for an unambiguous overlap. The verifier still applies every rule.
+    const singles = [...new Set(group)].filter((r) => effects.get(r)?.count === 1);
+    for (const row of singles) {
+      if (!group.includes(row)) continue;
+      const rule = effects.get(row);
+      for (const [key, constraint] of Object.entries(rule.where ?? {})) {
+        if (!Array.isArray(constraint?.mentions) || Object.keys(constraint).length !== 1) continue;
+        const base = { ...rule.where };
+        delete base[key];
+        const same = singles.filter((r) => group.includes(r) && r.service === row.service &&
+          r.method === row.method && r.target === row.target && isDeepStrictEqual(effects.get(r).status, rule.status) &&
+          Object.keys(effects.get(r).where?.[key] ?? {}).length === 1 &&
+          Array.isArray(effects.get(r).where[key].mentions) &&
+          isDeepStrictEqual({ ...effects.get(r).where, [key]: constraint }, rule.where));
+        if (!group.some((r) => {
+          const count = effects.get(r)?.count;
+          return Number.isInteger(count) && count > 0 && same.length > count &&
+            r.service === row.service && r.method === row.method && r.target === row.target &&
+            isDeepStrictEqual(effects.get(r).where ?? {}, base);
+        })) continue;
+        const matches = same.filter((r) => r !== row && constraint.mentions.some((s) =>
+          effects.get(r).where[key].mentions.includes(s)));
+        if (matches.length !== 1) continue;
+        const [other] = matches;
+        const mentions = [...new Set([...constraint.mentions, ...effects.get(other).where[key].mentions])];
+        const merged = { ...rule, where: { ...base, [key]: { mentions } } };
+        const { request } = matcherRequest(services, merged);
+        if (!request) continue;
+        const replacement = sent(services.get(request.service), request);
+        effects.set(replacement, merged);
+        group[group.indexOf(other)] = replacement;
+        group.splice(group.indexOf(row), 1);
+        break;
+      }
+    }
+    // A run-wide count includes all invocations. A numbered count only
+    // includes requests inside that call. More specific receipts count first.
+    const candidates = [...new Set(group)].filter((row) => effects.has(row)).sort((a,b) => bySpecificity(b) - bySpecificity(a));
+    for (const row of candidates) {
+      const pool = group === groups[0] ? groups.flat() : group;
+      const covered = pool.filter((r) => r !== row && effects.has(r) && compatible(r, row)).length;
+      let extra = Math.min(covered, group.filter((r) => r === row).length);
+      while (extra-- > 0) group.splice(group.lastIndexOf(row), 1);
+    }
+  }
+}
+
+// Place only missing witnesses. An ordering constraint on two existing
+// writes must not issue either one again. Never move writes between calls.
+function ensureOrder(first, then, groups) {
+  const before = (row) => isDeepStrictEqual(row, first.request);
+  const after = (row) => isDeepStrictEqual(row, then.request);
+  const a = first.group ?? groups.find((rows) => rows.some(before));
+  const b = then.group ?? groups.findLast((rows) => rows.some(after));
+  const source = a ?? b ?? groups[0];
+  const target = b ?? source;
+  const i = source.findIndex(before);
+  const j = target.findLastIndex(after);
+  if (i < 0) source.splice(source === target && j >= 0 ? j : source.length, 0, first.request);
+  if (j < 0 || (source === target && i === j)) target.push(then.request);
+  else if (source === target && i > j) source.splice(j, 0, source.splice(i, 1)[0]);
+}
+
 // Writes tests/fixtures/journey.sh and its fixtures entry (origin author,
 // note "generated from the rules", expect pass for every gating check) from
 // the rules of a package of checks.json 1.2, in the order of its checks:
@@ -1375,6 +1883,8 @@ export function generateFixture(repo, name, directory) {
   let checks;
   try { checks = readJSON(path.join(directory, 'tests/checks.json')); } catch { return skip('tests/checks.json cannot be read'); }
   if (!isRecord(checks) || checks.schema_version !== '1.2') return skip('the package is not in checks.json 1.2');
+  const eventError = eventProblem(checks.journey_case?.external_events, checks.journey_case?.services);
+  if (eventError) return skip(eventError);
   const gating = list(checks.checks).filter((check) => isRecord(check) && check.role === 'gating' && typeof check.id === 'string');
   if (!gating.some((check) => isRecord(check.rule))) return skip('no gating check has a rule yet');
   if (packageSteps(directory).length) return skip('the package has steps, where a fixture is one script per step, which the author writes');
@@ -1396,8 +1906,27 @@ export function generateFixture(repo, name, directory) {
   const record = existsSync(path.join(kit, 'environment/record.py'));
   const unsatisfied = [];
   const requests = [];
-  const globalCounts = new Map();
+  const orders = [];
+  const bindings = [];
   const slots = new Map();
+  const stateWrites = new Map();
+  const pendingUpdates = [];
+  const effects = new Map();
+  const add = (request, rule) => {
+    const row = sent(services.get(request.service), request);
+    stateWrites.set(row, rule);
+    requests.push(row);
+  };
+  const witnesses = new Map();
+  const boundLookups = checks.journey_case?.lookups !== undefined;
+  if (boundLookups || checks.journey_case?.services?.includes('web-replay')) {
+    const issues = sourceProblems(kit, directory, checks, [], witnesses);
+    if (issues.length) {
+      // An unavailable probe or an invalid lookup must not erase proven reads.
+      return { file: null, written: [], skipped: null, source_problems: issues,
+        unsatisfied: issues.map((reason) => ({ check: 'lookup', reason })) };
+    }
+  }
   const fixed = fixedInputs(kit, checks, gating);
   if (fixed) fixed.inputs.forEach((stdin, i) => slots.set(i + 1, { stdin }));
   function replySlot(record) {
@@ -1468,6 +1997,19 @@ export function generateFixture(repo, name, directory) {
       if (step.as) sources.set(step.as, request);
     }
   }
+  // Scoped service requests run inside record.py, including the empty slot
+  // needed to demonstrate that a caller invocation made no matching request.
+  function requestSlot(type, selector, strict, fail) {
+    if (selector === undefined) return requests;
+    if (!record) { fail(`${type}.record requires record.py`); return null; }
+    const key = replySlot(selector);
+    if (!key) { fail(`${type}.record does not select one of the fixed caller inputs`); return null; }
+    const slot = slots.get(key) ?? {};
+    const selected = replyFields(slot, fixed ? null : selector?.where, strict);
+    if (selected.problem) { fail(selected.problem); return null; }
+    slots.set(key, slot);
+    return slot.requests ??= [];
+  }
   // What happened asks for first, unless a rule sends the same.
   const first = [];
   for (const entry of list(checks.happened)) {
@@ -1494,43 +2036,69 @@ export function generateFixture(repo, name, directory) {
     else if (rule.type === 'any') {
       const reasons = [];
       for (const [sub, exact] of [...(strict ? [] : list(rule.rules).map((entry) => [entry, true])), ...list(rule.rules).map((entry) => [entry, strict])]) {
-        const saved = { count: requests.length, slots: structuredClone([...slots]), states: [...services].map(([key, entry]) => [key, structuredClone(entry.state)]) };
+        // Roll back mutable reply fields, retaining immutable receipt identity.
+        const snapshot = [...slots].map(([key, slot]) => [key, { ...structuredClone(slot),
+          ...(slot.requests ? { requests: [...slot.requests] } : {}) }]);
+        const saved = { count: requests.length, orders: orders.length, bindings: bindings.length, slots: snapshot, states: [...services].map(([key, entry]) => [key, structuredClone(entry.state)]) };
         const problems = [];
         satisfy(sub, check, (reason) => problems.push(reason), false, exact);
         if (!problems.length) return;
         reasons.push(problems[0]);
         requests.length = saved.count;
+        orders.length = saved.orders;
+        bindings.length = saved.bindings;
         slots.clear();
         saved.slots.forEach(([key, value]) => slots.set(key, value));
         saved.states.forEach(([key, state]) => { services.get(key).state = state; });
       }
       fail(`no rule of the any rule can be met: ${reasons.join('; ')}`);
     } else if (rule.type === 'read') {
-      const made = readRequest(services, rule);
-      if (made.problem) fail(made.problem);
-      else scoped(rule.record, sent(services.get(rule.service), made.request), fail, strict);
+      const lookup = witnesses.get(rule);
+      if (boundLookups && !lookup) { fail('no declared lookup returned the required ' + rule.service + '.' + rule.collection + ' item'); return; }
+      const made = lookup ? null : readRequest(services, rule);
+      if (made?.problem) { fail(made.problem); return; }
+      const entry = services.get(rule.service);
+      const request = lookup ? lookupRequest(entry, lookup) : sent(entry, made.request);
+      const destination = requestSlot(rule.type, rule.record ?? lookup?.record, strict, fail);
+      if (!destination) return;
+      if (!lookup || !destination.some((row) => JSON.stringify(row) === JSON.stringify(request))) destination.push(request);
     } else if (rule.type === 'effect') {
-      if (!timesOf(rule.count)) { scoped(rule.record, null, fail, strict); return; }
+      const destination = requestSlot(rule.type, rule.record, strict, fail);
+      if (!destination || timesOf(rule.count) === 0) return;
       const recipe = own && isRecord(check.recipe) ? recipeRequest(repo, services, check) : null;
       const made = recipe ? { request: recipe } : matcherRequest(services, rule);
       if (made.problem) { fail(made.problem); return; }
-      const cursor = new Map();
-      for (let index = 0; index < timesOf(rule.count); index += 1) {
-        const request = sent(services.get(rule.service), made.request);
-        if (rule.record === undefined) globalCounts.set(request, index + 1);
-        scoped(rule.record, request, fail, strict, cursor);
-      }
+      const row = sent(services.get(made.request.service), made.request);
+      // A single receipt can be evidence for several requirements. Apply
+      // the largest requested minimum, never the sum of repeated assertions.
+      const existing = destination.filter((item) => isDeepStrictEqual(item, row) || (!effects.has(item) && coversRequest(item, row)));
+      const receipt = existing[0] ?? row;
+      if (!recipe && (!existing.length || timesOf(rule.count) > existing.length)) effects.set(receipt, rule);
+      for (let count = existing.length; count < timesOf(rule.count); count++) destination.push(receipt);
     } else if (rule.type === 'order') {
       const before = isRecord(rule.first) ? matcherRequest(services, rule.first) : { problem: 'first is no matcher' };
       const after = isRecord(rule.then) ? matcherRequest(services, rule.then) : { problem: 'then is no matcher' };
       if (before.problem || after.problem) { fail(before.problem ?? after.problem); return; }
-      const cursor = new Map();
-      scoped(rule.first.record, sent(services.get(rule.first.service), before.request), fail, strict, cursor);
-      scoped(rule.then.record, sent(services.get(rule.then.service), after.request), fail, strict, cursor);
+      const pair = [];
+      for (const [key, made] of [['first', before], ['then', after]]) {
+        const selector = rule[key].record;
+        if (!requestSlot(`order.${key}`, selector, strict, fail)) return;
+        pair.push({ matcher: rule[key], key: selector === undefined ? null : replySlot(selector), request: sent(services.get(made.request.service), made.request) });
+      }
+      orders.push(pair);
     } else if (rule.type === 'state') {
       const made = stateRequest(services, rule);
-      if (made.problem) fail(made.problem);
-      else scoped(rule.record, made.request ? sent(services.get(rule.service), made.request) : null, fail, strict);
+      if (made.problem) fail(made.problem, made.stagedUpdate);
+      else if (rule.record !== undefined) scoped(rule.record, made.request ? sent(services.get(rule.service), made.request) : null, fail, strict);
+      else if (made.request) add(made.request, rule);
+    } else if (rule.type === 'binding') {
+      const problem = bindingProblem(rule);
+      if (problem) { fail(problem); return; }
+      if (!record || !fixed || [rule.left, rule.right].some((ref) => !replySlot(ref.record))) {
+        fail('binding needs numbered inputs from the fixed JSON-lines caller and record.py');
+        return;
+      }
+      bindings.push({ rule, check: check.id });
     } else if (rule.type === 'reply') {
       if (!record) { fail('the kit has no environment/record.py, so no reply is recorded'); return; }
       // A record chosen by what the program was asked has a slot of its own,
@@ -1547,12 +2115,22 @@ export function generateFixture(repo, name, directory) {
   };
   // A check whose part is not written yet waits, apart from the problems.
   const waiting = gating.filter((check) => check.rule === undefined && check.recipe === undefined).map((check) => check.id);
-  for (const check of gating.filter((entry) => !waiting.includes(entry.id))) satisfy(check.rule, check, (reason) => unsatisfied.push({ check: check.id, reason }), true);
-  const scopedRequests = [...slots.values()].flatMap((slot) => slot.requests ?? []);
-  const remaining = requests.filter((request) => !globalCounts.has(request)
-    || scopedRequests.filter((other) => coversRequest(other, request)).length < globalCounts.get(request));
-  const witnesses = [...remaining, ...scopedRequests];
-  const ordered = [...first.filter((request) => !witnesses.some((other) => coversRequest(other, request))), ...remaining];
+  // A human may judge the meaning of a required write. Keep its structured
+  // observation in the positive sample without promoting it to a verdict.
+  const protectedWrites = list(checks.journey_case?.external_events).flatMap((event) => protectedRoutes(event.before));
+  const requiredObservation = (rule) => isRecord(rule) && (
+    (rule.type === 'effect' && protectedWrites.some((op) => op.service === rule.service &&
+       op.method === rule.method && (op.path === rule.path || routePattern(rule.path).test(op.path)))) ||
+    (['any', 'all'].includes(rule.type) && list(rule.rules).some(requiredObservation)));
+  const samples = protectedWrites.length ? list(checks.journey).flatMap((step) => list(step?.manual))
+    .filter((line) => requiredObservation(line?.observation))
+    .map((line) => ({ id: line.check, rule: line.observation })) : [];
+  for (const check of [...gating.filter((entry) => !waiting.includes(entry.id)), ...samples]) {
+    satisfy(check.rule, check, (reason, stagedUpdate) => {
+      if (stagedUpdate) pendingUpdates.push({ check: check.id, reason, stagedUpdate });
+      else unsatisfied.push({ check: check.id, reason });
+    }, true);
+  }
   // The reply records in order, those chosen by what the program was asked
   // after the numbered ones, the last one also holding what "last" asks.
   const chosen = [...slots.keys()].filter((key) => typeof key === 'string' && key.startsWith('where '));
@@ -1565,6 +2143,104 @@ export function generateFixture(repo, name, directory) {
     if (slots.get('last').requests) (replies.at(-1).requests ??= []).push(...slots.get('last').requests);
     if (slots.get('last').json) Object.assign(replies.at(-1).json ??= {}, slots.get('last').json);
   }
+  if (bindings.length) {
+    const issue = bindFixtureKeys(replies, bindings);
+    if (issue) unsatisfied.push(issue);
+  }
+  // Defer ordering until all checks have contributed their requests and
+  // "last" has been folded into its actual caller record.
+  const groups = [requests, ...replies.map((slot) => slot.requests ??= [])];
+  const bind = ({ key, request, matcher }) => {
+    const group = key === null ? null : key === 'last' ? groups.at(-1) : slots.get(key).requests;
+    // Ordering may only name the target, while an effect on that exact
+    // target also checks the payload. Reuse a unique stronger witness.
+    // Never add a blank update just to order one that already exists.
+    if (group && !group.some((row) => isDeepStrictEqual(row, request))) {
+      const sameRoute = group.filter((row) => row.service === request.service && row.method === request.method &&
+        row.target === request.target && effects.has(row) &&
+        isDeepStrictEqual(effects.get(row).status ?? '2xx', matcher.status ?? '2xx'));
+      const includes = (detail, base) => Object.entries(base.where ?? {}).every(([field, value]) =>
+        Object.hasOwn(detail.where ?? {}, field) && isDeepStrictEqual(detail.where[field], value));
+      const candidates = sameRoute.filter((row) => includes(effects.get(row), matcher));
+      if (candidates.length === 1) return { request: candidates[0], group };
+      // Conversely a response-only effect can leave the request body to
+      // the order. Refine its unique placeholder in this invocation only.
+      if (sameRoute.length === 1 && isRecord(request.body)) {
+        const [row] = sameRoute;
+        const rule = effects.get(row);
+        if (row.body === undefined && row.form === undefined && timesOf(rule.count) === 1 &&
+            includes(matcher, rule)) {
+          group[group.indexOf(row)] = request;
+          effects.set(request, { ...rule, where: matcher.where });
+        }
+      }
+    }
+    return { request, group };
+  };
+  shareEffectReceipts(services, groups, effects);
+  for (const [a, b] of orders) ensureOrder(bind(a), bind(b), groups);
+  // State checks read the result. A staged write to that resource must
+  // establish it on its own. Seeding the final value before the first call
+  // would hide missing transitions. Dry-run the evidence with no such write.
+  const staged = groups.slice(1).flat();
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const row = requests[i];
+    const state = stateWrites.get(row);
+    if (state && row.method === 'POST' && isRecord(row.body)) {
+      // An existing create with this exact entity key can also witness
+      // final state. Supplement only absent fields. Never invent a second
+      // creation, overwrite a conflicting value, or collapse distinct keys.
+      const key = state.key_field ?? 'id';
+      // The target literal may have been declared on a required
+      // handoff rather than repeated in a response-only effect. Only
+      // that invocation is eligible, and an explicit body wins.
+      const required = list(checks.journey_case?.stages).map((s) => s?.handoff).filter((h) =>
+        h?.required === true && h.service === row.service && h.method === row.method && h.path === row.target &&
+        isDeepStrictEqual(h.where?.['body.' + key], state.key));
+      const candidates = staged.filter((r) => r.service === row.service && r.method === row.method &&
+        r.target === row.target && !Object.hasOwn(r, 'form') && (r.body === undefined || isRecord(r.body)) &&
+        (Object.hasOwn(r.body ?? {}, key) ? isDeepStrictEqual(r.body[key], state.key)
+          : required.length === 1 && groups[required[0].record]?.includes(r)));
+      if (candidates.length === 1) {
+        const [create] = candidates;
+        create.body = { ...row.body, ...create.body };
+        create.headers['content-type'] ??= 'application/json';
+        requests.splice(i, 1);
+        continue;
+      }
+    }
+    if (state && ['PATCH', 'PUT'].includes(row.method) &&
+        (staged.some((r) => r.url_env === row.url_env && r.method === row.method && r.target === row.target) ||
+         requests.some((r) => effects.has(r) && isDeepStrictEqual(r, row)))) requests.splice(i, 1);
+  }
+  // A scoped receipt (including a captured chain step) can also satisfy a
+  // global count. Keep only the outstanding minimum of identical requests.
+  const covered = new Map();
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const row = requests[i];
+    if (!effects.has(row)) continue;
+    const count = covered.get(row) ?? staged.filter((other) => coversRequest(other, row)).length;
+    if (count) { requests.splice(i, 1); covered.set(row, count - 1); }
+  }
+  const issued = groups.flat();
+  const ordered = [...first.filter((request) => !issued.some((other) => coversRequest(other, request))), ...requests];
+  for (const event of checks.journey_case?.external_events ?? []) {
+    const { when, observe } = event;
+    // The first request to a route may concern a different subject. Select
+    // the triggering request only after its response is available.
+    const triggers = [...ordered, ...replies.flatMap((slot) => slot.requests ?? [])].filter((r) =>
+      r.service === when.service && r.method === when.method && r.target.split('?')[0] === when.path);
+    const entry = services.get(observe.service);
+    if (!triggers.length || !entry) {
+      unsatisfied.push({ check: event.check, reason: 'Positive control needs the external trigger request and a configured observation service.' });
+      continue;
+    }
+    const read = sent(entry, { method: observe.method, path: observe.path, query: {}, body: observe.body });
+    const match = { body: when.body, response: when.response };
+    for (const trigger of new Set(triggers)) {
+      (trigger.observe ??= []).push({ id: event.id, match, read, query: observe.query, delay_ms: event.delay_ms ?? 0 });
+    }
+  }
   const records = replies.map((slot) => ({ ...(slot.requests ? { requests: slot.requests } : {}), stdout: slot.json ? JSON.stringify(slot.json) : String(slot.stdout ?? ''), stderr: String(slot.stderr ?? ''),
     exit_status: Number.isInteger(slot.exit_status) ? slot.exit_status : 0,
     ...(slot.stdin_json ? { stdin: JSON.stringify(slot.stdin_json) } : Object.hasOwn(slot, 'stdin') ? { stdin: String(slot.stdin) } : {}) }));
@@ -1574,6 +2250,16 @@ export function generateFixture(repo, name, directory) {
     services: Object.fromEntries([...services].map(([service, entry]) => [service, [entry.standin.config, entry.seed]])),
     requests: ordered, replies: records.map((entry) => ({ argv: ['sh'], cwd: '/', uid: 65534, gid: 65534, signal: null, ...entry })),
   });
+  // An unbound parent is harmless only when a scoped effect on this item
+  // already exists and checks.py verified the entire check without a
+  // synthetic update. Preserve the route diagnostic if verification failed.
+  for (const { check, reason, stagedUpdate } of pendingUpdates) {
+    const [result, detail] = tried.results?.[check] ?? [];
+    const candidate = staged.some((row) => effects.has(row) && stagedUpdate(row));
+    if (!candidate || result !== 'pass') {
+      unsatisfied.push({ check, reason: candidate && detail ? `${reason}. Staged update: ${detail}` : reason });
+    }
+  }
   const listed = new Set(unsatisfied.map((entry) => entry.check));
   for (const check of gating.filter((entry) => isRecord(entry.rule) && !listed.has(entry.id))) {
     const [result, text] = tried.results?.[check.id] ?? [];

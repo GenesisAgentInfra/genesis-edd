@@ -64,6 +64,27 @@ def provider(name, data):
     if not path.startswith('/') or path.startswith(('/__standin','//')):
         return [403,{},{}]
     headers = {k.lower():v for k,v in data['headers'].items()}
+    if name == '@screen':
+        if CONTROL.get('screen') is not True:
+            return [404,{},{}]
+        if path != '/v1/action' or data['method'] != 'POST':
+            return [403,{},{}]
+        command = json.loads(base64.b64decode(data['body'],validate=True))
+        # The broker also checks these bounds and the live viewport. Do not
+        # relay free-form text, headers or extra keys across the VM boundary.
+        op = command.get('action') if isinstance(command, dict) else None
+        if not ((op == 'observe' and len(command) == 1)
+                or (op == 'scroll' and len(command) == 2 and type(command.get('dy')) is int
+                    and 0 < abs(command['dy']) <= 1200)
+                or (op == 'click' and len(command) == 3 and all(
+                    type(command.get(k)) is int and 0 <= command[k] < 65536 for k in ('x','y')))):
+            return [403,{},{}]
+        result = cloud('screen',action=command)
+        png = base64.b64decode(result['png'],validate=True)
+        if (not png.startswith(b'\x89PNG\r\n\x1a\n') or len(png) > 6 << 20
+                or hashlib.sha256(png).hexdigest() != result['sha256']):
+            raise ValueError('Invalid screen receipt')
+        return [200,{'content_base64':result['png']},{'Content-Type':'image/png','Cache-Control':'no-store'}]
     if name in local:
         return local[name].handle(data['method'],path,headers,base64.b64decode(data['body']))
     if name not in hosted:
@@ -88,13 +109,22 @@ class Bus(socketserver.StreamRequestHandler):
     def handle(self):
         try:
             data = json.loads(self.rfile.readline(131072))
-            with lock:
-                result = [409,{},{}] if frozen.is_set() else provider(data['service'],data)
-        except Exception as exc:
-            print('Provider transport failed',type(exc).__name__,flush=True)
+        except Exception:
             broken.set()
-            result = [502,{},{}]
-        self.wfile.write(json.dumps(result).encode()+b'\n')
+            self.wfile.write(b'[502,{},{}]\n')
+            return
+        with lock:
+            try:
+                result = [409,{},{}] if frozen.is_set() or broken.is_set() else provider(data['service'],data)
+            except Exception as exc:
+                print('Provider transport failed',type(exc).__name__,flush=True)
+                broken.set()
+                result = [502,{},{}]
+            self.request.settimeout(10)
+            try:
+                self.wfile.write(json.dumps(result).encode()+b'\n')
+            except OSError:
+                broken.set()
 
 
 class Seal(BaseHTTPRequestHandler):
@@ -120,6 +150,11 @@ class Seal(BaseHTTPRequestHandler):
                         for e in evidence['events']:
                             if e['service']==name:
                                 f.write(json.dumps(dict(e['entry'],seq=e['seq']),ensure_ascii=False)+'\n')
+            elif CONTROL.get('screen') is True:
+                if cloud('seal_screen') != {'sealed':True}:
+                    broken.set()
+                    self.send_error(502)
+                    return
             self.send_response(204)
             self.end_headers()
 
@@ -150,11 +185,15 @@ def prepare(services, required):
     BUS.mkdir()
     EVIDENCE.mkdir()
     shutil.copy2('transport.py',BUS/'transport.py')
-    write(BUS/'hosts.json',services)
-    spec = importlib.util.spec_from_file_location('standin',ENV/'.edd-kit/environment/standin.py')
-    engine = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(engine)
-    catalog = cloud('catalog')
+    if '@screen' in services:
+        raise ValueError('Reserved service')
+    screen = {'@screen':'127.0.0.1'} if CONTROL.get('screen') is True else {}
+    write(BUS/'hosts.json',{**services,**screen})
+    if services:
+        spec = importlib.util.spec_from_file_location('standin',ENV/'.edd-kit/environment/standin.py')
+        engine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(engine)
+    catalog = cloud('catalog') if services else {}
     if not set(required) <= catalog.keys():
         raise RuntimeError('The hosted catalog is missing a requested provider')
     for name in services:
@@ -206,7 +245,8 @@ def run():
     subprocess.run(['uv','venv','--python','3.12','venv'],check=True)
     subprocess.run(['uv','pip','install','--python','venv/bin/python','--quiet','harbor==0.27.0'],check=True)
     receipt['setup_seconds'] = round(time.monotonic()-tic,3)
-    if cfg['services']:
+    use_bus = bool(cfg['services']) or CONTROL.get('screen') is True
+    if use_bus:
         env.update(EDD_ADAPTER=agent,EDD_SEAL_URL=prepare(cfg['services'], cfg.get('hosted_required', [])),EDD_SEAL=seal_token)
         agent = 'edd_hosted:HostedAgent'
     cmd = ['venv/bin/harbor','run','-p',str(TASK),'-a',agent,'-k','1','-n','1','-o',str(LOGS),'--job-name','harbor','--quiet','--yes']
@@ -216,7 +256,7 @@ def run():
     outcome = subprocess.run(cmd,env=env,timeout=360)
     receipt['harbor_seconds'] = round(time.monotonic()-tic,3)
     receipt['harbor_exit'] = outcome.returncode
-    if cfg['services'] and not frozen.is_set():
+    if use_bus and not frozen.is_set():
         raise RuntimeError('Run did not reach the evidence check')
     if broken.is_set():
         raise RuntimeError('Simulation transport failed')
@@ -227,7 +267,11 @@ def package_result(logs, destination, receipt):
     # Never turn a missing or oversized requested recording into a successful run.
     files = [file for file in logs.rglob('*')
              if file != logs/'instabox.json' and file.is_file() and not file.is_symlink()]
-    movies = [file for file in files if file.relative_to(logs).match('harbor/*/agent/desktop.mp4')]
+    # Multi-step Harbor archives the shared agent log in the final step.
+    def recording(parts):
+        return (parts[0] == 'harbor' and parts[-2:] == ('agent', 'desktop.mp4')
+                and (len(parts) == 4 or (len(parts) == 6 and parts[2] == 'steps')))
+    movies = [file for file in files if recording(file.relative_to(logs).parts)]
     if receipt.get('desktop'):
         if len(movies) != 1 or not movies[0].stat().st_size:
             receipt.setdefault('error', 'Missing or ambiguous desktop recording')

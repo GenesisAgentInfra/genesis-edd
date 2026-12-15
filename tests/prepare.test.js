@@ -114,7 +114,8 @@ test('offline catalog exposes provider capabilities and binding names, not imple
   assert.equal(all.json.schemaVersion, 2);
   assert.deepEqual(all.json.source, { provider: 'bundled', mode: 'offline-fallback' });
   const services = all.json.services;
-  assert.equal(Object.keys(services).length, 28);
+  assert.equal(Object.keys(services).length, 29);
+  assert.ok(services['web-replay']);
   assert.deepEqual(serviceExecution('slack'), { local: { provider: 'standin' }, cloud: { provider: 'twins' } });
   assert.equal(serviceExecution('stripe').cloud.provider, 'native');
   assert.equal(serviceExecution('web').cloud.provider, 'standin');

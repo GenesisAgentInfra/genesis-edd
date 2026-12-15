@@ -5,9 +5,78 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import { hostedCall, stageInstaBox } from '../src/instabox.js';
+import { hostedCompatibility, hostedCall, stageInstaBox } from '../src/instabox.js';
 import { mockCatalog, runtimeStandins, standinImage } from '../src/mock-catalog.js';
 import { runTools } from '../src/run.js';
+
+const assets = 'skills/write-eval/assets';
+function shipped(name) {
+  return JSON.parse(readFileSync(path.join(assets, 'standins', name + '.json'), 'utf8'));
+}
+
+function putConfig(kit, name, config) {
+  const dir = path.join(kit, 'standins');
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name + '.json');
+  writeFileSync(file, JSON.stringify(config));
+  return file;
+}
+
+test('offline hosted comparisons ignore project bindings, data, JSON key order and separate private services', (t) => {
+  const kit = mkdtempSync(path.join(tmpdir(), 'edd-hosted-'));
+  t.after(() => rmSync(kit, { recursive: true, force: true }));
+  const names = ['hosted', 'native'].flatMap((file) => JSON.parse(readFileSync(path.join(assets, file + '.json'))));
+  for (const service of names) {
+    const config = shipped(service);
+    config.url_env = 'PROJECT_URL';
+    config.collections = {};
+    config.routes = config.routes.map((r) => Object.fromEntries(Object.entries(r).reverse()));
+    putConfig(kit, service, config);
+  }
+  putConfig(kit, 'private-feed', { routes: [{ path: '/feed' }] });
+  assert.deepEqual(hostedCompatibility(kit, [...names, 'private-feed', 'web']), []);
+});
+
+test('the first route difference identifies changes in precedence, behavior and added or missing paths without payloads', (t) => {
+  const kit = mkdtempSync(path.join(tmpdir(), 'edd-hosted-'));
+  t.after(() => rmSync(kit, { recursive: true, force: true }));
+  const added = shipped('linkedin');
+  const index = added.routes.length;
+  added.routes.push({ method: 'GET', path: '/private-feed?secret=hidden-value', body: { data: 'hidden-value' } });
+  putConfig(kit, 'linkedin', added);
+  const changed = shipped('stripe');
+  changed.routes[0].headers = { custom: 'hidden-value' };
+  putConfig(kit, 'stripe', changed);
+  const reordered = shipped('slack');
+  reordered.routes.reverse();
+  putConfig(kit, 'slack', reordered);
+  const removed = shipped('gmail');
+  removed.routes.pop();
+  putConfig(kit, 'gmail', removed);
+  const gaps = hostedCompatibility(kit, ['linkedin', 'stripe', 'slack', 'gmail', 'linkedin']);
+  assert.deepEqual(gaps.map((g) => g.service), ['linkedin', 'stripe', 'slack', 'gmail']);
+  assert.equal(gaps[0].route_index, index);
+  assert.equal(gaps[0].route, 'GET /private-feed');
+  assert.equal(gaps[0].shipped_route, null);
+  assert.equal(gaps[1].route, gaps[1].shipped_route);
+  assert.notEqual(gaps[2].route, gaps[2].shipped_route);
+  assert.equal(gaps[3].route, null);
+  assert.doesNotMatch(JSON.stringify(gaps), /hidden-value|secret/);
+});
+
+test('offline hosted checks report missing or invalid definitions without exposing parser inputs', (t) => {
+  const kit = mkdtempSync(path.join(tmpdir(), 'edd-hosted-'));
+  t.after(() => rmSync(kit, { recursive: true, force: true }));
+  writeFileSync(putConfig(kit, 'slack', {}), 'hidden-value');
+  putConfig(kit, 'github', { routes: [null] });
+  putConfig(kit, 'notion', { ...shipped('notion'), mcp: 'private' });
+  const gaps = hostedCompatibility(kit, ['gmail', 'slack', 'github', 'notion']);
+  assert.match(gaps[0].reason, /missing/);
+  assert.match(gaps[1].reason, /JSON/);
+  assert.match(gaps[2].reason, /routes array/);
+  assert.match(gaps[3].reason, /MCP/);
+  assert.doesNotMatch(JSON.stringify(gaps), /hidden-value/);
+});
 
 test('a hosted run requires a Genesis ticket and HTTPS, never a provider account or local Docker', (t) => {
   for (const key of ['GENESIS_EDD_RUNNER_URL','GENESIS_EDD_RUNNER_TOKEN','INSTABOX_API_KEY','DAYTONA_API_KEY']) {
@@ -42,6 +111,18 @@ test('generated stand-ins become loopback providers with separate evidence in on
   const seed = path.join(env,'standins/slack.json');
   writeFileSync(seed,'{"collections":{}}');
   writeFileSync(file,stringify(doc));
+  const kit = path.join(env, '.edd-kit');
+  assert.throws(() => stageInstaBox(task), /slack\.json is missing/);
+  const custom = shipped('slack');
+  custom.routes.unshift({ method: 'POST', path: '/alt/messages', body: 'hidden-value' });
+  putConfig(kit, 'slack', custom);
+  assert.throws(() => stageInstaBox(task), (error) => {
+    assert.match(error.message, /Offline hosted check.*POST \/alt\/messages.*separately named.*run locally/);
+    assert.doesNotMatch(error.message, /hidden-value/);
+    return true;
+  });
+  assert.equal(readFileSync(file, 'utf8'), stringify(doc));
+  putConfig(kit, 'slack', shipped('slack'));
   const hosts = stageInstaBox(task);
   assert.deepEqual(hosts, { slack: '127.0.0.2', web: '127.0.0.3' });
   const call = hostedCall({ id: 'journey', directory: task, hosts }, task, task, { timeout: 1 }, []);
@@ -77,6 +158,7 @@ test('SDK loopback stays in the sealed task on Docker and InstaBox', async (t) =
   const catalog = mockCatalog(['slack', 'linear']);
   const services = runtimeStandins([catalog.services.slack, catalog.services.linear]);
   for (const { name } of services) writeFileSync(path.join(env, 'standins', name + '.json'), '{}');
+  for (const { name, config } of services) putConfig(path.join(env, '.edd-kit'), name, config);
   const text = composeText(services, standinImage, false).replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit');
   const doc = parse(text);
   assert.equal(doc.services.main.environment.LINEAR_API_URL, 'http://127.0.0.1:8080');
@@ -101,4 +183,17 @@ test('SDK loopback stays in the sealed task on Docker and InstaBox', async (t) =
     assert.equal(sealedOf(task).value, false);
   }
   assert.throws(() => composeText([...services, services[1]], 'python', false), /same loopback port/);
+});
+
+test('a new collection in a hosted seed is caught before provisioning a machine', (t) => {
+  const kit = mkdtempSync(path.join(tmpdir(), 'edd-hosted-seed-'));
+  t.after(() => rmSync(kit, { recursive: true, force: true }));
+  const env = path.join(kit, 'environment');
+  putConfig(kit, 'slack', shipped('slack'));
+  putConfig(env, 'slack', { collections: { messages: [{ id: 'm' }] } });
+  assert.deepEqual(hostedCompatibility(kit, ['slack'], env), []);
+  putConfig(env, 'slack', { collections: { extra: [{ secret: 'do-not-display' }] } });
+  const issues = hostedCompatibility(kit, ['slack'], env);
+  assert.match(issues[0].reason, /collection absent/);
+  assert.doesNotMatch(JSON.stringify(issues), /do-not-display/);
 });

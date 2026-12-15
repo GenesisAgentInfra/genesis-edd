@@ -1,10 +1,18 @@
 import { acrossAttempts, requiredRules } from './stability.js';
 import { sealedCompose } from './compose.js';
 export { sealedCompose } from './compose.js';
-import { eventProblem, standinServer } from './standin.js';
+import { eventProblem as scheduledEventProblem } from './standin.js';
 import { mockCatalog } from './mock-catalog.js';
+import { eventProblem, eventSeed } from './external-events.js';
+import { inputBindingPlan } from './input-bindings.js';
+import { localCatalog } from './catalog.js';
+import { accessProblem, adapterEvents, catalogBrief, checkStages, cloudCatalog, designStages, instructionSlotGaps, liveBrowserNeeds, liveBrowserSource, screenCompatible, screenOrigin, screenServices } from './capabilities.js';
+import { hostedCompatibility, unusedHostedCollection } from './instabox.js';
+import { bindingProblem } from './bindings.js';
+import { lookupProblem } from './lookups.js';
+import { standinServer } from './standin.js';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
@@ -26,7 +34,21 @@ const traceHelper = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets
 // The shipped check library, which a package of checks.json 1.2 holds beside
 // the helper and which judges its checks' rules.
 const CHECKS_HELPER = 'tests/checks.py';
-const checksHelper = () => readFileSync(path.join(ROOT, 'skills/write-eval/assets/checks.py'), 'utf8');
+function checksHelper(directory) {
+  const source = (file) => readFileSync(path.join(ROOT, 'skills/write-eval/assets', file), 'utf8');
+  const base = source('checks.py');
+  let stages;
+  try { stages = readJSON(path.join(directory, 'tests/checks.json')).journey_case?.stages; } catch { return base; }
+  if (!Array.isArray(stages) || !stages.some((stage) => stage?.event)) return base;
+  // Use only bundled, unsigned protocol code, never a project's adapter.
+  const marker = '# BEGIN interaction observer';
+  const unsigned = source('slack_events.py').split('\ndef block_actions(');
+  const observer = source('interactions.py').replace(/^from slack_events import .+$/m, '');
+  if (!base.includes(marker) || unsigned.length !== 2) throw new Error('Missing interaction library marker.');
+  const lib = [unsigned[0], observer, 'return observe'].join('\n').replace(/^(.+)$/gm, '    $1');
+  return base.replace(/# BEGIN interaction observer[\s\S]+?# END interaction observer/,
+    () => 'def _interaction_library():\n' + lib + '\nobserve_interactions = _interaction_library()');
+}
 // The shipped stand-in server, which the kit holds once it has stand-in
 // configs, one per service, under standins/.
 const STANDIN_SERVER = 'environment/standin.py';
@@ -744,6 +766,16 @@ function readCompose(file) {
   try { return { compose: parse(readFileSync(file, 'utf8'), { merge: true, logLevel: 'error' }) }; } catch (error) { return { error: error.message.split('\n')[0] }; }
 }
 
+// The whole package may be open because of an unrelated service, verifier
+// or task-level allowlist while the browser itself has no network at all.
+// Do not infer access from any other configuration (including proxies).
+export function browserNetworkDisabled(directory) {
+  const { compose } = readCompose(path.join(directory, 'environment/docker-compose.yaml'));
+  const main = compose?.services?.main;
+  const peer = /^service:([a-z][a-z0-9_-]*)$/.exec(main?.network_mode)?.[1];
+  return (peer ? compose.services[peer] : main)?.network_mode === 'none';
+}
+
 // Whether a package is sealed: the evaluated program and every stand-in
 // service run without access to outside networks, as Harbor 0.27 runs them.
 // { value, reason, warning?, allowlist? }; allowlist is true when task.toml
@@ -1083,35 +1115,6 @@ function readinessTier(repo, name, spec, cases, eligible) {
   return proposedTier(true, latest);
 }
 
-// How a dependency is reached, as the user confirms it (access in an entry
-// of dependencies): via says whether a live one reaches the real service or
-// a test account the user owns for this, a frozen one a recording or a
-// stand-in, a simulated one a stand-in; credentials are the host variables
-// that carry its key or token; browser_state the host variable that names a
-// logged-in browser state file, or null; side_effects what a run may change
-// there, required for a live one ("none" for read-only access); terms what
-// the service's terms say of automated access, when that is a risk.
-const ACCESS_VIA = { live: ['real_service', 'test_account'], frozen: ['recorded', 'stand_in'], simulated: ['stand_in'] };
-const ACCESS_KEYS = ['via', 'credentials', 'browser_state', 'side_effects', 'terms'];
-const HOST_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// Why an entry's access is not valid, or null.
-function accessProblem(entry) {
-  const { access } = entry;
-  if (access === undefined) return null;
-  if (!record(access)) return 'has an access that is not an object.';
-  const unknown = Object.keys(access).filter((key) => !ACCESS_KEYS.includes(key));
-  if (unknown.length) return `has access fields this version does not know: ${unknown.join(', ')} (it knows ${ACCESS_KEYS.join(', ')}).`;
-  if (!ACCESS_VIA[entry.mode].includes(access.via)) return `is ${entry.mode}, so access.via is ${ACCESS_VIA[entry.mode].join(' or ')}.`;
-  if (access.credentials !== undefined && (!Array.isArray(access.credentials) || access.credentials.some((name) => typeof name !== 'string' || !HOST_NAME.test(name))
-    || new Set(access.credentials).size !== access.credentials.length)) return 'has access.credentials that are not a list of distinct host variable names.';
-  if (access.browser_state !== undefined && access.browser_state !== null && (typeof access.browser_state !== 'string' || !HOST_NAME.test(access.browser_state))) {
-    return 'has an access.browser_state that is neither null nor the name of the host variable that holds the path of the state file.';
-  }
-  if (access.side_effects !== undefined && !nonempty(access.side_effects)) return 'has an empty access.side_effects.';
-  if (entry.mode === 'live' && !nonempty(access.side_effects)) return 'is live, so access.side_effects says what a run may change there ("none" for read-only access).';
-  if (access.terms !== undefined && access.terms !== null && !nonempty(access.terms)) return 'has an empty access.terms.';
-  return null;
-}
 // An access as the summary of a package gives it.
 const accessOf = (access) => ({ via: access.via, credentials: Array.isArray(access.credentials) ? [...access.credentials] : [],
   browser_state: nonempty(access.browser_state) ? access.browser_state : null, side_effects: nonempty(access.side_effects) ? access.side_effects.trim() : null,
@@ -1223,7 +1226,12 @@ const scenariosOf = (handoff) => handoff.requirements.flatMap((requirement) =>
   requirement.scenarios.map((scenario, index) => ({
     case: `${stemOf(requirement.id)}-s${index + 1}`,
     requirement: requirement.id, requirement_name: requirement.name, statement: requirement.statement ?? '', state: requirement.state ?? null, ...scenario,
+    ...(handoff.workflow?.stages.at(-1).requirement === requirement.id &&
+      { constraintStart: handoff.workflow.stages.at(-1).expected.length }),
   })));
+const browserEvidence = (value) => /^human browser /.test(value);
+export const requiresBrowser = (handoff) => scenariosOf(handoff).some((scenario) =>
+  scenario.path !== 'branch' && scenario.evidence?.some(browserEvidence));
 const scenarioKey = (scenario) => `${scenario?.requirement}\n${scenario?.name}`;
 const namedEntry = (entry) => record(entry) && nonempty(entry.requirement) && nonempty(entry.name);
 const nameOf = ({ requirement, name }) => ({ requirement, name });
@@ -1513,7 +1521,7 @@ function writeShared(directory, kit) {
   const tests = path.join(directory, 'tests');
   mkdirSync(tests, { recursive: true });
   writeFileSync(path.join(tests, 'genesis.sh'), HELPER);
-  if (shipsChecks(directory)) writeFileSync(path.join(directory, CHECKS_HELPER), checksHelper());
+  if (shipsChecks(directory)) writeFileSync(path.join(directory, CHECKS_HELPER), checksHelper(directory));
   const target = path.join(tests, 'shared');
   rmSync(target, { recursive: true, force: true });
   const shared = path.join(kit, 'verifier');
@@ -1551,17 +1559,338 @@ function receiptSelection(receipts) {
     && fields.every((field) => typeof field === 'string' && /^body(?:\.[^.*\s]+)+$/u.test(field)));
 }
 
+// Enable display capture for new journeys in display-capable kits only.
+// Existing packages and explicit opt-outs retain their original plan.
+function desktopAvailable(kit) {
+  try {
+    const config = readJSON(path.join(kit, 'harness.json'));
+    if (typeof config.desktop === 'boolean') return config.desktop;
+    const dockerfile = readFileSync(path.join(kit, 'environment/Dockerfile'), 'utf8')
+      .split('\n').filter((line) => !line.trimStart().startsWith('#')).join(' ');
+    return /\bxvfb\b/i.test(dockerfile) && /\bffmpeg\b/i.test(dockerfile);
+  } catch { return false; }
+}
+
 function journeyCaseProblem(value) {
   if (!record(value) || !['instruction', 'world', 'expected'].every((key) => nonempty(value[key]))) {
     return 'a shared case needs non-empty instruction, world and expected strings';
   }
-  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts'].includes(key))) return 'unknown shared case field';
+  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts', 'lookups', 'stages', 'web_replay', 'external_events'].includes(key))) return 'unknown shared case field';
   if (value.services !== undefined && !(Array.isArray(value.services) && value.services.every((name) => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name)))) return 'services lists stand-in service names';
+  const pin = value.web_replay;
+  if (pin !== undefined && (!value.services?.includes('web-replay') || !record(pin) || Object.keys(pin).length !== 2 ||
+      !screenOrigin(pin.origin) || new URL(pin.origin).port || typeof pin.digest !== 'string' || !/^[0-9a-f]{64}$/.test(pin.digest))) {
+    return 'web_replay needs the declared web-replay service, its HTTPS origin and an exact SHA-256 digest';
+  }
   if (value.desktop !== undefined && typeof value.desktop !== 'boolean') return 'desktop is true or false';
   if (value.receipts !== undefined && !receiptSelection(value.receipts)) return 'receipts maps a service to named request body fields, for example ["body.text"].';
+  return eventProblem(value.external_events, value.services) || lookupProblem(value);
+}
+
+function authoringSource(repo, name, draft) {
+  const frozen = frozenSpec(repo, name);
+  if (frozen.handoff) return { id: frozen.handoff.id, handoff: frozen.handoff.handoff, draft: false };
+  if (!draft) throw specBlocked(frozen.gaps);
+  const source = draftHandoff(repo, name, frozen);
+  if (source) return source;
+  const structural = frozen.gaps.filter((gap) => gap?.kind !== 'business' && gap?.code !== 'handoff_missing');
+  throw specBlocked(structural.length ? structural : frozen.gaps, 'a Spec that validates');
+}
+
+function evidenceOf(item, index) {
+  const given = Array.isArray(item.evidence) ? item.evidence[index] : null;
+  const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
+  return evidence ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
+}
+
+// Derive exactly the same THEN lines and manual review obligations for a
+// design and a package. A design never supplies rules, verdicts or consent.
+function journeyOutline(plan) {
+  const walked = plan.filter((item) => item.path !== 'branch');
+  const checks = walked.flatMap((item) => item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? []
+    : [{ intent: item.requirement, then: line, expect: line, role: 'gating', ...evidenceOf(item, index) }])))
+    .map((check, index) => ({ id: `c${index + 1}`, ...check }));
+  return {
+    journey: walked.map((item) => ({ requirement: item.requirement, name: item.name,
+      manual: item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? [{ then: line, reason: HUMAN_REASON }] : [])) })),
+    out_of_scope: plan.filter((item) => item.path === 'branch').map((item) => ({ requirement: item.requirement, name: item.name, reason: 'branch' })),
+    checks,
+  };
+}
+
+const successPath = (walked, workflow) => ({
+  ...(workflow ? { workflow } : {}),
+  success_path: walked.map(({ case: id, requirement, statement, name, given, when, then, evidence }) =>
+    ({ id, requirement, statement, name, given, when, then, evidence })),
+});
+
+function designOutline(plan, workflow) {
+  return { ...successPath(plan.filter((item) => item.path !== 'branch'), workflow), ...journeyOutline(plan) };
+}
+
+// Workflow stages are business steps. Several can happen in one invocation,
+// but each has its own trigger, dependencies and outcomes to account for.
+function workflowStageProblem(handoff, journeyCase) {
+  if (!handoff.workflow) return null;
+  const scenarios = scenariosOf(handoff);
+  const stages = journeyCase?.stages;
+  if (!Array.isArray(stages) || stages.length !== handoff.workflow.stages.length) {
+    return 'Bind every Workflow stage separately in stages, in the frozen order. Internal stages may share a caller record.';
+  }
+  for (const [i, stage] of handoff.workflow.stages.entries()) {
+    const covers = stages[i]?.covers;
+    const scenario = scenarios[i];
+    if (scenario?.requirement !== stage.requirement || !Array.isArray(covers) || covers.length !== 1 || covers[0] !== scenario.case) {
+      return `Workflow stage ${i + 1} [${stage.id}] must cover only ${scenario?.case} in the frozen order.`;
+    }
+  }
   return null;
 }
 
+// The editable journey and the stage bindings are independent projections.
+// Validate both against the Spec so an edit to one cannot hide a lost step.
+export function workflowPackageProblem(handoff, { id, directory, checks }) {
+  if (!handoff.workflow) return null;
+  if (id !== JOURNEY || checks?.schema_version !== '1.2' || !record(checks.journey_case) ||
+      !Array.isArray(checks.journey) || checks.scenario !== undefined) {
+    return 'A Workflow needs one shared package in evals/journey with checks.json 1.2, journey and journey_case.';
+  }
+  const scenarios = scenariosOf(handoff);
+  if (checks.journey.length !== scenarios.length || scenarios.some((s, i) => scenarioKey(checks.journey[i]) !== scenarioKey(s)) ||
+      !Array.isArray(checks.out_of_scope) || checks.out_of_scope.length) {
+    return 'The journey must list every Workflow stage in the frozen order, with no stages out of scope.';
+  }
+  // Harbor reads per-step instructions in place of the shared input. A
+  // Workflow binds records within that one input, never a second script.
+  if (packageSteps(directory).length) {
+    return 'A Workflow uses one instruction.md. Keep all caller records in the shared case instead of separate Harbor steps.';
+  }
+  // A rule and its editable declaration may agree with one another while
+  // both read a different field from the one the user specified.
+  const byIntent = new Map(scenarios.map((s) => [s.requirement, s]));
+  for (const check of Array.isArray(checks.checks) ? checks.checks : []) {
+    if (check?.role !== 'gating') continue;
+    const scenario = byIntent.get(check.intent);
+    if (!scenario) continue; // Unknown intents are diagnosed by validation.
+    const lines = Array.isArray(check.then_group) ? check.then_group : [check.then];
+    for (const line of lines) {
+      if (!nonempty(line)) continue;
+      const at = scenario.then.findIndex((text) => thenKey(text) === thenKey(line));
+      const { evidence, reply_fields: fields } = evidenceOf(scenario, at);
+      if (!evidence) continue; // The author chooses the source of an unmarked outcome.
+      if (evidence === HUMAN || check.evidence !== evidence) {
+        return `Workflow ${check.intent} outcome ${at + 1} requires the frozen evidence source ${evidence}.`;
+      }
+      if (fields && (!Array.isArray(check.reply_fields) ||
+          canonical([...check.reply_fields].sort()) !== canonical([...fields].sort()))) {
+        return `Workflow ${check.intent} outcome ${at + 1} must retain the frozen reply fields: ${fields.join(', ')}.`;
+      }
+    }
+  }
+  return null;
+}
+
+const serviceTargets = (needs, service) => needs.filter((n) => n?.service === service && n.interface !== 'browser' &&
+  !Object.hasOwn(n, 'origin') && (n.route || n.operation || n.collection));
+
+const proposalField = (field) => typeof field === 'string' && REPLY_FIELD.test(field) &&
+  field.split('.').every((part) => /^(?:[\p{L}_][\p{L}\p{M}\p{N}_-]*|\d+)$/u.test(part) &&
+    !['__proto__', 'prototype', 'constructor'].includes(part));
+
+// Suggestions remain separate from frozen markers and package checks. Read
+// these again even for a saved design, as the author may have edited stages.
+function evidenceProposals(handoff, journey, entries) {
+  if (entries === undefined) return undefined;
+  if (!Array.isArray(entries)) throw new Error('--case-file: evidence_proposals must be a list.');
+  const walked = scenariosOf(handoff).filter((s) => s.path !== 'branch');
+  const proposals = new Map();
+  for (const [i, entry] of entries.entries()) {
+    const label = `--case-file: evidence_proposals[${i}]`;
+    if (!record(entry) || Object.keys(entry).some((key) => !['scenario', 'line', 'source', 'observe', 'reply_fields'].includes(key)) ||
+        !nonempty(entry.scenario) || !Number.isSafeInteger(entry.line) || entry.line < 1 || !nonempty(entry.source) || !nonempty(entry.observe)) {
+      throw new Error(`${label} needs scenario, a one-based line, source and an observation in observe.`);
+    }
+    const { scenario, line, source, reply_fields } = entry;
+    if (reply_fields !== undefined && (source !== 'reply' || !Array.isArray(reply_fields) || !reply_fields.length ||
+        !reply_fields.every(proposalField) || new Set(reply_fields).size !== reply_fields.length)) {
+      throw new Error(`${label}.reply_fields requires source reply and distinct JSON field paths such as trains.0.id.`);
+    }
+    const key = `${scenario}:${line}`;
+    const item = walked.find((s) => s.case === scenario);
+    if (!item || line > item.then.length) throw new Error(`${label} must name a success scenario and one of its outcome lines.`);
+    if (evidenceOf(item, line - 1).evidence) throw new Error(`${label} cannot replace the Spec's EVIDENCE.`);
+    if (proposals.has(key)) throw new Error(`${label} duplicates a proposal for the same outcome.`);
+    const stage = Array.isArray(journey.stages) && journey.stages.find((s) => Array.isArray(s?.covers) && s.covers.includes(scenario));
+    if (!Array.isArray(stage?.needs)) throw new Error(`${label} requires a stage covering this scenario.`);
+    if (source === 'desktop' && journey.desktop !== true) throw new Error(`${label} needs desktop recording.`);
+    const needs = line - 1 >= item.constraintStart ? journey.stages.flatMap((s) => Array.isArray(s?.needs) ? s.needs : []).filter(record) : stage.needs;
+    if (![HUMAN, 'desktop', 'reply', 'runner'].includes(source) && !serviceTargets(needs, source).length) {
+      throw new Error(`${label} needs a service route, operation or collection on this stage.`);
+    }
+    proposals.set(key, entry);
+  }
+  return proposals;
+}
+
+// Each line indexes a THEN or AND within the named success scenario.
+// Targets are declared places to look, never observations or rules. Derive
+// them after stage validation on every design read, outside the saved outline
+// that binds a v1 case to its Spec.
+function evidencePlan(scenarios, stages, proposals) {
+  const bindings = new Map(stages.flatMap((stage) => stage.covers.map((id) => [id, stage])));
+  const allNeeds = stages.flatMap((stage) => stage.needs);
+  const records = [...new Set(stages.map((stage) => stage.record).filter(Boolean))];
+  return scenarios.flatMap((item) => {
+    const { record, event, after, needs: local } = bindings.get(item.case);
+    const binding = { scenario: item.case, ...(record ? { record } : { after }), ...(event ? { event } : {}) };
+    return item.then.map((_, index) => {
+      const proposal = proposals?.get(`${item.case}:${index + 1}`);
+      const global = index >= item.constraintStart;
+      const needs = global ? allNeeds : local;
+      const scope = global ? { scenario: item.case, scope: 'workflow', records } : binding;
+      const row = { ...scope, line: index + 1, ...(proposal ? { proposed: true, observe: proposal.observe } : {}) };
+      const { evidence = proposal?.source, reply_fields = proposal?.reply_fields } = evidenceOf(item, index);
+      if (!evidence) return { ...row, source: null, outstanding: 'source_rule_and_proof' };
+      if (proposal?.source === 'desktop') return { ...row, source: evidence, desktop: true,
+        targets: needs.filter((n) => n.interface === 'browser'), outstanding: 'manual_review' };
+      if (proposal?.source === 'runner') return { ...row, source: evidence, outstanding: 'rule_and_proof' };
+      if (evidence === HUMAN) {
+        const manual = { ...row, source: HUMAN, outstanding: 'manual_review' };
+        if (!browserEvidence(item.evidence?.[index])) return manual;
+        const sites = item.evidence[index].split(' ').slice(2);
+        return { ...manual, desktop: true, targets: needs.filter((n) => n.interface === 'browser' && sites.includes(n.service)) };
+      }
+      if (evidence === 'reply') return { ...row, source: evidence, reply_fields: reply_fields ?? [],
+        outstanding: proposal && !reply_fields ? 'target_rule_and_proof' : 'rule_and_proof' };
+      const targets = serviceTargets(needs, evidence);
+      return { ...row, source: evidence, targets, outstanding: targets.length ? 'rule_and_proof' : 'target_rule_and_proof' };
+    });
+  });
+}
+
+function isDesign(value, name) {
+  return value?.design_version === 1 && value.change === name && value.executable === false &&
+    ['design', 'environment_pending'].includes(value.status) && /^sha256:[a-f0-9]{64}$/.test(value.spec) &&
+    Number.isSafeInteger(value.records) && value.records > 0 && typeof value.draft === 'boolean' &&
+    Array.isArray(value.journey_case?.stages) && value.journey_case.stages.length > 0 &&
+    Array.isArray(value.environment?.gaps) && Array.isArray(value.dependencies) &&
+    ['journey', 'success_path', 'checks', 'out_of_scope'].every((key) => Array.isArray(value[key])) &&
+    !journeyCaseProblem(value.journey_case);
+}
+
+function loadJourneyCase(repo, name, caseFile, source, { design = false } = {}) {
+  const value = readJSON(path.resolve(repo, caseFile));
+  let journeyCase = value;
+  if (record(value) && 'design_version' in value) {
+    if (!isDesign(value, name)) throw new Error('--case-file: expected a journey design for this change.');
+    if (value.spec !== source.id) throw new Error('--case-file: this journey design belongs to a different Spec. Review the current success path and redesign the case.');
+    const outline = designOutline(scenariosOf(source.handoff), source.handoff.workflow);
+    if (Object.keys(outline).some((key) => canonical(outline[key]) !== canonical(value[key]))) {
+      throw new Error('--case-file: the design checks or scenarios differ from the Spec.');
+    }
+    // The environment is rediscovered. In particular an old origin or its
+    // supposed access status cannot grant a new package live access.
+    journeyCase = value.journey_case;
+  } else if (record(value) && ('evidence_proposals' in value || 'input_bindings' in value)) {
+    if (!design) throw new Error('--case-file: use eval design --write to keep evidence_proposals and input_bindings, then supply the saved design to eval new.');
+    const { evidence_proposals, input_bindings, ...input } = value;
+    journeyCase = input;
+  }
+  const error = journeyCaseProblem(journeyCase);
+  if (error) throw new Error(`--case-file: ${error}`);
+  const kit = kitDirectory(repo);
+  if (journeyCase.desktop === undefined && desktopAvailable(kit)) journeyCase.desktop = true;
+  const { form, problem } = instructionForm(kit);
+  if (problem) throw new Error(problem);
+  if (form && journeyCase.instruction.split('\n').some((line) => line.trim() && !form.test(line.trim()))) {
+    throw new Error('The shared case instruction does not match the kit adapter instruction_line.');
+  }
+  if (journeyCase.external_events) {
+    const { checks } = journeyOutline(scenariosOf(source.handoff));
+    if (journeyCase.external_events.some((r) => !checks.some((c) => c.id === r.check))) {
+      throw new Error('--case-file: external event needs a check on the selected success path.');
+    }
+  }
+  const proposals = evidenceProposals(source.handoff, journeyCase, value.evidence_proposals);
+  return { journeyCase, proposals, bindings: value.input_bindings };
+}
+
+function saveDesign(repo, name, result) {
+  const directory = eddDirectory(repo, name);
+  const file = localPath(repo, path.relative(repo, path.join(directory, 'design.json')));
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  const text = JSON.stringify(result, null, 2) + '\n';
+  mkdirSync(directory, { recursive: true });
+  if (!info) writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
+  else {
+    let previous;
+    if (info.isFile() && info.nlink === 1) {
+      try { previous = readJSON(file); } catch { /* never replace unrelated files */ }
+    }
+    if (!isDesign(previous, name) || Object.keys(previous).some((key) => !Object.hasOwn(result, key))) {
+      throw new Error('Refusing to replace an unrelated design.json. Keep it elsewhere before saving a design.');
+    }
+    const temporary = `${file}.${process.pid}.tmp`;
+    writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
+    try { renameSync(temporary, file); } finally { rmSync(temporary, { force: true }); }
+  }
+  return file;
+}
+
+function capabilityError(gaps) {
+  const error = new Error('Cannot exercise the declared success path. Preserve the Spec and resolve the missing triggers or capabilities.');
+  error.code = 'CAPABILITY_UNAVAILABLE';
+  error.gaps = gaps.map(({ reason, ...facts }) => gapOf('capability_unavailable', 'kit', 'agent', 'technical', reason, facts));
+  return error;
+}
+
+// Offline authoring only. Neither a design nor a missing page is a package,
+// an execution preflight, or evidence that a candidate passed a check.
+export function designJourney(repo, name, { caseFile, draft = false, write = false } = {}) {
+  if (caseFile === undefined) {
+    if (write) throw new Error('--write requires --case-file.');
+    const brief = newEval(repo, name, { journey: true, caseBrief: true, draft });
+    const gaps = [
+      ...(brief.missing_browser_pages ?? []).map((item) => ({ ...item, reason: 'Missing browser page binding.' })),
+      ...(brief.live_browser_pages ?? []).map((item) => ({ ...item, reason: 'Live browser access is unverified.' })),
+    ];
+    return { ...brief, change: name, executable: false, status: gaps.length ? 'environment_pending' : 'design',
+      case_format: { ...brief.case_format,
+        external_events: 'For an external change during one invocation, bind {id, when, action, delay_ms, observe, before, check}. Use dynamic response references. See references/external-events.md. Only the simulator performs the external action.',
+        input_bindings: 'For a later JSON input, declare {record, path, field, type, from}. Use a typed path to a data value, and a prior independent {record, channel, source, action} or initial for an existing ID. A plan does not grant access or prove the value.',
+        evidence_proposals: 'Optional list of {scenario, line, source, observe} for outcomes without Spec EVIDENCE. Count THEN and AND from 1 per scenario. Choose human, desktop, reply, runner or a service bound on that stage. Only reply can add reply_fields, e.g. ["trains.0.id"]. Describe the observation and any cross-check. Proposals remain pending review or proof.' },
+      environment: { gaps },
+      ...(brief.browser ? { browser: 'Bind each named site on its stage with interface browser, a concrete GET page route and desktop true. A missing page can stay pending in a design. Never infer live access.' } : {}),
+      next: `Write one shared case covering the success path. Run edd eval design ${name} --case-file case.json${draft ? ' --draft' : ''} --write.` };
+  }
+  const source = authoringSource(repo, name, draft);
+  const { journeyCase, proposals, bindings } = loadJourneyCase(repo, name, caseFile, source, { design: true });
+  const plan = scenariosOf(source.handoff);
+  const walked = plan.filter((s) => s.path !== 'branch');
+  const { environment, gaps, records } = designStages(kitDirectory(repo), walked, journeyCase);
+  const problem = workflowStageProblem(source.handoff, journeyCase);
+  if (problem) gaps.push({ reason: problem });
+  if (gaps.length) throw capabilityError(gaps);
+  const live = new Set(liveBrowserNeeds(journeyCase).map(({ service, origin }) => `browser:${service} ${origin}`));
+  const next = `Run edd eval environment ${name}${source.draft ? ' --draft' : ''}. Add --env docker or --env instabox only after the user selects a backend.`;
+  const result = {
+    design_version: 1, change: name, spec: source.id, draft: source.draft,
+    status: environment.gaps.length ? 'environment_pending' : 'design', executable: false,
+    journey_case: journeyCase, records, ...designOutline(plan, source.handoff.workflow),
+    input_bindings: bindings === undefined ? [] : bindings,
+    input_plan: inputBindingPlan(journeyCase, bindings, records, environment.gaps),
+    ...(proposals ? { evidence_proposals: [...proposals.values()] } : {}),
+    evidence_plan: evidencePlan(walked, journeyCase.stages, proposals),
+    dependencies: [
+      ...(journeyCase.services ?? []).map((name) => ({ name, mode: name === 'web-replay' ? 'frozen' : 'simulated' })),
+      ...[...live].map((name) => ({ name, mode: 'live', access: 'unverified',
+        hosted: screenForKit(kitDirectory(repo), journeyCase) ? 'requires_session' : 'unsupported' })),
+    ],
+    environment,
+    next: write ? next : `Save the design with --write. ${next}`,
+  };
+  return write ? { ...result, file: saveDesign(repo, name, result) } : result;
+}
 
 // One package per scenario of the Spec that has none yet, or, with journey,
 // the journey package: one end-to-end package for the user's whole goal, in
@@ -1584,36 +1913,77 @@ function journeyCaseProblem(value) {
 // the draft is kept under spec-drafts/: such a package can be validated and
 // proved, never confirmed, baselined or run, until `eval rebind` binds it to
 // an export. When the Spec is exported, draft changes nothing.
+// Use the frozen Spec here and in plan/validate. Deriving coverage from the
+// submitted check list would let a missing or human-judged stage disappear.
+function screenForKit(kit, journey) {
+  if (!liveBrowserNeeds(journey).length) return null;
+  try { return screenCompatible(readJSON(path.join(kit, 'harness.json')), journey); }
+  catch { return null; }
+}
+
+function liveBrowserDependencies(kit, journey) {
+  const needs = liveBrowserNeeds(journey);
+  if (!needs.length) return [];
+  let harness;
+  try { harness = readJSON(path.join(kit, 'harness.json')); } catch { return null; }
+  const sources = new Map();
+  for (const { service, origin } of needs) {
+    const source = liveBrowserSource(harness, service);
+    if (!source || origin !== source.origin) return null;
+    sources.set(service, { name: `browser:${service} ${origin}`, mode: 'live', access: source.access });
+  }
+  return [...sources.values()];
+}
+
+export function liveBrowserProblem(kit, checks) {
+  const required = liveBrowserDependencies(kit, checks?.journey_case);
+  const declared = Array.isArray(checks?.dependencies) ? checks.dependencies : [];
+  // Compare both ways so dropping a stage cannot silently turn a live
+  // dependency into a simulated page. Leave unrelated legacy entries alone.
+  const bound = declared.filter((entry) => typeof entry?.name === 'string' && /^browser:[a-z0-9_-]+ https:\/\//.test(entry.name));
+  if (!required || bound.length !== required.length || required.some((entry) => {
+    const matching = bound.filter((d) => d?.name === entry.name);
+    return matching.length !== 1 || canonical(matching[0]) !== canonical(entry);
+  })) return 'The live browser dependencies must match the project source and read-only access declaration.';
+  return null;
+}
+
+export function inspectStages(kit, handoff, journeyCase, cloud, requireKit = false) {
+  const result = checkStages(kit, scenariosOf(handoff).filter((s) => s.path !== 'branch'), journeyCase, localCatalog(kit, { hashes: cloud?.status === 'available' }), cloud, requireKit);
+  const problem = workflowStageProblem(handoff, journeyCase);
+  if (problem) {
+    result.gaps.push({ reason: problem });
+    result.status = result.local.status = 'blocked';
+    if (result.cloud?.status === 'checked') result.cloud.status = 'blocked';
+  }
+  if (journeyCase.services?.includes('web-replay') && !journeyCase.web_replay) {
+    result.status = 'blocked';
+    result.gaps.push({ service: 'web-replay', reason: 'Pin the approved origin and digest in the shared case web_replay field before creating a package.' });
+  }
+  return result;
+}
+
 export function newEval(repo, name, options = {}) {
+  if (options.preflight && !options.caseFile && !options.caseBrief) throw new Error('--preflight requires --journey with --case-brief or --case-file.');
+  if (options.cloud && !options.caseFile && !options.caseBrief) throw new Error('--cloud requires --case-brief or --case-file.');
   const traceInput = options.traceInput;
   const journey = options.journey === true;
   if (traceInput !== undefined && !validTracePath(traceInput)) {
     throw new Error('--trace-input requires an absolute normalized container file path for trusted evidence, outside the agent and verifier log directories.');
   }
   if (traceInput !== undefined && journey) throw new Error('--trace-input writes one trace package per scenario, and --journey one package for the whole journey: give one of them.');
-  let journeyCase;
-  if (options.caseFile !== undefined) {
-    if (!journey) throw new Error('--case-file requires --journey.');
-    journeyCase = readJSON(path.resolve(repo, options.caseFile));
-    const error = journeyCaseProblem(journeyCase);
-    if (error) throw new Error(`--case-file: ${error}`);
-    const { form, problem } = instructionForm(kitDirectory(repo));
-    if (problem) throw new Error(problem);
-    if (form && journeyCase.instruction.split('\n').some((line) => line.trim() && !form.test(line.trim()))) {
-      throw new Error('The shared case instruction does not match the kit adapter instruction_line.');
-    }
+  if (options.caseFile !== undefined && !journey) throw new Error('--case-file requires --journey.');
+  const source = authoringSource(repo, name, options.draft === true);
+  const { workflow } = source.handoff;
+  if (workflow && (!journey || (!options.caseBrief && !options.caseFile))) {
+    throw new Error('A Workflow needs one shared journey. Use --journey --case-brief to inspect it, then --journey --case-file to bind every stage.');
   }
-  const frozen = frozenSpec(repo, name);
+  const { journeyCase, proposals, bindings } = options.caseFile === undefined ? {} : loadJourneyCase(repo, name, options.caseFile, source);
   const warnings = [];
-  let source = frozen.handoff ? { id: frozen.handoff.id, handoff: frozen.handoff.handoff, draft: false } : null;
-  if (!source && options.draft === true) {
-    source = draftHandoff(repo, name, frozen);
-    if (!source) {
-      const structural = frozen.gaps.filter((gap) => gap?.kind !== 'business' && gap?.code !== 'handoff_missing');
-      throw specBlocked(structural.length ? structural : frozen.gaps, 'a Spec that validates');
-    }
+  if (proposals?.size) warnings.push('Evidence proposals remain in design.json. Review them separately when authoring package rules and manual checks.');
+  if (requiresBrowser(source.handoff) && !options.caseBrief && !journeyCase) {
+    throw new Error('A browser observation requires a shared journey with bound page routes. Use --journey --case-file.');
   }
-  if (!source) throw specBlocked(frozen.gaps);
   const prepared = changeRuntime(repo, name);
   const first = !source.draft && !traceInput && !readCases(path.join(eddDirectory(repo, name), 'evals')).length;
   if (first && !prepared && requiresPreparation(repo, name)) {
@@ -1630,20 +2000,81 @@ export function newEval(repo, name, options = {}) {
     const kit = kitDirectory(repo);
     const contract = path.join(repo, 'runtime-contract.md');
     const harness = path.join(kit, 'harness.json');
-    const folder = path.join(kit, 'standins');
     const selected = standins?.map(({ name }) => name);
+    const local = localCatalog(kit, { hashes: false });
+    const settings = existsSync(harness) ? readJSON(harness) : null;
+    // Project only checked origins below. Malformed entries may contain raw
+    // login material. Do not echo them, even as part of the harness.
+    const publicSettings = record(settings) ? { ...settings } : settings;
+    if (record(publicSettings)) delete publicSettings.live_browser;
+    const services = Object.keys(local.services).filter((key) => local.services[key].kind === 'kit');
+    const pathItems = scenariosOf(source.handoff).filter((item) => item.path !== 'branch');
+    const pages = pathItems.flatMap((item) => (item.evidence ?? []).filter(browserEvidence)
+      .flatMap((mark) => mark.split(' ').slice(2).map((service) => ({ scenario: item.case, service }))));
+    const connectedOrigin = screenServices(settings, pages.map(({ service }) => service));
+    const missingPages = pages.filter(({ service }) => record(settings?.live_browser) && Object.hasOwn(settings.live_browser, service)
+          ? !liveBrowserSource(settings, service) : !local.services[service]?.browser_routes?.length);
+    // No remote API can supply a missing client browser binding. A strict
+    // brief can stop before cloud discovery or any large authoring output.
+    if (options.preflight && missingPages.length) {
+      const error = new Error('Required browser pages are unavailable. Resolve the project bindings before writing the case. API calls cannot replace recorded visits.');
+      error.code = 'CAPABILITY_UNAVAILABLE';
+      error.gaps = missingPages.map((facts) => gapOf('capability_unavailable', 'kit', 'agent', 'technical',
+        'Missing browser page. Provide a compatible page or an authorized read-only browser origin for this scenario.', facts));
+      throw error;
+    }
     return {
-      spec: source.id, ...launch, success_path: scenariosOf(source.handoff).filter((item) => item.path !== 'branch')
-        .map(({ requirement, statement, name, given, when, then, evidence }) => ({ requirement, statement, name, given, when, then, evidence })),
+      spec: source.id, ...launch, ...successPath(pathItems, workflow),
+      ...(selected?.length ? { catalog: mockCatalog(selected), environment_catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null) }
+        : { catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null) }),
+      desktop_default: desktopAvailable(kit),
+      ...(pages.length ? {
+        browser: 'Bind each named service on its stage with interface browser, a concrete GET page route, and desktop true. Resolve missing pages before writing a case.',
+        missing_browser_pages: missingPages,
+        live_browser_pages: pages.filter(({ service }) => liveBrowserSource(settings, service))
+          .map(({ scenario, service }) => ({ scenario, service, origin: settings.live_browser[service].origin,
+            access: 'unverified', hosted: connectedOrigin ? 'requires_session' : 'unsupported' })),
+      } : {}),
+      adapter_events: adapterEvents(kit, settings),
       launch: existsSync(contract) ? readFileSync(contract, 'utf8') : null,
-      harness: existsSync(harness) ? readJSON(harness) : null,
-      services: selected ?? (existsSync(folder) ? readdirSync(folder).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)).sort() : []),
-      ...(selected?.length ? { catalog: mockCatalog(selected) } : {}),
-      case_format: { instruction: 'exact caller input', world: 'shared records and links', expected: 'observable end result' },
+      harness: publicSettings,
+      services: selected ?? services,
+      lookup_contract: 'Bind a public GET or POST request for each source read. Use service, method, target (path with real filters), optional body, record (1-based invocation) and returns (optional flat partial rows such as [{"id":"B4"}], no envelope, omit for rows already required by read rules). Never include secrets.',
+      hosted_conflicts: hostedCompatibility(kit, services),
+      authoring: { python_path: path.join(ROOT, 'skills/write-eval/scripts'),
+        example: 'from authoring import case, stage, lookup, save_part; src=("books","GET /books"); save_part("case.json",case([{"action":"find"}],"B4 in catalog","return B4",[stage(1,["find-s1"],[src])],lookups=[lookup(1,*src,{"q":"blue"})]))',
+        scope: 'For JSON lines, pass ordinary objects as records. Reuse (service, route) pairs. stage accepts event= and handoff=. lookup takes unencoded query fields, body= and returns=. Explicitly bind manual services to a stage. case accepts desktop= and receipts=.' },
+      case_format: { instruction: 'exact caller input', world: 'shared records and links', expected: 'observable end result',
+        stages: (workflow ? 'For each Workflow stage in order, cover exactly its one success_path id, matched by requirement. Internal stages may share a record. Carry each produced value to its uses and enforce constraints throughout the journey. ' : 'Cover every success_path id once. ') +
+          'Bind each stage to {covers:[id], record:1, needs:[{service,route,evidence}]} or use after:1 and event:{service,name} instead of record for a required provider callback. For a listed adapter_events callback, use record plus event on the actual JSON invocation containing its $event selector. A distinct worker call uses a following record. If the selected content must be sent exactly once to a known recipient on a dedicated route, set handoff.required to true and bind its where and equals fields per references/callbacks.md.' },
     };
+  }
+  let preflight;
+  if (journeyCase) {
+    const legacy = !workflow && existsSync(path.join(eddDirectory(repo, name), 'evals', JOURNEY, 'tests/checks.json')) &&
+      !journeyCase.stages && !options.preflight && !options.cloud && !requiresBrowser(source.handoff);
+    if (legacy) warnings.push('Existing case without stage bindings. Its capabilities remain unassessed.');
+    else {
+      preflight = inspectStages(kitDirectory(repo), source.handoff, journeyCase, options.cloud ? cloudCatalog() : null);
+      if (bindings !== undefined && !preflight.gaps.some((gap) => !gap.slot)) {
+        inputBindingPlan(journeyCase, bindings, preflight.records, preflight.gaps);
+      }
+      if (options.preflight) return { change: name, spec: source.id, preflight };
+      if (preflight.gaps.length) throw capabilityError(preflight.gaps);
+      if (preflight.live_browser) warnings.push(preflight.live_browser.hosted === 'requires_session'
+        ? 'The private browser requires an approved test account, an enabled runner and explicit authorization for this run.'
+        : 'Live page access and prerequisites are unverified. Generated Compose stays sealed. The hosted runner cannot reach these pages.');
+      if (preflight.local.gaps.length) warnings.push('Local execution needs unavailable provider implementations. See preflight.local. Do not report a local proof as a real run.');
+      if (preflight.cloud && preflight.cloud.status !== 'checked') warnings.push('Cloud preflight: ' + preflight.cloud.status + '. Inspect preflight.cloud before offering a hosted run. Check local suitability independently.');
+    }
   }
   if (options.draft === true && !source.draft) warnings.push('The Spec is exported as it is, so the new packages are bound to that export, not to a draft.');
   const root = path.join(eddDirectory(repo, name), 'evals');
+  if (workflow) for (const item of readCases(root)) {
+    const problem = workflowPackageProblem(source.handoff, item) || workflowStageProblem(source.handoff, item.checks.journey_case);
+    if (problem) throw new Error(`${item.id}: ${problem}`);
+    if (item.checks.spec_ref?.sha256 !== source.id) throw new Error(`${item.id}: Stale Workflow. Rebind or regenerate the package before reuse.`);
+  }
   const unnamed = unnamedPackages(repo, name);
   // The folders whose checks.json names no scenario, by the requirement their name starts with.
   const unclaimed = new Map();
@@ -1668,30 +2099,25 @@ export function newEval(repo, name, options = {}) {
   // scenario is walked.
   const marked = plan.some((item) => item.path !== undefined || Array.isArray(item.evidence));
   const walked = plan.filter((item) => item.path !== 'branch');
-  const evidenceOf = (item, index) => {
-    const given = Array.isArray(item.evidence) ? item.evidence[index] : null;
-    const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
-    return evidence ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
-  };
   if (journey && existsSync(path.join(root, JOURNEY))) {
-    if (journeyCase && canonical(readJSON(path.join(root, JOURNEY, 'tests/checks.json')).journey_case ?? null) !== canonical(journeyCase)) {
+    const existing = journeyCase && readJSON(path.join(root, JOURNEY, 'tests/checks.json')).journey_case;
+    if (journeyCase && canonical(existing ?? null) !== canonical(existing?.lookups ? { lookups: [], ...journeyCase } : journeyCase)) {
       throw new Error('The existing journey has a different case. Review its tests/checks.json before changing the case.');
     }
     kept.add(JOURNEY);
   } else if (journey) {
-    const checks = walked.flatMap((item) => item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? []
-      : [{ intent: item.requirement, then: line, expect: line, role: 'gating', ...evidenceOf(item, index) }])))
-      .map((check, index) => ({ id: `c${index + 1}`, ...check }));
+    const { checks, ...outline } = journeyOutline(plan);
     writePackage(path.join(root, JOURNEY), {
       task: taskToml(name, JOURNEY, `The user's journey: ${walked.map((item) => `${item.requirement} ${item.name}`).join('; ')}`),
       input: journeyCase ? journeyCase.instruction.trim() + '\n' : journeyInstruction(walked), kit,
       declared: {
-        schema_version: '1.2', status: 'confirmed', behavior_evidence: true, ...(journeyCase ? { journey_case: journeyCase } : {}),
+        schema_version: '1.2', status: 'confirmed', behavior_evidence: true, ...(journeyCase ? { capability_version: 1, journey_case: { lookups: [], ...journeyCase } } : {}),
         spec_ref: specRef(null),
-        journey: walked.map((item) => ({ requirement: item.requirement, name: item.name,
-          manual: item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? [{ then: line, reason: HUMAN_REASON }] : [])) })),
-        out_of_scope: plan.filter((item) => item.path === 'branch').map((item) => ({ requirement: item.requirement, name: item.name, reason: 'branch' })),
-        dependencies: [],
+        ...outline,
+        dependencies: [...liveBrowserDependencies(kit, journeyCase),
+          ...(journeyCase?.web_replay ? [{ name: 'web-replay', mode: 'frozen',
+            access: { via: 'recorded', side_effects: 'none' },
+            stand_in: `Read-only snapshot of ${journeyCase.web_replay.origin} at SHA-256 ${journeyCase.web_replay.digest}.` }] : [])],
         checks,
         fixtures: [],
       },
@@ -1729,8 +2155,11 @@ export function newEval(repo, name, options = {}) {
   const pathless = plan.filter((item) => item.path === undefined).length;
   const unsourced = walked.reduce((count, item) => count + item.then.filter((line, index) => !evidenceOf(item, index).evidence).length, 0);
   return {
+    ...(preflight ? { preflight } : {}),
     change: name, spec: source.id, ...launch, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
-    note: journey && marked
+    note: workflow
+      ? 'Keep every Workflow stage in order in this shared journey. The final scenario also carries the constraints that apply across the whole run. Verify each trigger and the transfer of each required value between stages.'
+      : journey && marked
       ? `${created.length ? 'The journey package' : 'The journey package is there already and was not rewritten. It'} follows the Spec's markers: the scenarios marked PATH success or not marked are on its journey, in the Spec's order, and those marked branch are out_of_scope with reason branch. Each THEN or AND line on the journey has a gating check carrying the Spec's EVIDENCE as evidence (the reply fields an EVIDENCE reply names as reply_fields, which its reply rule reads besides exit_status and signal), but a line marked human, which its scenario's manual lists for the user.${pathless || unsourced ? ` The Spec leaves ${[pathless ? `${pathless} scenario${pathless === 1 ? '' : 's'} without PATH` : '', unsourced ? `${unsourced} line${unsourced === 1 ? '' : 's'} without EVIDENCE` : ''].filter(Boolean).join(' and ')} for the lead to decide: a branch scenario moves with its checks to out_of_scope, and a line only a person can judge moves to its scenario's manual list.` : ''} Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed.${source.draft ? ' It is bound to the Spec draft: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.' : ''}`
       : journey
       ? `${created.length ? 'The journey package' : 'The journey package is there already and was not rewritten. It'} lists every scenario of the Spec on its journey, in the Spec's order, with one gating check per THEN or AND line of each, whose then names the line and whose expect starts as its text. Order journey as the user walks the goal, each requirement's success path, and move every branch scenario (a failure, an alternative path, error handling) with its checks to out_of_scope with reason branch: those are neither packaged nor reported as gaps. Its environment/docker-compose.yaml gives main network_mode: none, so it is sealed.${source.draft ? ' It is bound to the Spec draft: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.' : ''}`
@@ -1787,7 +2216,7 @@ export function sharedCodeMismatches(repo, name, ids) {
     if (helper !== shipped) found.push({ case: id, file: 'tests/genesis.sh', expected: shipped, actual: helper });
     const ships = shipsChecks(directory);
     if (ships) {
-      const expected = digest(checksHelper());
+      const expected = digest(checksHelper(directory));
       const actual = read(path.join(directory, CHECKS_HELPER));
       if (actual !== expected) found.push({ case: id, file: CHECKS_HELPER, expected, actual });
     }
@@ -2066,7 +2495,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     if (world && part.events !== undefined) {
       if (!record(part.events)) problem(shown, null, 'events maps services to ordered world events.');
       else for (const [service, events] of Object.entries(part.events)) {
-        const issue = eventProblem(service, events, part.seed?.[service], checks.journey_case);
+        const issue = scheduledEventProblem(service, events, part.seed?.[service], checks.journey_case);
         if (issue) problem(shown, null, issue);
       }
     }
@@ -2099,6 +2528,21 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     if (candidates.length < 2) return candidates[0] ?? null;
     return candidates.find((entry) => list(findScenario(specHandoff(), entry.requirement, entry.name)?.scenario.then).some((line) => thenKey(String(line)) === thenKey(text))) ?? null;
   };
+  const markerOf = (holder, text) => {
+    if (!holder) return null;
+    const scenario = findScenario(specHandoff(), holder.requirement, holder.name)?.scenario;
+    const index = list(scenario?.then).findIndex((line) => thenKey(String(line)) === thenKey(String(text)));
+    // Legacy exports may leave the evidence source to the author.
+    // Distinguish an existing unmarked line from a missing Spec line.
+    return index < 0 ? null : list(scenario.evidence)[index] ?? '';
+  };
+  // Dropping reply_fields locally must not weaken a bound Spec's named paths.
+  const bareReply = (check) => {
+    if (check.evidence !== 'reply' || check.reply_fields !== undefined) return false;
+    if (!next.spec_ref) return true;
+    const lines = check.then ? [check.then] : list(check.then_group);
+    return lines.length > 0 && lines.every((text) => nonempty(text) && ['', 'reply'].includes(markerOf(holderOf(check.intent, text), text)));
+  };
   // A check a part moved to the manual lines, back as a gating check of its
   // lines, with the evidence the Spec's EVIDENCE marker gives its first line.
   const restore = (id) => {
@@ -2106,9 +2550,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     const holder = entries.find((entry) => list(entry.manual).some((line) => record(line) && line.check === id));
     if (!holder) return null;
     holder.manual = holder.manual.filter((line) => !(record(line) && line.check === id));
-    const scenario = findScenario(specHandoff(), holder.requirement, holder.name)?.scenario;
-    const index = list(scenario?.then).findIndex((line) => thenKey(String(line)) === thenKey(String(lines[0])));
-    const given = Array.isArray(scenario?.evidence) ? scenario.evidence[index] : null;
+    const given = markerOf(holder, lines[0]);
     const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
     const marks = evidence && evidence !== 'human' ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
     const check = { id, intent: holder.requirement, ...(lines.length > 1 ? { then_group: lines } : { then: lines[0] }), expect: lines.join(' '), role: 'gating', ...marks };
@@ -2220,6 +2662,17 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
       const seed = seeds.get(service);
       for (const [collection, items] of Object.entries(collections)) {
         if (!Array.isArray(items) || !items.every(record)) { problem(shown, null, `seed.${service}.${collection} is a list of items, each a JSON object.`); continue; }
+        // Omit only redundant placeholders in a generated shared world.
+        // Keep custom collections, explicit clears and all populated rows.
+        if (sharedWorld?.part === part && !items.length &&
+            unusedHostedCollection(service, found.config, collection) &&
+            !list(seed.config.routes).some((route) => route?.collection === collection)) {
+          const current = seed.config.collections?.[collection];
+          if (current === undefined || (Array.isArray(current) && !current.length)) {
+            if (current !== undefined) delete seed.config.collections[collection];
+            continue;
+          }
+        }
         const key = keyField([seed.config, found.config], collection);
         // An item two parts give alike is one item, such as a resource the
         // program's configuration names that several scenarios use.
@@ -2245,7 +2698,31 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     if (expanded.problems.length) expanded.problems.forEach((text) => problem(owner.get(check.id) ?? null, check.id, text, true));
     else check.rule = expanded.rule;
   }
-  if (sharedWorld) {
+  // A removed rule must not survive in a previous provider seed. Never
+  // project an invalid case or construct seed paths from unvalidated names.
+  const journey = checks.journey_case;
+  if (journey && !journeyCaseProblem(journey)) {
+    for (const service of new Set(journey.services)) {
+      const file = SEEDS + '/' + service + '.json';
+      let seed = seeds.get(service);
+      if (!seed) {
+        let config = {};
+        const source = path.join(directory, file);
+        if (existsSync(source)) {
+          try { config = readJSON(source); } catch { config = null; }
+          if (!record(config)) {
+            problem(null, null, file + ' is not a readable seed.');
+            continue;
+          }
+        }
+        if (!Object.hasOwn(config, 'events') && !journey.external_events?.some((r) => r.when.service === service)) continue;
+        seed = { file, config, collections: new Map() };
+        seeds.set(service, seed);
+      }
+      seed.config = eventSeed(seed.config, journey.external_events, service);
+    }
+  }
+  if (sharedWorld && !journey?.external_events?.length) {
     // Removing a schedule must clear it on re-sync even if the entire service
     // disappeared from the authored seed.
     const file = `${SEEDS}/slack.json`;
@@ -2264,7 +2741,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
   }
   const words = checks.journey_case ? [checks.journey_case.instruction].filter(nonempty) : parts.map(({ part }) => part.instruction).filter(nonempty);
   return {
-    parts: parts.map(({ shown }) => shown), checks: next, rules, manual, owner,
+    parts: parts.map(({ shown }) => shown), checks: next, rules, manual, owner, bareReply,
     recipes: all.filter((check) => record(check) && check.recipe !== undefined).map((check) => check.id),
     seeds: [...seeds.values()].map(({ file, config, collections }) => ({ file, config: { ...config, collections: { ...(record(config.collections) ? config.collections : {}), ...Object.fromEntries(collections) } } })),
     instruction: words.length ? `${words.map((text) => text.trim()).join('\n\n')}\n` : null, problems,
@@ -2331,10 +2808,18 @@ export function lintPart(repo, name, part) {
   const standin = standinReader(kitDirectory(repo), directory);
   const merged = partsMerge(repo, directory, checks, standin, leftOut);
   const problems = [...merged.problems];
+  const warnings = [];
   for (const check of merged.checks.checks ?? []) {
     if (merged.owner.get(check.id) !== shown || !record(check.rule)) continue;
-    for (const problem of [...ruleProblems(check.rule, standin).filter((row) => !row.warning), ...replyFieldProblems(check, merged.checks.checks), ...stabilityProblems(check, merged.checks.checks)]) {
+    for (const problem of [...ruleProblems(check.rule, standin).filter((row) => !row.warning), ...stabilityProblems(check, merged.checks.checks)]) {
       problems.push({ part: shown, check: check.id, text: problem.text });
+    }
+    const bare = merged.bareReply(check);
+    for (const { field, text } of replyFieldProblems(check, merged.checks.checks)) {
+      if (bare && field.startsWith('stdout.json.') && REPLY_FIELD.test(field.slice('stdout.json.'.length))) {
+        warnings.push({ part: shown, check: check.id,
+          text: `rule_field_unknown: EVIDENCE reply names no fields. Verify ${field} against the public launch contract.` });
+      } else problems.push({ part: shown, check: check.id, text });
     }
   }
   for (const line of manualEntries(merged.checks).filter((entry) => record(entry?.observation))) {
@@ -2342,7 +2827,20 @@ export function lintPart(repo, name, part) {
       problems.push({ part: shown, check: line.check, text: issue.text });
     }
   }
-  return { part: shown, ok: problems.length === 0, problems };
+  const waiting = part !== 'world' && (checks.journey_case?.lookups?.length || checks.journey_case?.services?.includes('web-replay')) &&
+    !existsSync(path.join(directory, 'parts/world.json'));
+  if (!problems.length && !waiting) {
+    const own = { ...merged.checks, checks: listOfOwned(merged.checks.checks),
+      journey: (Array.isArray(merged.checks.journey) ? merged.checks.journey : []).map((step) => ({ manual: listOfOwned(step?.manual) })) };
+    function listOfOwned(entries) {
+      return (Array.isArray(entries) ? entries : []).filter((entry) => merged.owner.get(entry?.id ?? entry?.check) === shown);
+    }
+    for (const text of planner.sourceProblems(kitDirectory(repo), directory, own, merged.seeds, new Map(), { partial: true })) {
+      problems.push({ part: shown, check: null, text });
+    }
+  }
+  return { part: shown, ok: problems.length === 0, problems, ...(warnings.length ? { warnings } : {}),
+    ...(waiting ? { pending: 'eval validate checks source reads after the world is published' } : {}) };
 }
 
 export function mergeParts(repo, directory) {
@@ -2485,6 +2983,9 @@ export function syncEval(repo, name, options = {}) {
       }
       if (shipsChecks(item.directory) && typeof planner.generateFixture === 'function') {
         const fixture = planner.generateFixture(repo, name, item.directory);
+        for (const text of fixture.source_problems ?? []) {
+          problems.push({ case: item.id, part: null, check: null, text });
+        }
         generated.push({ case: item.id, ...fixture });
         files.push(...(fixture?.written ?? []));
       }
@@ -2539,6 +3040,7 @@ function rebindCheck(repo, name, item, from, current) {
   let basis = null;
   const old = from.sha256 ? boundHandoff(repo, name, from.sha256, from.draft === true) : null;
   if (old) {
+    if (canonical(old.workflow) !== canonical(current.handoff.workflow)) reasons.push('the frozen Workflow has changed');
     const oldFound = named.map((scenario) => findScenario(old, scenario.requirement, scenario.name));
     const lost = named.filter((scenario, index) => !oldFound[index]);
     if (lost.length) reasons.push(`the Spec it is bound to (${short(from.sha256)}) has no ${lost.map(shown).join(', no ')}`);
@@ -2599,6 +3101,8 @@ export function rebindEval(repo, name, runtime) {
     if (!record(item.checks) || !namesScenario(item.checks)) { result.unreadable.push(item.id); continue; }
     const ref = record(item.checks.spec_ref) ? item.checks.spec_ref : {};
     const from = { sha256: nonempty(ref.sha256) ? ref.sha256 : null, ...(ref.draft === true ? { draft: true } : {}) };
+    const problem = workflowPackageProblem(current.handoff, item) || workflowStageProblem(current.handoff, item.checks.journey_case);
+    if (problem) { result.stale.push({ case: item.id, from, reasons: [problem] }); continue; }
     if (from.sha256 === current.id && ref.draft !== true) { result.current.push(item.id); continue; }
     const { reasons, basis, digest: scenario } = rebindCheck(repo, name, item, from, current);
     if (reasons.length) { result.stale.push({ case: item.id, from, reasons }); continue; }
@@ -3981,14 +4485,15 @@ const helperCalls = (text) => [...text.matchAll(/^[ \t]*(gate|note|gate_code|not
 const MATCHER_FIELDS = ['service', 'method', 'path', 'where', 'status', 'record'];
 const RULE_FIELDS = {
   read: { required: ['service', 'collection', 'item'], allowed: ['service', 'collection', 'item', 'record'] },
-  effect: { required: [], allowed: [...MATCHER_FIELDS, 'count'] },
+  effect: { required: [], allowed: [...MATCHER_FIELDS, 'count', 'review_missing'] },
   no_effect: { required: [], allowed: MATCHER_FIELDS },
-  order: { required: ['first', 'then'], allowed: ['first', 'then'] },
+  order: { required: ['first', 'then'], allowed: ['first', 'then', 'every_then'] },
   chain: { required: ['steps'], allowed: ['steps'] },
   stable: { required: ['by', 'field'], allowed: [...MATCHER_FIELDS, 'by', 'field', 'across'] },
   state: { required: ['service', 'collection', 'key'], allowed: ['service', 'collection', 'key', 'key_field', 'where', 'absent', 'record'] },
   unchanged: { required: ['service'], allowed: ['service', 'except'] },
   reply: { required: ['where'], allowed: ['record', 'where'] },
+  binding: { required: ['compare', 'left', 'right'], allowed: ['compare', 'left', 'right'] },
   all: { required: ['rules'], allowed: ['rules'] },
   any: { required: ['rules'], allowed: ['rules'] },
 };
@@ -4067,13 +4572,14 @@ function referenceProblems(value, bindings) {
   return whereProblems({ [path.join('.')]: { present: true } }, source.type === 'reply' ? 'reply' : 'ledger', source.path).map(({ text }) => text);
 }
 
-function whereProblems(where, kind, boundPath, bindings) {
+function whereProblems(where, kind, boundPath, bindings, service) {
   if (!record(where) || (kind === 'reply' && !Object.keys(where).length)) return [{ text: `where maps a field to the condition it must meet: ${CONDITIONS}.` }];
   return Object.entries(where).flatMap(([field, condition]) => {
     const problems = [];
     const [root, ...rest] = field.split('.');
     const name = rest.join('.');
-    const request = kind === 'ledger' && !WHOLE_FIELDS.includes(field);
+    const request = kind === 'ledger' && !WHOLE_FIELDS.includes(field)
+      && !(service === 'web-replay' && field === 'target');
     if (request && (!LEDGER_FIELDS.includes(root) || !name)) problems.push(`where.${field}: a field of a ledger record is ${LEDGER_FIELDS.map((entry) => `${entry}.<name>`).join(', ')}, or ${WHOLE_FIELDS.join(', ')}`);
     else if (request && root === 'path' && !(nonempty(boundPath) && (pathParts(boundPath).includes(`{${name}}`) || (name === '_rest' && pathParts(boundPath).at(-1) === '*')))) problems.push(`where.${field}: the matcher's path binds no segment {${name}}${name === '_rest' ? ' (a final * binds the rest as _rest)' : ''}`);
     if (kind === 'reply' && !REPLY_FIELDS.includes(field) && !/^(stdout|stdin)\.json\.\S/.test(field)) problems.push(`where.${field}: a field of a reply record is ${REPLY_FIELDS.join(', ')} or stdout.json.<path>`);
@@ -4099,11 +4605,21 @@ function whereProblems(where, kind, boundPath, bindings) {
             && (compared === 'equals' || (compared === 'in' ? Array.isArray(condition.in) && condition.in.length > 0
               : nonempty(condition.mentions) || (Array.isArray(condition.mentions) && condition.mentions.length > 0 && condition.mentions.every(nonempty))))
           : keys.length === 1 && (keys[0] === 'present' ? typeof condition.present === 'boolean' : ['not', 'contains'].includes(keys[0]));
+        const identity = (v) => ['string', 'number', 'boolean'].includes(typeof v) ||
+          (record(v) && (v.compare === undefined || COMPARES.includes(v.compare)) &&
+            ((typeof v.equals === 'string' && Object.keys(v).every((key) => ['equals','compare'].includes(key))) ||
+             (Array.isArray(v.in) && v.in.length && v.in.every(nonempty) && Object.keys(v).every((key) => ['in','compare'].includes(key)))));
         const literalRow = (value) => record(value) && Object.keys(value).length > 0
-          && Object.entries(value).every(([key, v]) => key.length && !key.includes('.') && ['string', 'number', 'boolean'].includes(typeof v));
-        const rows = kind === 'reply' && field.startsWith('stdout.json.') && !field.split('.').includes('*')
-          && keys.every((key) => ['row', 'before'].includes(key)) && literalRow(condition.row)
-          && (!Object.hasOwn(condition, 'before') || literalRow(condition.before));
+          && Object.entries(value).every(([key, v]) => key.length && !key.includes('.') && identity(v));
+        const replyList = kind === 'reply' && field.startsWith('stdout.json.') && !field.split('.').includes('*');
+        const receiptList = kind === 'ledger' && /^(body|response)\./.test(field) && !field.endsWith('.*');
+        // Presence and nonblank selectors on a receipt must accompany a real
+        // value constraint on the very same row. Never use them as identity.
+        const receiptRow = (row) => record(row) && Object.values(row).some(identity)
+          && Object.entries(row).every(([k, v]) => k.length && !k.includes('.') && (identity(v)
+            || (record(v) && (v.present === true || v.nonblank === true) && Object.keys(v).length === 1)));
+        const rows = ((replyList && literalRow(condition.row)) || (receiptList && receiptRow(condition.row)))
+          && keys.every((key) => key === 'row' || (replyList && key === 'before' && literalRow(condition.before)));
         if (!fits && !rows) problems.push(`where.${field}: a condition is ${CONDITIONS}`);
       }
     }
@@ -4157,6 +4673,10 @@ function serviceFields(configs) {
   for (const config of configs) {
     for (const route of Array.isArray(config.routes) ? config.routes.filter(record) : []) {
       const own = items.get(route.collection) ?? [];
+      if (route.frozen_html) for (const page of own) {
+        if (typeof page?.path !== 'string') continue;
+        for (const key of new URLSearchParams(page.path.split('?')[1]).keys()) add(key);
+      }
       const shaped = route.each === undefined ? own : [route.each];
       if (record(route.when)) Object.keys(route.when).forEach(rooted);
       if (record(route.match)) Object.entries(route.match).forEach(([field, ref]) => { add(field); rooted(ref); });
@@ -4218,7 +4738,9 @@ function matcherProblems(matcher, standin, allowed = MATCHER_FIELDS, bindings) {
   if (matcher.method !== undefined && !(nonempty(matcher.method) && /^(?:[A-Za-z]+|\*)$/.test(matcher.method))) add('method is an HTTP method, such as POST');
   if (matcher.path !== undefined && !(typeof matcher.path === 'string' && matcher.path.startsWith('/'))) add('path starts with /, in the stand-in\'s pattern syntax: {name} one segment, a final * the rest');
   problems.push(...recordProblems(matcher.record));
-  if (matcher.where !== undefined) problems.push(...whereProblems(matcher.where, 'ledger', typeof matcher.path === 'string' ? matcher.path : null, bindings));
+  if (matcher.where !== undefined) problems.push(...whereProblems(matcher.where, 'ledger', matcher.path, bindings, matcher.service));
+  const replayProblem = planner.replayVisitProblem(matcher);
+  if (replayProblem) add(replayProblem);
   if (matcher.status !== undefined && matcher.status !== 'any' && !statusOf(matcher.status)
     && !(Array.isArray(matcher.status) && matcher.status.length && matcher.status.every(statusOf))) add('status is a class such as "2xx", "any", a status code or a list of them');
   problems.push(...serviceProblems(matcher.service, standin));
@@ -4245,6 +4767,28 @@ function serviceProblems(service, standin) {
   return found.problem ? [{ text: `${found.problem}.` }] : [];
 }
 
+function checkReviewMissing(rule, add) {
+  if (rule.review_missing !== undefined) {
+    const review = rule.review_missing;
+    const field = review?.field;
+    const where = record(rule.where) ? rule.where : {};
+    const value = where['body.' + field];
+    const target = Object.entries(where).some(([key, match]) => {
+      const id = record(match) ? match.equals : match;
+      return /^(path|response)\./.test(key) && !key.includes('*') && key !== 'response.' + field &&
+        (nonempty(id) || Number.isInteger(id));
+    });
+    if (!record(review) || Object.keys(review).length !== 2 || !nonempty(review.reason) ||
+        !nonempty(field) || !/^[^.*\s]+(?:\.[^.*\s]+)*$/.test(field) ||
+        !['POST', 'PATCH', 'PUT'].includes(rule.method) || !nonempty(rule.path) ||
+        !Number.isInteger(rule.record) || rule.record < 1 || (rule.status ?? '2xx') !== '2xx' ||
+        rule.count !== undefined || !target || !(nonempty(value) || typeof value === 'boolean' || Number.isFinite(value)) ||
+        where['response.' + field] !== value) {
+      add('review_missing needs a scoped successful write, independent target selector, identical literal body and response fields, and a reason');
+    }
+  }
+}
+
 // What is wrong with a check's rule: [{ text, warning }], as the shipped check
 // library reads it: a known type, its required fields and no others, the
 // shape of each, and services the kit configures.
@@ -4265,8 +4809,18 @@ function ruleProblems(rule, standin, bindings) {
     && Object.entries(rule.count).every(([key, value]) => ['min', 'max'].includes(key) && countOf(value)) && !(rule.count.min > rule.count.max))) {
     add('count is a number of matching records, or {"min": n}, {"max": n} or both');
   }
+  if (rule.type === 'effect') checkReviewMissing(rule, add);
   if (rule.type === 'order') {
-    for (const key of ['first', 'then']) if (rule[key] !== undefined) problems.push(...matcherProblems(rule[key], standin).map((problem) => ({ ...problem, text: `${key}: ${problem.text}` })));
+    if (rule.every_then !== undefined && typeof rule.every_then !== 'boolean') add('order.every_then must be a boolean');
+    for (const key of ['first', 'then']) if (rule[key] !== undefined) {
+      const allowed = [...MATCHER_FIELDS];
+      if (key === 'then') allowed.push('review_missing');
+      const errors = matcherProblems(rule[key], standin, allowed);
+      if (record(rule[key])) {
+        if (key === 'then') checkReviewMissing(rule[key], (message) => add('then: ' + message));
+      }
+      problems.push(...errors.map((problem) => ({ ...problem, text: key + ': ' + problem.text })));
+    }
   }
   if (rule.type === 'chain') {
     const names = new Map();
@@ -4306,6 +4860,7 @@ function ruleProblems(rule, standin, bindings) {
     }
   }
   if (rule.type === 'read') {
+    if (rule.service === 'web-replay') add('Web Replay returns HTML. Use a GET effect with where.target to prove a visit');
     if (!nonempty(rule.collection)) add('collection names the collection being read');
     if (!record(rule.item) || !Object.keys(rule.item).length) add('item names identifying properties of one returned object');
     const config = nonempty(rule.service) ? standin(rule.service)?.config : null;
@@ -4332,6 +4887,10 @@ function ruleProblems(rule, standin, bindings) {
   if (rule.type === 'unchanged' && rule.except !== undefined && !(Array.isArray(rule.except) && rule.except.every(exception))) {
     add('except lists what may change, each {"collection": c, "key": k, "key_field": f, "fields": [names]}: without fields the whole item, without key the whole collection');
   }
+  if (rule.type === 'binding') {
+    const problem = bindingProblem(rule);
+    if (problem) add(problem);
+  }
   if (['reply', 'read', 'state'].includes(rule.type)) problems.push(...recordProblems(rule.record));
   if (rule.type === 'reply' && rule.where !== undefined) problems.push(...whereProblems(rule.where, 'reply', null, bindings));
   if (['all', 'any'].includes(rule.type) && rule.rules !== undefined) {
@@ -4343,7 +4902,7 @@ function ruleProblems(rule, standin, bindings) {
 
 // Where a rule reads what it judges: the services of its matchers or its
 // state, or reply.
-const ruleReads = (rule) => [...new Set(ruleTree(rule).flatMap((entry) => (!record(entry) ? [] : entry.type === 'reply' ? ['reply']
+const ruleReads = (rule) => [...new Set(ruleTree(rule).flatMap((entry) => (!record(entry) ? [] : ['reply', 'binding'].includes(entry.type) ? ['reply']
   : (entry.type === 'order' ? [entry.first, entry.then] : [entry]).map((part) => (record(part) ? part.service : null)).filter(nonempty))))];
 
 function positiveServiceObservation(rule) {
@@ -4360,7 +4919,7 @@ function confirmsStep(rule) {
 }
 
 // A conjunction needs each child; an alternative must require the observation on every passing path.
-function requiresObservation(rule, leafTest) {
+export function requiresObservation(rule, leafTest) {
   if (!record(rule)) return false;
   if (['all', 'any', 'chain'].includes(rule.type)) {
     const children = childrenOf(rule);
@@ -4416,6 +4975,13 @@ function replyFieldProblems(check, siblings = []) {
         if (step?.type === 'reply' && step.as) replies.add(step.as);
       }
     }
+    if (entry?.type === 'binding' && !bindingProblem(entry)) {
+      for (const ref of [entry.left, entry.right]) {
+        if (ref.row) {
+          for (const key of [...Object.keys(ref.row), ref.key]) fields.add(ref.field + '.*.' + key);
+        } else fields.add(ref.field);
+      }
+    }
     if (entry?.type !== 'reply' || !record(entry.where)) continue;
     for (const [field, cond] of Object.entries(entry.where)) {
       if (!record(cond?.row)) {
@@ -4429,7 +4995,7 @@ function replyFieldProblems(check, siblings = []) {
     }
   }
   return [...fields].filter((field) => !['exit_status', 'signal'].includes(field) && !declared(replyFields, field))
-    .map((field) => ({ text: `rule_field_unknown: where.${field} is no field the Spec names for its line, which are exit_status, signal${replyFields.length ? ` and ${replyFields.map((path) => `stdout.json.${path}`).join(', ')}` : ' (its EVIDENCE names no field of the reply)'}.`, warning: true }));
+    .map((field) => ({ field, text: `rule_field_unknown: where.${field} is no field the Spec names for its line, which are exit_status, signal${replyFields.length ? ` and ${replyFields.map((path) => `stdout.json.${path}`).join(', ')}` : ' (its EVIDENCE names no field of the reply)'}.`, warning: true }));
 }
 
 function validateCase(context, item, fail, warn, issue) {
@@ -4488,10 +5054,52 @@ function validateCase(context, item, fail, warn, issue) {
     issue('expected_results_exposed', entry.message, { path: entry.file, ...(entry.service ? { service: entry.service } : {}), ...(entry.source ? { source: entry.source } : {}) });
   }
   if (!record(checks)) { fail(`tests/checks.json is missing or not a JSON object${item.unreadable ? `: ${item.unreadable}` : '.'}`); return summary; }
+  const workflowProblem = workflowPackageProblem(handoff, item);
+  if (workflowProblem) fail(workflowProblem);
+  if (checks.journey_case?.web_replay) {
+    const snapshots = Array.isArray(checks.dependencies)
+      ? checks.dependencies.filter((entry) => entry?.name === 'web-replay') : [];
+    if (snapshots.length !== 1 || snapshots[0].mode !== 'frozen' || snapshots[0].access?.via !== 'recorded') {
+      issue('capability_unavailable', 'Declare web-replay as frozen recorded content.', {});
+    }
+  }
+  const liveProblem = liveBrowserProblem(kit.directory, checks);
+  if (liveProblem) issue('capability_unavailable', liveProblem, {});
+  if (liveBrowserNeeds(checks.journey_case).length && !screenForKit(kit.directory, checks.journey_case) &&
+      (summary.sealed.value || browserNetworkDisabled(directory))) {
+    issue('live_browser_unreachable', 'The live browser requires access outside the sealed network of the evaluated program.', {});
+  }
+  if ((!checks.journey_case || !Array.isArray(checks.journey)) && requiresBrowser(handoff)) {
+    issue('capability_unavailable', 'The frozen browser observation needs a shared journey with page bindings.', {});
+  }
+  if (checks.capability_version !== undefined && (checks.capability_version !== 1 || !checks.journey_case)) fail('Expected a v1 capability plan with a shared case.');
   if (checks.journey_case !== undefined) {
     const problem = journeyCaseProblem(checks.journey_case);
     if (problem) fail(problem);
-    else if (read('instruction.md') !== checks.journey_case.instruction.trim() + '\n') fail('instruction.md differs from the shared caller input. Run eval sync.');
+    else {
+      if (handoff.workflow || checks.capability_version || checks.journey_case.stages !== undefined || requiresBrowser(handoff)) {
+        const preflight = inspectStages(kit.directory, handoff, checks.journey_case, null, true);
+        for (const { reason, ...facts } of preflight.gaps) issue('capability_unavailable', reason, facts);
+      } else warn('Shared case has no stage bindings. Service capabilities remain unassessed.');
+      const events = checks.journey_case.external_events;
+      for (const event of events ?? []) {
+        if (!Array.isArray(checks.checks) || !checks.checks.some((check) => check?.id === event.check &&
+            check.role === 'gating' && record(check.rule))) fail('External reaction must bind a gating rule on the success path.');
+      }
+      for (const service of checks.journey_case.services ?? []) {
+        const filename = SEEDS + '/' + service + '.json';
+        try {
+          const seed = JSON.parse(read(filename) ?? '{}');
+          if ((events?.length || scheduledEventProblem(service, seed.events, seed.collections, checks.journey_case)) && canonical(seed) !== canonical(eventSeed(seed, events, service))) fail('Provider events differ from the bound case. Run eval sync.');
+        } catch {
+          if (events) fail('Unreadable provider seed for external events.');
+        }
+      }
+      if (read('instruction.md') !== checks.journey_case.instruction.trim() + '\n') fail('instruction.md differs from the shared caller input. Run eval sync.');
+      for (const message of planner.sourceProblems(kit.directory, directory, checks)) {
+        issue('source_unreachable', message, {});
+      }
+    }
   }
   if (!VERSIONS.includes(checks.schema_version)) fail('schema_version must be "1.0", "1.1" or "1.2".');
   summary.schema_version = checks.schema_version ?? null;
@@ -4575,6 +5183,18 @@ function validateCase(context, item, fail, warn, issue) {
       const was = placed.get(scenarioKey(entry));
       if (was) { fail(`${label}: ${shown(entry)} is ${was === 'journey' ? 'on the journey too' : 'out of scope more than once'}; journey and out_of_scope name each scenario once.`); continue; }
       placed.set(scenarioKey(entry), 'out_of_scope');
+    }
+    // The author cannot waive mandatory visual review by relabelling the
+    // scenario as a branch or replacing the observation with a reply check.
+    for (const s of scenariosOf(handoff)) {
+      if (s.path === 'branch') continue;
+      for (const [index, mark] of list(s.evidence).entries()) {
+        if (!browserEvidence(mark)) continue;
+        const owner = targets.find((t) => scenarioKey(t) === scenarioKey(s));
+        if (!list(owner?.manual).some((m) => nonempty(m?.then) && thenKey(m.then) === thenKey(s.then[index]))) {
+          fail(`${shown(s)} must retain its browser observation in the journey's manual review.`);
+        }
+      }
     }
     const unplaced = scenariosOf(handoff).filter((entry) => !placed.has(scenarioKey(entry)));
     if (unplaced.length) fail(`journey and out_of_scope name every scenario of the ${specName} once, and neither names ${unplaced.map(shown).join(', ')}.`);
@@ -4971,6 +5591,13 @@ function validateCase(context, item, fail, warn, issue) {
     }
     if (!written('tests/assess.py')) fail('tests/assess.py is missing or still the trace template: implement evaluate(trace) for the Spec checks.');
   }
+  // Check the bytes the adapter will actually receive. Older packages can
+  // omit stages and a multi-step package carries separate instructions.
+  for (const file of inputs) {
+    for (const { reason, ...facts } of instructionSlotGaps(read(file))) {
+      issue('capability_unavailable', reason, { ...facts, file });
+    }
+  }
   const unwritten = inputs.filter((file) => !written(file));
   if (unwritten.length) lack('instruction', `${unwritten.join(', ')} ${unwritten.length === 1 ? 'is' : 'are'} missing or still the template: the exact input the evaluated agent receives`);
   // The sealed docker-compose.yaml `eval new` writes builds nothing by itself.
@@ -5108,10 +5735,20 @@ export function validateEval(repo, name) {
   gaps.push(...runtimeGaps(repo, name, items));
   const evalsPath = `.genesis/edd/${name}/evals`;
   if (!items.length) {
-    gaps.push(gapOf('cases_missing', 'package', 'agent', 'artifact', 'No eval packages yet: each scenario of the Spec needs one.', { path: evalsPath }));
+    gaps.push(gapOf('cases_missing', 'package', 'agent', 'artifact', source.handoff.workflow
+      ? 'The Workflow needs one shared journey package with a binding for every stage.'
+      : 'No eval packages yet: each scenario of the Spec needs one.', { path: evalsPath }));
     return report();
   }
   const kit = readKit(repo);
+  const standins = path.join(kit.directory, 'standins');
+  if (existsSync(standins)) {
+    const services = readdirSync(standins).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
+    for (const item of items) {
+      const conflicts = hostedCompatibility(kit.directory, services, path.join(item.directory, 'environment'));
+      warnings.push(...conflicts.map(({ reason }) => item.id + ': ' + reason + ' Incompatible with the shipped cloud definition. Local Docker remains available.'));
+    }
+  }
   const ignoreFile = localPath(repo, '.dockerignore');
   const dockerignore = existsSync(ignoreFile) ? readFileSync(ignoreFile, 'utf8') : '';
   const resolved = path.resolve(repo);

@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +17,173 @@ import server
 from twins import Twins
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'src'))
 import hosted_client
+
+
+class ScopedModelClient(unittest.TestCase):
+    provider = 'openai'
+    local = dict(repo='/synthetic/project',node='/node',source='environment')
+    job = 'a'*32
+    digest = 'b'*64
+    runner = ('https://runner.invalid','ticket')
+
+    def test_no_key_read_when_waiting_or_payload_mismatches(self):
+        with patch.object(hosted_client, 'request', return_value={}) as request, \
+                patch.object(hosted_client.subprocess, 'run') as wrap:
+            self.assertFalse(hosted_client.submit_model_key(self.job, self.digest, self.provider, self.local, self.runner))
+            request.return_value = dict(public_key='fixture', payload_sha256='c'*64)
+            with self.assertRaises(ValueError):
+                hosted_client.submit_model_key(self.job, self.digest, self.provider, self.local, self.runner)
+            wrap.assert_not_called()
+
+    def test_only_selected_secret_reaches_wrapper_and_only_ciphertext_is_sent(self):
+        with patch.dict(os.environ, dict(OPENAI_API_KEY='example-one',ANTHROPIC_API_KEY='example-two',
+                                        GENESIS_EDD_RUNNER_TOKEN='ticket',NODE_OPTIONS='unrelated'),clear=True), \
+                patch.object(hosted_client, 'request', side_effect=[
+                    dict(public_key='fixture',payload_sha256=self.digest), {'accepted': True}]) as request, \
+                patch.object(hosted_client.subprocess,'run') as wrap:
+            wrap.return_value.returncode=0
+            wrap.return_value.stdout=b'a'*512
+            self.assertTrue(hosted_client.submit_model_key(self.job,self.digest,self.provider,self.local,self.runner))
+            self.assertEqual(wrap.call_args.kwargs['env'],{'OPENAI_API_KEY':'example-one'})
+            self.assertNotIn('example-one',str(wrap.call_args.args))
+            self.assertNotIn(b'example-one',wrap.call_args.kwargs['input'])
+            self.assertEqual(json.loads(request.call_args.args[2]),{'ciphertext':'a'*512})
+            self.assertEqual(request.call_args.args[:2], ('POST','/v1/jobs/'+self.job+'/model-key'))
+
+    def test_unsupported_runner_refused_before_upload(self):
+        with patch.object(hosted_client,'request',return_value={'protocol':1}) as request, \
+                patch.object(hosted_client,'access',return_value=self.runner), \
+                patch.object(hosted_client,'bundle') as bundle, \
+                patch.object(sys,'argv',['client','task','kit','logs','1',json.dumps({'model_provider':'openai'}),json.dumps(self.local)]):
+            with self.assertRaisesRegex(RuntimeError,'does not support'):
+                hosted_client.main()
+            bundle.assert_not_called()
+            self.assertEqual(request.call_count,1)
+
+    def test_each_attempt_uses_the_upload_digest_for_model_access(self):
+        from vm import vm
+        jobs = [self.job, 'b'*32]
+        payload = b'synthetic task'
+        payload_digest = hashlib.sha256(payload).hexdigest()
+        replies = [{'model_key':'rsa-oaep-sha256-v1'}]
+        options = json.dumps(dict(model_provider=self.provider, desktop=False))
+        with tempfile.TemporaryDirectory() as folder, patch.object(hosted_client,'access',return_value=self.runner), \
+                patch.object(hosted_client,'bundle',return_value=payload), patch.object(time,'sleep'), \
+                patch.object(hosted_client,'submit_model_key',return_value=True) as handoff, \
+                patch.object(sys,'argv',['client','task','kit',folder,'2',options,json.dumps(self.local)]):
+            root = Path(folder)
+            for job in jobs:
+                logs = root/job
+                trial = logs/'harbor'/job
+                trial.mkdir(parents=True)
+                (trial/'result.json').write_text('{}')
+                archive = root/'result.tgz'
+                vm.package_result(logs, archive, dict(harbor_exit=0, model_access=dict(provider=self.provider, scope='attempt')))
+                data = archive.read_bytes()
+                audit = dict(machine_deleted=True, result_sha256=hashlib.sha256(data).hexdigest())
+                replies.extend([dict(job=job), dict(stage='run'), dict(stage='complete', error=None, audit=audit), data, {}])
+            with patch.object(hosted_client,'request',side_effect=replies):
+                hosted_client.main()
+            self.assertEqual([call.args[:2] for call in handoff.call_args_list], [(job, payload_digest) for job in jobs])
+            for number, job in enumerate(jobs, 1):
+                submission = json.loads((root/f'attempt-{number}'/'submission.json').read_bytes())
+                self.assertEqual(submission, dict(job=job, payload_sha256=payload_digest))
+                self.assertTrue((root/'harbor'/job/'result.json').is_file())
+
+    def test_single_handoff_failure_does_not_stop_cleanup_or_resubmit(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hosted_client,'access',return_value=self.runner), \
+                patch.object(hosted_client,'bundle',return_value=b'payload'), patch.object(time,'sleep'), \
+                patch.object(hosted_client,'request',side_effect=[
+                    {'model_key':'rsa-oaep-sha256-v1'}, {'job':self.job}, {'stage':'run'}, {'stage':'run'},
+                    {'stage':'failed','audit':{'machine_deleted': True},'error':'stopped'}, RuntimeError(), {}]) as req, \
+                patch.object(hosted_client,'submit_model_key',side_effect=TimeoutError('opaque')) as wrap, \
+                patch.object(sys,'argv',['client','task','kit',folder,'1',json.dumps({'model_provider':'openai'}),json.dumps(self.local)]):
+            with self.assertRaisesRegex(RuntimeError,'not confirmed'):
+                hosted_client.main()
+            self.assertEqual(wrap.call_count,1)
+            self.assertEqual(req.call_args.args,('DELETE','/v1/jobs/'+self.job))
+            self.assertTrue(json.loads((Path(folder)/'attempt-1/receipt.json').read_bytes())['audit']['machine_deleted'])
+
+
+class HostedDownloadTests(unittest.TestCase):
+    submit = 'POST /v1/jobs'
+    poll = 'GET /v1/jobs/one'
+    result = poll+'/result'
+    delete = 'DELETE /v1/jobs/one'
+    done = dict(stage='complete',error=None,audit={'machine_deleted':True})
+
+    def http_error(self, code):
+        return hosted_client.HTTPError('https://runner.invalid',code,'private-ticket',{},None)
+
+    def trial(self, responses, expected, failure=None):
+        calls = []
+        replies = iter(responses)
+        output = io.StringIO()
+        def send(req, timeout):
+            calls.append(req.get_method()+' '+req.selector)
+            reply = next(replies)
+            if isinstance(reply,Exception):
+                raise reply
+            if isinstance(reply,io.BytesIO):
+                return reply
+            stream = io.BytesIO(reply if isinstance(reply,bytes) else json.dumps(reply).encode())
+            stream.headers = {}
+            return stream
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(hosted_client,'build_opener') as opener, \
+                patch.object(hosted_client,'access',return_value=('https://runner.invalid','private-ticket')), \
+                patch.object(hosted_client,'bundle',return_value=b'payload'), patch.object(time,'sleep'), \
+                patch.object(sys,'argv',['client','task','kit',folder,'1','{"desktop":true}']), \
+                patch.object(sys,'stdout',output), patch.object(sys,'stderr',output):
+            opener.return_value.open.side_effect = send
+            if failure:
+                with self.assertRaisesRegex(Exception,failure) as caught:
+                    hosted_client.main()
+                traceback.print_exception(type(caught.exception),caught.exception,None,file=output)
+            else:
+                hosted_client.main()
+                self.assertEqual((Path(folder)/'harbor/trial/agent/desktop.mp4').read_bytes(),b'movie')
+            self.assertEqual(calls,expected)
+            self.assertNotIn('private-ticket',output.getvalue())
+            return output.getvalue()
+
+    def test_retry_reads_of_the_same_job_only(self):
+        from vm import vm
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            movie = root/'logs/harbor/trial/agent/desktop.mp4'
+            movie.parent.mkdir(parents=True)
+            movie.write_bytes(b'movie')
+            archive = root/'result.tgz'
+            vm.package_result(root/'logs',archive,dict(desktop=True,harbor_exit=0))
+            data = archive.read_bytes()
+        short = io.BytesIO(data[:10])
+        short.headers = {'Content-Length':str(len(data))}
+        self.trial([{'job':'one'},hosted_client.URLError(TimeoutError('private-ticket')),self.done,
+                    self.http_error(503),short,data,{'removed':True}],
+                   [self.submit,self.poll,self.poll,self.result,self.result,self.result,self.delete])
+        self.trial([{'job':'one'},self.done,data,self.http_error(502)],
+                   [self.submit,self.poll,self.result,self.delete],'result cleanup unverified.*502')
+
+    def test_uncertain_live_job_is_neither_recreated_nor_deleted(self):
+        self.trial([TimeoutError('private-ticket')],[self.submit],'TimeoutError')
+        self.trial([{'job':'one'},{'stage':'run'}]+[ConnectionResetError('private-ticket')]*3,
+                   [self.submit]+[self.poll]*4,'ConnectionResetError')
+        self.trial([{'job':'one'},self.http_error(401)],[self.submit,self.poll],'HTTP 401')
+        self.trial([{'job':'one'},b'invalid'],[self.submit,self.poll],'Expecting value')
+
+    def test_terminal_errors_acknowledge_once_and_preserve_diagnostics(self):
+        once = [self.submit,self.poll,self.result,self.delete]
+        bad = dict(self.done,audit={'machine_deleted':True,'result_sha256':'0'*64})
+        self.trial([{'job':'one'},bad,b'bad',{}],once,'does not match')
+        self.trial([{'job':'one'},self.done,self.http_error(403),{}],once,'HTTP 403')
+        self.trial([{'job':'one'},self.done]+[TimeoutError('private-ticket')]*3+[{}],
+                   [self.submit,self.poll]+[self.result]*3+[self.delete],'TimeoutError')
+        failed = dict(stage='failed',error=None,audit={})
+        output = self.trial([{'job':'one'},failed,self.http_error(404),self.http_error(503)],
+                            once,'Machine cleanup unverified')
+        self.assertIn('HTTP 404',output)
+        self.assertIn('result cleanup unverified: Genesis runner HTTP 503',output)
 
 
 class RunnerTests(unittest.TestCase):
@@ -471,6 +639,33 @@ class RunnerTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, 'recording'):
                         hosted_client.receive(data.getvalue(), Path(directory), 1, desktop=True)
+
+    def test_step_recording_survives_execution_and_cleanup_failures_without_grades(self):
+        from vm import vm
+        for failure in ('none', 'execution', 'cleanup', 'bad checksum'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                rel = Path('harbor/trial/steps/final/agent/desktop.mp4')
+                movie = root/'logs'/rel
+                movie.parent.mkdir(parents=True)
+                movie.write_bytes(b'movie')
+                checksum = hashlib.sha256(movie.read_bytes()).hexdigest()
+                movie.with_suffix('.json').write_text(json.dumps(dict(bytes=5,
+                    sha256='0'*64 if failure=='bad checksum' else checksum)))
+                archive = root/'result.tgz'
+                vm.package_result(root/'logs', archive, dict(desktop=True, harbor_exit=int(failure=='execution')))
+                opts = dict(desktop=True,diagnostics=root,job_error='cleanup' if failure=='cleanup' else None)
+                if failure=='none':
+                    hosted_client.receive(archive.read_bytes(), root/'received', 1, **opts)
+                    self.assertEqual((root/'received'/rel).read_bytes(), b'movie')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'cleanup|execution failed|capture receipt'):
+                        hosted_client.receive(archive.read_bytes(), root/'received', 1, **opts)
+                    if failure!='bad checksum':
+                        self.assertEqual((root/'desktop.mp4').read_bytes(), b'movie')
+                        self.assertEqual(json.loads((root/'desktop.json').read_text())['sha256'], checksum)
+                    else:
+                        self.assertFalse((root/'desktop.mp4').exists())
 
     def test_rejects_forged_results(self):
         for name in ('../foo','/tmp/evil','harbor/job/../../../x','link','instabox.json'):

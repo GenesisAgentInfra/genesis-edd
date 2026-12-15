@@ -10,6 +10,10 @@ def stage(dest):
     dest.mkdir(parents=True, exist_ok=False)
     for file in ('Dockerfile','issue.py','server.py','twins.py','session.py','native_stripe.py','native_supabase.py','native_unstructured.py','native_documenso.py','reserve.py'):
         shutil.copy2(root/file,dest/file)
+    shutil.copy2(root.parents[1]/'src/harbor/desktop_recorder.py',dest/'desktop_recorder.py')
+    for file in ('browser_desktop.py','browser_provider.py','browser_vault.py','browser_session.py','browser_access.py',
+                 'browser_window.py','browser-requirements.txt','observed_trial.py','observed_inputs.py','observed_driver.py','journey_audit.py'):
+        shutil.copy2(root/file,dest/file)
     (dest/'vm').mkdir()
     for file in ('edd_hosted.py','vm.py','transport.py','native_db.py','native_document.py','native_documenso.py'):
         shutil.copy2(root/'vm'/file,dest/'vm'/file)

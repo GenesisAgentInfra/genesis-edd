@@ -3,7 +3,12 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
-## 0.17.0
+## 0.18.0
+
+Prepare a Node, Python or Dockerfile runtime before writing an eval. Use
+`run verify` to check startup and a JSON exchange without judging the business
+result. Journey rules can link evidence across calls and check stability
+across independent attempts.
 
 `catalog` now returns schema v2. Service capabilities and local artifact
 revisions are pinned separately from execution placement. Use
@@ -12,6 +17,19 @@ without changing the installation. The bundled catalog remains the default.
 Existing revision-only runtimes still work with the same artifacts. To upgrade
 a generated kit, preview `prepare <change> --refresh --dry-run`, refresh,
 verify again, then rebind and check affected packages.
+
+## 0.17.0
+
+Before writing an eval, EDD checks whether the project uses a model and
+asks how to provide access. Use an existing environment variable for a run
+or save a project key in the local system keychain for an hour, a day or
+until removal. An approved InstaBox run uses a temporary gateway for OpenAI
+or Anthropic. See [model access](skills/run-eval/references/runs.md#model-access)
+for supported endpoints, retention and removal.
+
+A journey can now bind a delayed action to a provider response and verify
+that the agent read the result before acting. See [external events](skills/write-eval/references/external-events.md)
+for setup and the differences between local and hosted execution.
 
 ## 0.16.0
 

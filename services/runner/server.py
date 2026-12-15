@@ -47,6 +47,8 @@ def pack(data, job):
     # Treat the entire client archive as opaque on the trusted host.
     buf = io.BytesIO()
     config = dict(url=os.environ['RUNNER_ORIGIN']+'/v1/jobs/'+job.id+'/twins', token=job.vm)
+    if job.browser is not None:
+        config['screen'] = True
     with tarfile.open(fileobj=buf,mode='w') as tar:
         for file in sorted((HOME/'vm').glob('*.py')):
             tar.add(file,arcname=file.name,recursive=False)
@@ -65,6 +67,8 @@ class Job:
     def __init__(self, owner):
         self.id, self.vm = secrets.token_hex(16), secrets.token_urlsafe(32)
         self.owner = hashlib.sha256(owner.encode()).digest()
+        self.browser = self.movie = None
+        self.screen_sealed = False
         self.lock, self.twins = threading.Lock(), Session(self.owner)
         self.sequence, self.last_digest, self.last_reply = 0, None, None
         self.stage, self.done, self.result, self.error = 'queued', None, None, None
@@ -111,6 +115,26 @@ class Job:
             self.error = 'Isolated parser failed'
         return result
 
+    def close_screen(self):
+        # Finish before result retrieval or provider teardown, even when a VM
+        # fails without sealing the normal service ledger.
+        if self.browser:
+            browser, self.browser = self.browser, None
+            self.audit['screen_sealed'] = self.screen_sealed
+            incomplete = self.sequence > 0 and self.last_reply is None
+            self.last_reply = None
+            try:
+                try:
+                    browser.check()
+                    if incomplete or not self.screen_sealed:
+                        raise ValueError('Unfinished action')
+                finally:
+                    self.movie, self.audit['screen'] = browser.finish()
+            except Exception:
+                raise ValueError('Screen session or cleanup unverified') from None
+            if not browser.steps:
+                raise ValueError('No observed browser operation')
+
     def run(self, data):
         start, machine = time.monotonic(), None
         name = 'edd-'+self.id[:18]
@@ -128,6 +152,8 @@ class Job:
             out = ib('exec',machine,'--stdin','--timeout','435','--json','--',cmd,payload=pack(data,self),timeout=465)
             if out.get('exitCode') or out.get('timedOut'):
                 raise RuntimeError('VM task failed')
+            with self.lock:
+                self.close_screen()
             self.stage = 'retrieve'
             with tempfile.TemporaryDirectory() as folder:
                 file = Path(folder)/'result.tgz'
@@ -141,6 +167,11 @@ class Job:
             print('job',self.id,self.error,flush=True)
         finally:
             self.stage = 'cleanup'
+            try:
+                with self.lock:
+                    self.close_screen()
+            except Exception:
+                self.error = 'Browser cleanup or recording unverified'
             try:
                 with self.lock:
                     self.vm = self.last_reply = None
@@ -169,8 +200,8 @@ class Job:
             except Exception:
                 self.error = 'Machine cleanup unverified, 10-minute deletion timer set'
             self.audit['seconds'] = round(time.monotonic()-start,3)
-            self.stage = 'failed' if self.error else 'complete'
             self.done = time.monotonic()
+            self.stage = 'failed' if self.error else 'complete'
             print('job',self.id,self.stage,self.audit['seconds'],flush=True)
 
     def exchange(self, raw):
@@ -182,6 +213,10 @@ class Job:
             raise ValueError('Missing operation sequence')
         digest=hashlib.sha256(raw).digest()
         if seq==self.sequence and digest==self.last_digest and self.last_reply is not None:
+            if data.get('op') == 'screen':
+                if not self.browser or self.screen_sealed:
+                    raise ValueError('Screen unavailable')
+                self.browser.check()
             self.audit['replayed_responses']=self.audit.get('replayed_responses',0)+1
             return self.last_reply
         if seq!=self.sequence+1 or (self.sequence and self.last_reply is None):
@@ -192,6 +227,18 @@ class Job:
 
     def dispatch(self, data):
         op = data.get('op')
+        # Only a byte-identical retry of the seal itself can be acknowledged
+        # after the verifier takes over. No later action may change the trial.
+        if self.screen_sealed:
+            raise ValueError('Screen sealed')
+        if op == 'seal_screen' and self.browser:
+            if set(data) != {'op'} or self.twins.started:
+                raise ValueError('Expected combined seal')
+            self.browser.check()
+            self.screen_sealed = True
+            return {'sealed':True}
+        if op == 'screen' and self.browser:
+            return self.browser.dispatch(data)
         if op=='catalog':
             return self.twins.catalog()
         if op=='begin':
@@ -200,6 +247,9 @@ class Job:
             return self.twins.call(data)
         if op=='finish':
             evidence = self.twins.finish()
+            if self.browser:
+                self.browser.check()
+                self.screen_sealed = True
             raw = json.dumps(evidence,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
             self.audit['evidence_sha256'] = hashlib.sha256(raw).hexdigest()
             return evidence
@@ -227,7 +277,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = isinstance(body,bytes)
         data = body if raw else json.dumps(body,ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header('Content-Type','application/gzip' if raw else 'application/json')
+        media = 'video/mp4' if self.path.endswith('/screen') else 'application/gzip'
+        self.send_header('Content-Type', media if raw else 'application/json')
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
@@ -247,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,{'status':'ok','protocol':1,'harbor':'0.27.0'})
         value = self.headers.get('Authorization','')
         token = value[7:] if value.startswith('Bearer ') and value.isascii() else ''
-        match = re.fullmatch(r'/v1/jobs/([0-9a-f]{32})(/twins|/result)?',self.path)
+        match = re.fullmatch(r'/v1/jobs/([0-9a-f]{32})(/twins|/result|/screen)?',self.path)
         job = JOBS.get(match[1]) if match else None
         if self.command=='POST' and job and match[2]=='/twins':
             with job.lock:
@@ -256,7 +307,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,job.exchange(self.body(128<<10)))
         if not authorized(token):
             return self.reply(401,{'error':'A valid Genesis run ticket is required'})
-        if self.command=='POST' and self.path=='/v1/jobs':
+        owner = hashlib.sha256(token.encode()).digest()
+        browser_job = self.path == '/v1/browser/jobs'
+        if self.path.startswith('/v1/browser/'):
+            access = getattr(self.server, 'browser_access', None)
+            if self.command != 'POST' or access is None or not access.allows(owner):
+                return self.reply(404, {'error':'Browser unavailable'})
+            if not browser_job:
+                if self.headers.get_content_type() != 'application/json':
+                    return self.reply(415, {})
+                def unique_fields(pairs):
+                    fields = dict(pairs)
+                    if len(fields) != len(pairs):
+                        raise ValueError('Duplicate browser control')
+                    return fields
+                body = json.loads(self.body(2048), object_pairs_hook=unique_fields)
+                return self.reply(200, access.control(owner, self.path[12:], body))
+            origins = self.headers.get_all('X-Genesis-Browser-Origin', [])
+            if len(origins) != 1 or self.headers.get_all('X-Genesis-Screen-Consent', []) != ['yes']:
+                return self.reply(400, {'error':'Explicit origin and consent required'})
+        if self.command=='POST' and (self.path=='/v1/jobs' or browser_job):
             data = self.body(LIMIT)
             if not data.startswith(b'\x1f\x8b'):
                 return self.reply(400,{'error':'Expected a compressed job'})
@@ -267,11 +337,21 @@ class Handler(BaseHTTPRequestHandler):
                 job = Job(token)
                 JOBS[job.id] = job
                 STARTS.append(time.monotonic())
+            try:
+                if browser_job:
+                    job.browser = access.bind(owner, job.id, origins[0])
                 threading.Thread(target=job.run,args=(data,),daemon=True).start()
+            except BaseException:
+                with LOCK:
+                    JOBS.pop(job.id, None)
+                job.close_screen()
+                raise
             return self.reply(202,{'job':job.id})
         if job and hmac.compare_digest(job.owner,hashlib.sha256(token.encode()).digest()):
             if self.command=='GET' and match[2] is None:
                 return self.reply(200,dict(stage=job.stage,error=job.error,audit=job.audit if job.done else {}))
+            if job.done and self.command=='GET' and match[2]=='/screen' and job.movie:
+                return self.reply(200,job.movie)
             if job.done and self.command=='GET' and match[2]=='/result' and job.result:
                 return self.reply(200,job.result)
             if job.done and self.command=='DELETE' and match[2] is None:
@@ -294,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = handle_request
 
 
-if __name__=='__main__':
+def serve(browser_access=None):
     for key in ('RUNNER_SIGNING_KEY','INSTABOX_API_KEY','TWINS_URL','TWINS_CREATE_KEY','RUNNER_ORIGIN'):
         if not os.environ.get(key):
             raise RuntimeError('Missing '+key)
@@ -308,4 +388,10 @@ if __name__=='__main__':
                     purge_expired()
                 except OSError:
                     print('Could not expire sandbox reservations',flush=True)
-    Server(('0.0.0.0',int(os.getenv('PORT',8080))),Handler).serve_forever()
+    with Server(('0.0.0.0',int(os.getenv('PORT',8080))),Handler) as server:
+        server.browser_access = browser_access
+        server.serve_forever()
+
+
+if __name__=='__main__':
+    serve()

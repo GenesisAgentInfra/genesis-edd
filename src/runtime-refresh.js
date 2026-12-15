@@ -15,14 +15,20 @@ import { catalogProvider, standinImage } from './mock-catalog.js';
 const oldRecorder = 'sha256:0a5f053724d5188a314331f363bd4888aa02c862a4fba51b0d70aff8214c20cb';
 const oldServer = 'sha256:65f72111a4f29a3386ea8927b65908ae36da9129ac06956e5ed0a092e7e4d6e0';
 
+// The recorder-aware kit before request-triggered local events. Only this
+// shipped engine may be refreshed without treating the server as a user edit.
+const intervalServer = 'sha256:9e24b45373b773ef8f114efbce9cd260c47a362b1201bca614437b56944112ac';
+
 function reconstruct(repo, data) {
-  if (data.hashes['environment/record.py'] !== oldRecorder) return runtimeHarness(repo, data);
+  const legacy = data.hashes['environment/record.py'] === oldRecorder;
+  if (!legacy && data.hashes['environment/standin.py'] !== intervalServer) return runtimeHarness(repo, data);
+  const server = legacy ? oldServer : intervalServer;
   const current = structuredClone(data);
   const provider = catalogProvider();
   for (const service of current.runtime.services ?? []) {
     const next = provider.get(service.id);
     const bytes = next && provider.artifact(service.id, next.revision)?.bytes;
-    if (!bytes || service.revision !== digest(JSON.stringify([standinImage, oldServer, digest(bytes)]))) throw new Error();
+    if (!bytes || service.revision !== digest(JSON.stringify([standinImage, server, digest(bytes)]))) throw new Error();
     service.revision = next.revision;
     if (next.version) service.version = next.version;
     if (next.capabilityDigest) service.capabilityDigest = next.capabilityDigest;
@@ -30,10 +36,10 @@ function reconstruct(repo, data) {
   const prior = runtimeHarness(repo, current);
   const expected = JSON.parse(prior.files[manifest]);
   expected.runtime = data.runtime;
-  expected.hashes['environment/record.py'] = oldRecorder;
-  if (prior.standins.length) expected.hashes['environment/standin.py'] = oldServer;
+  if (legacy) expected.hashes['environment/record.py'] = oldRecorder;
+  if (prior.standins.length) expected.hashes['environment/standin.py'] = server;
   prior.files[manifest] = JSON.stringify(expected);
-  return { ...prior, intervals: false };
+  return { ...prior, intervals: !legacy };
 }
 
 function previousKit(repo, fallback) {
