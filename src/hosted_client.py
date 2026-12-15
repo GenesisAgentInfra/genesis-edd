@@ -58,7 +58,7 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60):
         if path != '/v1/browser/jobs' or method != 'POST':
             raise ValueError('Invalid screen request')
         headers.update({'X-Genesis-Browser-Origin':screen, 'X-Genesis-Screen-Consent':'yes'})
-    elif path.startswith('/v1/browser/'):
+    elif path.startswith('/v1/browser/') or path.endswith('/model-key'):
         headers['Content-Type']='application/json'
     req = Request(origin+path,body,headers,method=method)
     limit = MAX_RESULT if path.endswith(('/result','/screen')) else MAX
@@ -66,7 +66,7 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60):
         limit = 512 << 10
     if path == '/v1/catalog':
         limit = 1 << 20
-    if path.startswith('/v1/browser/'):
+    if path.startswith('/v1/browser/') or path.endswith('/model-key') or path=='/healthz':
         limit = 8192
     # Only re-read an existing job. A lost POST reply may already have started a VM.
     attempts = 3 if method=='GET' and path.startswith('/v1/jobs/') else 1
@@ -205,7 +205,7 @@ def bundle(task, kit, opts):
     return buf.getvalue()
 
 
-def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=None, job_error=None, screen=False):
+def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=None, job_error=None, screen=False, model_provider=None):
     # No links, traversal, special files, overwrites of another call, or remote code execution.
     expanded = 0
     receipt = None
@@ -258,6 +258,8 @@ def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=Non
     try:
         if job_error:
             raise RuntimeError(job_error)
+        if model_provider and (not receipt or receipt.get('model_access') != {'provider': model_provider, 'scope': 'attempt'}):
+            raise RuntimeError('Missing VM model access receipt')
         if not receipt or receipt.get('error') or receipt.get('harbor_exit')!=0:
             raise RuntimeError('Cloud execution failed. Inspect the attempt log and Harbor result.')
         if expected or receipt.get('hosted'):
@@ -296,6 +298,32 @@ def verified_screen(meta, movie):
                for index, step in enumerate(steps, 1))
 
 
+def submit_model_key(job, digest, provider, local, runner):
+    """Wrap locally. The relay receives only job-bound ciphertext, once."""
+    route = '/v1/jobs/'+job+'/model-key'
+    offer = request('GET', route, runner=runner, timeout=8)
+    if offer == {}:
+        return False
+    if (not isinstance(offer, dict) or offer.get('payload_sha256') != digest
+            or not isinstance(offer.get('public_key'), str) or len(offer['public_key']) > 768):
+        raise ValueError('Invalid job credential offer')
+    options = dict(repo=local['repo'], provider=provider, source=local['source'],
+                   job=job, digest=digest, public_key=offer['public_key'])
+    fields = ['HOME','DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS']
+    if options['source']=='environment':
+        fields.append({'openai':'OPENAI_API_KEY','anthropic':'ANTHROPIC_API_KEY'}[provider])
+    result = subprocess.run([local['node'],str(HERE/'model-wrap.mjs')],cwd='/',
+                            input=json.dumps(options).encode(),stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=65,
+                            env={k:os.environ[k] for k in fields if k in os.environ})
+    if result.returncode or not re.fullmatch(rb'[A-Za-z0-9+/]{512}', result.stdout):
+        raise RuntimeError('Cannot prepare the selected local model credential')
+    data = json.dumps({'ciphertext':result.stdout.decode('ascii')}).encode()
+    if request('POST', route, data, runner=runner, timeout=10) != {'accepted':True}:
+        raise RuntimeError('Model key transfer not confirmed')
+    return True
+
+
 def main():
     task,kit,logs = map(Path,sys.argv[1:4])
     opts = json.loads(sys.argv[5])
@@ -303,7 +331,17 @@ def main():
     # container desktop would publish a second, misleading movie.
     if opts.get('browser_origin'):
         opts = dict(opts, desktop=False)
+    provider = opts.get('model_provider')
+    runner = access() if provider else None
+    if provider:
+        local = json.loads(sys.argv[6])
+        if (opts.get('browser_origin') or provider not in ('openai','anthropic')
+                or local.get('source') not in ('environment','keychain')):
+            raise ValueError('Invalid provider selection')
+        if request('GET','/healthz',runner=runner,timeout=8).get('model_key') != 'rsa-oaep-sha256-v1':
+            raise RuntimeError('Runner does not support temporary model access')
     payload = bundle(task,kit,opts)
+    payload_digest = hashlib.sha256(payload).hexdigest()
     for n in range(1,int(sys.argv[4])+1):
         target = logs/('attempt-'+str(n))
         target.mkdir()
@@ -311,18 +349,28 @@ def main():
         if screen:
             job = request('POST', '/v1/browser/jobs', payload, screen=screen)['job']
         else:
-            job = request('POST','/v1/jobs',payload)['job']
+            job = request('POST','/v1/jobs',payload,runner=runner)['job']
+        if provider and not (isinstance(job,str) and re.fullmatch('[0-9a-f]{32}',job)):
+            raise RuntimeError('Invalid runner job')
         route = '/v1/jobs/'+job
         # A launcher can verify this specific submission without inspecting
         # credentials, copying the task, or parsing progress messages.
         if isinstance(job, str) and re.fullmatch('[0-9a-f]{32}', job):
             pending = target/'submission.tmp'
-            pending.write_text(json.dumps({'job':job, 'payload_sha256':hashlib.sha256(payload).hexdigest()},
+            pending.write_text(json.dumps({'job':job, 'payload_sha256':payload_digest},
                                           indent=2)+'\n', encoding='utf-8')
             pending.replace(target/'submission.json')
         last = None
+        delivered = failed = False
         while True:
-            status = request('GET',route)
+            status = request('GET',route,runner=runner)
+            if provider and status['stage']=='run' and not delivered and not failed:
+                try:
+                    delivered = submit_model_key(job, payload_digest, provider, local, runner)
+                except Exception:
+                    # Never resubmit after an ambiguous write. Wait for VM cleanup.
+                    failed = True
+                    print('Model access failed. Waiting for sandbox cleanup.', file=sys.stderr)
             if status['stage']!=last:
                 last = status['stage']
                 print('Genesis job',job,last,flush=True)
@@ -334,6 +382,8 @@ def main():
         try:
             (target/'receipt.json').write_text(json.dumps(status,indent=2))
             job_error = status['error']
+            if provider and not delivered:
+                job_error = 'Temporary model access was not confirmed'
             if not job_error and status['audit'].get('machine_deleted') is not True:
                 job_error = 'Machine cleanup unverified'
             if last=='failed' and not job_error:
@@ -361,15 +411,15 @@ def main():
                 if job_error:
                     raise RuntimeError(job_error) from exc
                 raise
-            digest = status['audit'].get('result_sha256')
-            if (digest or screen) and hashlib.sha256(data).hexdigest() != digest:
+            result_digest = status['audit'].get('result_sha256')
+            if (result_digest or screen) and hashlib.sha256(data).hexdigest() != result_digest:
                 raise RuntimeError('Downloaded evidence does not match the runner receipt')
             with tempfile.TemporaryDirectory(dir=target) as folder:
                 staging = Path(folder)
                 try:
                     receive(data,staging,n,status['audit'].get('evidence_sha256'),
                             desktop=opts['desktop'], diagnostics=None if screen else target,
-                            job_error=job_error, screen=bool(screen))
+                            job_error=job_error, screen=bool(screen), model_provider=provider)
                     if screen:
                         trials = [p.name for p in (staging/'harbor').iterdir() if (p/'result.json').is_file()]
                         if len(trials) != 1:

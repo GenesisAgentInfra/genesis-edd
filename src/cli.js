@@ -1,4 +1,6 @@
 import { replayCommand } from './web-replay.js';
+import { modelAccess } from './model-access.js';
+import { inspectModel } from './model-plan.js';
 import { browserControl } from './browser-tools.js';
 import { presentRunSuggestion, runEnvironmentChoice } from './run-environment.js';
 import { readFileSync } from 'node:fs';
@@ -132,6 +134,14 @@ Parallel eval path for new projects
       Read both branch revisions, readiness and the first native run result.
   eval confirm NAME --evaluator --by NAME --ref REF [other plan options]
       Records the independent eval author's review and run plan on the parallel path.
+
+Project model credentials
+  model inspect
+  model set --provider openai|anthropic --ttl run|1h|24h|forever [--stdin]
+  model status|forget --provider openai|anthropic
+      Inspect reads provider hints only. Use the local hidden prompt or a private pipe.
+      Run uses the provider environment variable without saving. Saved keys stay in
+      this project's local OS keychain. Each hosted run requires explicit selection.
 
 Private test browser
   browser status --origin HTTPS_ORIGIN
@@ -316,7 +326,8 @@ Confirmation
       rest of the result; --full echoes the whole record (confirmation).
 
 Runs
-  run start NAME [--env docker|instabox|daytona] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+  run start NAME [--env docker|instabox|daytona]
+                 [--model-provider openai|anthropic --model-source environment|keychain] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
@@ -599,6 +610,7 @@ const OPTIONS = {
   run: {
     start: {
       env: { type: 'string' }, 'browser-origin': { type: 'string' },
+      'model-provider': { type: 'string' }, 'model-source': { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'retry-after': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
@@ -787,6 +799,19 @@ function dispatch(argv) {
     } });
     return replayCommand(action, values);
   }
+  if (command === 'model') {
+    let values;
+    try {
+      ({ values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
+        repo: { type: 'string' }, ...(action === 'inspect' ? {} : { provider: { type: 'string' },
+          ttl: { type: 'string' }, stdin: { type: 'boolean' } }),
+      } }));
+    } catch {
+      throw new Error('Invalid model command. Provide keys only through the hidden prompt or a private pipe.');
+    }
+    const repo = projectOf(values.repo);
+    return action === 'inspect' ? inspectModel(repo) : modelAccess(repo, action, values);
+  }
   if (command === 'browser') {
     const { values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
       repo: { type: 'string' }, origin: { type: 'string' }, consent: { type: 'boolean' }, request: { type: 'string' },
@@ -895,7 +920,12 @@ function dispatch(argv) {
       if (result.status === 'evidence_pending' || (values.controls && result.status !== 'controls_covered')) process.exitCode = 1;
       return result;
     }
-    if (action === 'design') return designJourney(repo, name, { caseFile: values['case-file'], draft: values.draft, write: values.write });
+    if (action === 'design') {
+      const design = designJourney(repo, name, { caseFile: values['case-file'], draft: values.draft, write: values.write });
+      if (values['case-file'] !== undefined) return design;
+      const access = inspectModel(repo);
+      return access.must_decide ? { ...design, model_access: access } : design;
+    }
     if (action === 'environment') {
       const result = inspectEnvironment(repo, name, values);
       if (result.status === 'environment_pending') process.exitCode = 1;
@@ -979,6 +1009,9 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
+    if ((values['model-provider'] !== undefined || values['model-source'] !== undefined) && values.env !== 'instabox') {
+      throw new Error('Select --env instabox explicitly for model access.');
+    }
     if (values['browser-origin'] !== undefined && values.env !== 'instabox') {
       throw new Error('Select --env instabox explicitly when granting --browser-origin.');
     }
@@ -986,8 +1019,8 @@ function dispatch(argv) {
       process.exitCode = 2;
       return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
-    const { 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
-    const result = startRun(repo, name, { ...rest, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
+    const { 'model-provider': modelProvider, 'model-source': modelSource, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
+    const result = startRun(repo, name, { ...rest, modelProvider, modelSource, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
       approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;

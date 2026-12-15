@@ -19,6 +19,92 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'src'))
 import hosted_client
 
 
+class ScopedModelClient(unittest.TestCase):
+    provider = 'openai'
+    local = dict(repo='/synthetic/project',node='/node',source='environment')
+    job = 'a'*32
+    digest = 'b'*64
+    runner = ('https://runner.invalid','ticket')
+
+    def test_no_key_read_when_waiting_or_payload_mismatches(self):
+        with patch.object(hosted_client, 'request', return_value={}) as request, \
+                patch.object(hosted_client.subprocess, 'run') as wrap:
+            self.assertFalse(hosted_client.submit_model_key(self.job, self.digest, self.provider, self.local, self.runner))
+            request.return_value = dict(public_key='fixture', payload_sha256='c'*64)
+            with self.assertRaises(ValueError):
+                hosted_client.submit_model_key(self.job, self.digest, self.provider, self.local, self.runner)
+            wrap.assert_not_called()
+
+    def test_only_selected_secret_reaches_wrapper_and_only_ciphertext_is_sent(self):
+        with patch.dict(os.environ, dict(OPENAI_API_KEY='example-one',ANTHROPIC_API_KEY='example-two',
+                                        GENESIS_EDD_RUNNER_TOKEN='ticket',NODE_OPTIONS='unrelated'),clear=True), \
+                patch.object(hosted_client, 'request', side_effect=[
+                    dict(public_key='fixture',payload_sha256=self.digest), {'accepted': True}]) as request, \
+                patch.object(hosted_client.subprocess,'run') as wrap:
+            wrap.return_value.returncode=0
+            wrap.return_value.stdout=b'a'*512
+            self.assertTrue(hosted_client.submit_model_key(self.job,self.digest,self.provider,self.local,self.runner))
+            self.assertEqual(wrap.call_args.kwargs['env'],{'OPENAI_API_KEY':'example-one'})
+            self.assertNotIn('example-one',str(wrap.call_args.args))
+            self.assertNotIn(b'example-one',wrap.call_args.kwargs['input'])
+            self.assertEqual(json.loads(request.call_args.args[2]),{'ciphertext':'a'*512})
+            self.assertEqual(request.call_args.args[:2], ('POST','/v1/jobs/'+self.job+'/model-key'))
+
+    def test_unsupported_runner_refused_before_upload(self):
+        with patch.object(hosted_client,'request',return_value={'protocol':1}) as request, \
+                patch.object(hosted_client,'access',return_value=self.runner), \
+                patch.object(hosted_client,'bundle') as bundle, \
+                patch.object(sys,'argv',['client','task','kit','logs','1',json.dumps({'model_provider':'openai'}),json.dumps(self.local)]):
+            with self.assertRaisesRegex(RuntimeError,'does not support'):
+                hosted_client.main()
+            bundle.assert_not_called()
+            self.assertEqual(request.call_count,1)
+
+    def test_each_attempt_uses_the_upload_digest_for_model_access(self):
+        from vm import vm
+        jobs = [self.job, 'b'*32]
+        payload = b'synthetic task'
+        payload_digest = hashlib.sha256(payload).hexdigest()
+        replies = [{'model_key':'rsa-oaep-sha256-v1'}]
+        options = json.dumps(dict(model_provider=self.provider, desktop=False))
+        with tempfile.TemporaryDirectory() as folder, patch.object(hosted_client,'access',return_value=self.runner), \
+                patch.object(hosted_client,'bundle',return_value=payload), patch.object(time,'sleep'), \
+                patch.object(hosted_client,'submit_model_key',return_value=True) as handoff, \
+                patch.object(sys,'argv',['client','task','kit',folder,'2',options,json.dumps(self.local)]):
+            root = Path(folder)
+            for job in jobs:
+                logs = root/job
+                trial = logs/'harbor'/job
+                trial.mkdir(parents=True)
+                (trial/'result.json').write_text('{}')
+                archive = root/'result.tgz'
+                vm.package_result(logs, archive, dict(harbor_exit=0, model_access=dict(provider=self.provider, scope='attempt')))
+                data = archive.read_bytes()
+                audit = dict(machine_deleted=True, result_sha256=hashlib.sha256(data).hexdigest())
+                replies.extend([dict(job=job), dict(stage='run'), dict(stage='complete', error=None, audit=audit), data, {}])
+            with patch.object(hosted_client,'request',side_effect=replies):
+                hosted_client.main()
+            self.assertEqual([call.args[:2] for call in handoff.call_args_list], [(job, payload_digest) for job in jobs])
+            for number, job in enumerate(jobs, 1):
+                submission = json.loads((root/f'attempt-{number}'/'submission.json').read_bytes())
+                self.assertEqual(submission, dict(job=job, payload_sha256=payload_digest))
+                self.assertTrue((root/'harbor'/job/'result.json').is_file())
+
+    def test_single_handoff_failure_does_not_stop_cleanup_or_resubmit(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hosted_client,'access',return_value=self.runner), \
+                patch.object(hosted_client,'bundle',return_value=b'payload'), patch.object(time,'sleep'), \
+                patch.object(hosted_client,'request',side_effect=[
+                    {'model_key':'rsa-oaep-sha256-v1'}, {'job':self.job}, {'stage':'run'}, {'stage':'run'},
+                    {'stage':'failed','audit':{'machine_deleted': True},'error':'stopped'}, RuntimeError(), {}]) as req, \
+                patch.object(hosted_client,'submit_model_key',side_effect=TimeoutError('opaque')) as wrap, \
+                patch.object(sys,'argv',['client','task','kit',folder,'1',json.dumps({'model_provider':'openai'}),json.dumps(self.local)]):
+            with self.assertRaisesRegex(RuntimeError,'not confirmed'):
+                hosted_client.main()
+            self.assertEqual(wrap.call_count,1)
+            self.assertEqual(req.call_args.args,('DELETE','/v1/jobs/'+self.job))
+            self.assertTrue(json.loads((Path(folder)/'attempt-1/receipt.json').read_bytes())['audit']['machine_deleted'])
+
+
 class HostedDownloadTests(unittest.TestCase):
     submit = 'POST /v1/jobs'
     poll = 'GET /v1/jobs/one'

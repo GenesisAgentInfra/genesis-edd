@@ -26,6 +26,28 @@ One package, `evals/journey`, exercises one caller goal from discovery through i
 
 For each bound expectation, record what establishes success, what contradicts it, and when evidence is insufficient to judge it.
 
+## Before writing the eval
+
+Run `edd model inspect --repo <app>` before `eval design`. Check the selected
+entry point and Spec as well. Detection is a hint. Ignore unrelated SDK imports
+and never inspect .env contents. Skip the key question for paths without a model.
+If the application calls a model, ask in the user's language **before writing**
+which provider and route it uses and how long to retain the key locally.
+Use the host's choice control and wait. Offer **this run only**, **1 hour**,
+**24 hours**, **until I remove it**, an existing setup, or defer. Reuse a clear
+answer for this project. The same advisory in the initial design brief is a
+reminder, so ask only once. Explain that only an approved cloud attempt receives
+temporary model access. Saving a key does not choose the backend or approve billing.
+
+Use the [local setup instructions](../run-eval/references/runs.md#model-access).
+Have the user enter secrets in their own terminal or secret manager. Never ask
+for a raw key in chat. Keep keys out of fixtures, Compose, prompts, the kit and
+reviewer briefs. Carry only provider and source into the handoff. The hosted
+gateway sets standard SDK variables on the staged copy. Preserve the real model,
+route and entry point. Never switch a custom endpoint to an official provider.
+When deferred or unsupported, keep authoring and flag live access as pending.
+Run no model during fixture proof.
+
 ## Roles
 
 - Lead, you: the host's main model. Read only this file, command output and a reference a step links.
@@ -87,7 +109,7 @@ Without `parallel start`, follow `edd workflow status <change>` after step 3: [p
 - Never change the Spec, a `then`, a fixture's `expect` or a verdict to get a result. An expectation the Spec does not state stays `draft` for its owner; never settle a business decision, choose a tier or clear a user's gap by editing files.
 - What free text means is a `judge` line or manual, never a rule.
 - A fixture never writes `/evidence`. Never stand in for what the change modifies. The adapter only starts the program; a crash is a result.
-- Nothing of `tests/`, an expected result or the application enters the program's image. A secret is a host variable with a default (`${NAME:-}`). Never log in for the user or bypass a CAPTCHA.
+- Nothing of `tests/`, an expected result or the application enters the program's image. For local Docker, a secret is a host variable with a default (`${NAME:-}`). Never log in for the user or bypass a CAPTCHA.
 - Never pass `--yes`, `--allow-env` or `--without-env` without the user's consent.
 - B writes only evaluation artifacts and runs nothing against the application outside the CLI. Never mark a self-review `review`, or report a run that did not happen.
 - Do not stop a running `eval check` or retry a refused command unchanged.

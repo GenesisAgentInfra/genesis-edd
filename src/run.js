@@ -5,6 +5,8 @@ import os from 'node:os';
 import { createRequire } from 'node:module';
 import { parallelRunInputs } from './parallel.js';
 import { matchesDesktopMovie } from './desktop.js';
+import { MODEL_PROVIDER_ENV } from './model-access.js';
+import { modelSelection, requireModelSource } from './model-plan.js';
 import { stageDaytonaTask } from './daytona.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
@@ -3335,6 +3337,7 @@ function selectionCheck(outcomes, referenceFor) {
 
 function recordRun(repo, name, options, held, joined = null) {
   const backend = options.env ?? 'docker';
+  const modelAccess = modelSelection(repo, options);
   if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
   if (options.browserOrigin !== undefined && (backend !== 'instabox' || options.unavailable !== undefined)) {
     throw new Error('--browser-origin requires an InstaBox run with --env instabox.');
@@ -3816,12 +3819,12 @@ function recordRun(repo, name, options, held, joined = null) {
   // they are known, and never for a run that runs nothing.
   const approval = options.approvedBy !== undefined ? { by: options.approvedBy.trim(), ref: options.ref.trim(), at: new Date().toISOString() } : null;
   const costGate = (items) => {
-    const modelCalling = executes && (Boolean(model) || items.some(liveCase));
-    if (!modelCalling || (confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
+    const modelCalling = executes && (Boolean(model) || modelAccess || items.some(liveCase));
+    if (!modelCalling || (!modelAccess && confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
     const live = items.filter(liveCase).map((item) => item.id);
     throw blocked('What this run costs is not approved.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
       model: model ?? null, live,
-      message: `This run calls a model (${[...(model ? [`model ${model}`] : []), ...(live.length ? [`${declare(live)} a live dependency`] : [])].join('; ')}) and no checks confirmation of this Spec export records the user's plan yet, so its cost is the user's decision: --approved-by NAME --ref REF records who approved it and where they said so. \`eval review\` lists such runs for the user.` }]);
+      message: modelAccess ? 'Hosted model use needs explicit billing approval for this run. Record it with --approved-by NAME --ref REF.' : `This run calls a model (${[...(model ? [`model ${model}`] : []), ...(live.length ? [`${declare(live)} a live dependency`] : [])].join('; ')}) and no checks confirmation of this Spec export records the user's plan yet, so its cost is the user's decision: --approved-by NAME --ref REF records who approved it and where they said so. \`eval review\` lists such runs for the user.` }]);
   };
   if (!options.affected) costGate(ready);
   // The attempts each package makes in this run. A trial makes one unless
@@ -3860,8 +3863,13 @@ function recordRun(repo, name, options, held, joined = null) {
   // runs with that one whatever the plan's agent is, and its run_digest
   // covers that file.
   const agentOf = (item) => (item.adapter?.from === 'package' && typeof item.adapter.agent === 'string' && item.adapter.agent.trim() ? item.adapter.agent.trim() : agent);
-  const hostOf = (items) => hostEnvironment(repo, items.map((item) => ({ directory: item.directory, agent: agentOf(item),
-    needs: liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((variable) => variable.name)) })), options);
+  const hostOf = (items) => hostEnvironment(repo, items.map((item) => {
+    const needs = liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((v) => v.name));
+    // Only the selected provider is satisfied via the VM gateway. Other live needs
+    // and every declared host variable keep their original consent checks.
+    if (needs && modelAccess) needs.names = needs.names.filter((v) => v !== MODEL_PROVIDER_ENV[modelAccess.provider]);
+    return { directory: item.directory, agent: agentOf(item), needs };
+  }), options);
   let host = hostOf(order);
   if (backend === 'instabox' && executes && (host.declared.length || (browserOrigin && host.live_missing.length))) {
     throw blocked('Hosted runs accept sealed packages only.', repo, name, [{ code: 'instabox_host_variable', kind: 'technical', owner: 'agent',
@@ -3885,6 +3893,7 @@ function recordRun(repo, name, options, held, joined = null) {
     const earlierRun = earlier.findLast((run) => run.parallel?.join === parallel.join && run.scope === 'full');
     if (earlierRun && ['review', 'repair'].includes(parallelDisposition(earlierRun)) && earlierRun.parallel.plan === parallel.plan
       && (earlierRun.environment_ref?.backend ?? 'docker') === backend
+      && (earlierRun.environment_ref?.model_provider ?? null) === (modelAccess?.provider ?? null)
       && earlierRun.environment_ref?.harbor === tools.harbor && JSON.stringify(earlierRun.host_env) === JSON.stringify(hostRecord(host))) {
       verifyCandidateRecord(repo, name, earlierRun);
       return { ...earlierRun, directory: path.join(runs, earlierRun.run_id), reused: true, disposition: parallelDisposition(earlierRun) };
@@ -4109,6 +4118,7 @@ function recordRun(repo, name, options, held, joined = null) {
     progress(`affected: ${ready.length} of ${ready.length + notRun.length} packages run (${ready.map((item) => item.id).join(', ')}); ${notRun.length} not run`);
   }
   const started = new Date();
+  if (modelAccess && executes) requireModelSource(repo, modelAccess);
   const remoteTasks = new Map();
   if (browserOrigin) {
     const { status } = browserControl('status', { origin: browserOrigin });
@@ -4150,7 +4160,7 @@ function recordRun(repo, name, options, held, joined = null) {
       try {
         const staged = stageDaytonaTask(item, { scratch, tree: rebuilt?.tree ?? repo, files: rebuilt?.files, harness: harnessDirectory });
         remoteTasks.set(item.id, { directory: staged, ...(backend === 'instabox'
-          ? { hosts: stageInstaBox(staged, { screen: Boolean(browserOrigin) }), browserOrigin } : {}) });
+          ? { hosts: stageInstaBox(staged, { screen: Boolean(browserOrigin), modelProvider: modelAccess?.provider }), browserOrigin } : {}) });
       } catch (error) {
         throw blocked(`Cannot prepare the ${backend} task.`, repo, name, [{ code: `${backend}_staging_failed`, kind: 'technical', owner: 'agent',
           layer: 'package', case: item.id, message: error.message }]);
@@ -4255,7 +4265,7 @@ function recordRun(repo, name, options, held, joined = null) {
       const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
       return harborCall(harborCommand(), task, path.join(directory, item.id),
         { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, browserOrigin: remoteTasks.get(item.id)?.browserOrigin,
-          model, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+          model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run');
@@ -4441,7 +4451,7 @@ function recordRun(repo, name, options, held, joined = null) {
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
-    environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
+    environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), ...(modelAccess ? { model_provider: modelAccess.provider, model_source: modelAccess.source } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
       ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
       attempts_by_case: executes ? Object.fromEntries(ran.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
       dependencies: Object.fromEntries(ready.map((item) => [item.id, item.dependencies])),
