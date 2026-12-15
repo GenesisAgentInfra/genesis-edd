@@ -55,7 +55,8 @@ Project
   The CLI refuses to work on a project that holds its own installation
   (runtime_inside_project): install it outside the project it judges.
   catalog [SERVICE]
-      Show the bundled mock capabilities and default binding names offline.
+      Show offline mock capabilities and default binding names. Extend the
+      bundled catalog with GENESIS_EDD_CATALOG_DIR (absolute directory).
   intake FILE [--mode prepare|verify|eval] [--env docker] [--timeout MINUTES] [--allow-env NAME[,NAME]]
       [--agent managed [--share FILE]...]
       Read a local request without an EDD project. Default: prepare only.

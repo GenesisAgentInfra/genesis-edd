@@ -6,7 +6,7 @@ import path from 'node:path';
 import { changeDirectory, digest, localPath, requireProject } from './project.js';
 import { checkHarness, dockerRecipe, kit as kitDirectory, manifest, runtimeHarness, runtimeAgent, writeHarness, serviceFiles } from './runtime-harness.js';
 import { lockFiles, pythonFiles, prepareRuntime, runtimeDigest, unboundEnv, validateDeclaration } from './runtime-contract.js';
-import { mockCatalog, mockSource, runtimeStandins, standinImage } from './mock-catalog.js';
+import { catalogProvider, mockCatalog, runtimeStandins, standinImage } from './mock-catalog.js';
 import { composeText } from './compose.js';
 import { eventProblem } from './standin.js';
 import { refreshPlan } from './runtime-refresh.js';
@@ -88,7 +88,7 @@ function readRecord(repo, relative, refreshing = false) {
   validateDeclaration(record.declaration);
   // Allow re-preparing an old snapshot after upgrading bundled providers.
   if (refreshing) return record;
-  const result = prepareRuntime({ declaration: record.runtime, catalog: catalogFor(record.runtime) });
+  const result = prepareRuntime({ declaration: record.runtime, catalog: catalogFor(record.runtime, record.runtime) });
   if (record.digest !== result.digest) throw problem(record.runtime.services?.length ? 'runtime_catalog_changed' : 'runtime_invalid',
     `The frozen runtime or mock revisions in ${relative} cannot be resolved. Prepare again before rebinding.`);
   return { ...record, runtime: result.runtime };
@@ -96,30 +96,44 @@ function readRecord(repo, relative, refreshing = false) {
 
 // Keep unknown IDs in the declaration so the portable resolver can report
 // them alongside any other missing inputs instead of throwing on lookup.
-function catalogFor(declaration) {
-  if (declaration.services?.length) return mockCatalog(declaration.services.map(({ id }) => id).filter(mockSource));
+function catalogFor(declaration, frozen) {
+  if (!declaration.services?.length) return;
+  const provider = catalogProvider();
+  const known = new Set(provider.ids());
+  const catalog = mockCatalog(declaration.services.map(({ id }) => id).filter((id) => known.has(id)), provider);
+  // Recheck old receipts against today's revisions in their original shape.
+  // Only explicit preparation upgrades a snapshot to capability pins.
+  if (frozen?.services?.every((s) => s.revision && !s.version && !s.capabilityDigest)) {
+    catalog.schemaVersion = 1;
+    for (const service of Object.values(catalog.services)) {
+      delete service.version;
+      delete service.capabilityDigest;
+    }
+  }
+  return catalog;
 }
 
-export function resolveRuntime(repo, declaration, candidate = false) {
+export function resolveRuntime(repo, declaration, candidate = false, frozen) {
   validateDeclaration(declaration);
   if (declaration.runtime?.name === 'dockerfile') {
     const file = declaration.runtime.file ?? 'Dockerfile';
     const sourceDigest = digest(dockerRecipe(repo, file));
     if (declaration.runtime.sourceDigest && declaration.runtime.sourceDigest !== sourceDigest) throw problem('runtime_stale', 'The selected Dockerfile changed. Review and prepare again.');
     declaration = { install: [], build: [], ...declaration, runtime: { version: '1', ...declaration.runtime, file, sourceDigest } };
-    return prepareRuntime({ declaration, candidate, catalog: catalogFor(declaration) });
+    return prepareRuntime({ declaration, candidate, catalog: catalogFor(declaration, frozen) });
   }
   const metadata = runtimeMetadata(repo, declaration.workingDirectory, declaration.runtime?.name);
-  return prepareRuntime({ metadata, declaration, candidate, catalog: catalogFor(declaration) });
+  return prepareRuntime({ metadata, declaration, candidate, catalog: catalogFor(declaration, frozen) });
 }
 
-// Evidence can name a bundled dependency without mentioning its binding. Do
+// Evidence can name a catalog dependency without mentioning its binding. Do
 // not infer from arbitrary prose, credentials or SDK imports, or promote a
 // single change's evidence to a default for subsequent changes.
 function withEvidence(repo, handoff, declaration) {
   const evidence = (handoff?.requirements ?? []).flatMap((req) => (req.scenarios ?? []).flatMap((scenario) =>
     scenario.path === 'branch' ? [] : scenario.evidence ?? []));
-  const ids = [...new Set(evidence.filter((id) => mockSource(id)))];
+  const known = new Set(catalogProvider().ids());
+  const ids = [...new Set(evidence.filter((id) => known.has(id)))];
   if (!ids.length) return declaration;
   const file = localPath(repo, '.genesis/edd/harness/harness.json');
   if (!declaration.services && existsSync(file) && json(file)?.agent !== runtimeAgent) return declaration;
@@ -194,7 +208,7 @@ export function changeRuntime(repo, name, { check, source = repo } = {}) {
   const saved = readRecord(repo, file);
   if (!saved) return null;
   if (check) {
-    const current = resolveRuntime(source, saved.declaration, check === 'candidate');
+    const current = resolveRuntime(source, saved.declaration, check === 'candidate', saved.runtime);
     if (current.digest !== saved.digest) {
       const fault = problem('runtime_stale', `The application no longer matches ${file}. Run prepare ${name} and review the launch configuration.`);
       for (const { field, message } of [...(current.missing ?? []), ...(current.conflicts ?? [])]) {

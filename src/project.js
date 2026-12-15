@@ -54,7 +54,7 @@ const PREVIOUS_SCHEMA_HASHES = [LEGACY_SCHEMA_HASH, 'sha256:196585c6747f342958a2
 const PREVIOUS_SKILL_HASHES = {
   'write-eval/scripts/authoring.py': ['sha256:05d3ab0f45b599459929a5ca22656a63647cc9161e0ef48387d9751df818bc48'],
   'write-eval/assets/protocols/resend.py': ['sha256:07ee75b48a54a0f25238b1c99ee0f72af136e6720a34bb133acecc8696836e86'],
-  'agent-spec/references/prepare.md': ['sha256:3f3d9f86f4273a165499f265fa24bbaf2e50031f88286621e5694cecc30f5839'],
+  'agent-spec/references/prepare.md': ['sha256:3f3d9f86f4273a165499f265fa24bbaf2e50031f88286621e5694cecc30f5839', 'sha256:194f557ab7ef397598c26897e8976f00be5a277e9ff4f292b428f61b9030bb53'],
   'write-eval/scripts/finish.mjs': ['sha256:10645fcf59c48ddf963c4313041656248f08031f17926fea46102ef13cc939a6', 'sha256:bae03c4f9d7f58043e9b0acf9487bc8c5c48004f4b30c2f4c985164015cbea3a'],
   'run-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'write-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],

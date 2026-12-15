@@ -3,6 +3,16 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.17.0
+
+`catalog` now returns schema v2. Service capabilities and local artifact
+revisions are pinned separately from execution placement. Use
+`GENESIS_EDD_CATALOG_DIR` to [add local mocks](skills/agent-spec/references/prepare.md#select-local-mock-services)
+without changing the installation. The bundled catalog remains the default.
+Existing revision-only runtimes still work with the same artifacts. To upgrade
+a generated kit, preview `prepare <change> --refresh --dry-run`, refresh,
+verify again, then rebind and check affected packages.
+
 ## 0.16.0
 
 After write-eval, choose where to run the sealed package: local Docker or the hosted InstaBox runner. For unattended commands pass `--env docker` or `--env instabox` explicitly. A run without a selection exits 2 with both options and starts nothing. Fixture proofs still run locally.

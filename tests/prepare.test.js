@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { prepareRuntime } from '../src/runtime-contract.js';
-import { mockCatalog, mockSource, runtimeStandins } from '../src/mock-catalog.js';
+import { prepareRuntime, runtimeDigest } from '../src/runtime-contract.js';
+import { bundledCatalogProvider, mockCatalog, mockSource, runtimeStandins, serviceExecution } from '../src/mock-catalog.js';
 import { changeRuntime, runtimeMetadata } from '../src/prepare.js';
-import { applicationSnapshot, ignoredArtifacts, initProject, projectRoot, readJSON } from '../src/project.js';
+import { applicationSnapshot, digest, ignoredArtifacts, initProject, projectRoot, readJSON } from '../src/project.js';
 import { exportSpec, newSpec } from '../src/spec.js';
 import { evalSnapshot, newEval, validateEval } from '../src/eval.js';
 import { planEval } from '../src/plan.js';
@@ -111,24 +111,144 @@ test('portable declarations are canonical, validated, and cannot include secret 
 test('offline catalog exposes provider capabilities and binding names, not implementations or data', () => {
   const all = cli(['catalog']);
   assert.equal(all.status, 0, all.stderr);
+  assert.equal(all.json.schemaVersion, 2);
+  assert.deepEqual(all.json.source, { provider: 'bundled', mode: 'offline-fallback' });
   const services = all.json.services;
   assert.equal(Object.keys(services).length, 28);
-  assert.deepEqual(services.slack.providers, { local: 'standin', cloud: 'twins' });
-  assert.equal(services.stripe.providers.cloud, 'native');
-  assert.equal(services.web.providers.cloud, 'standin');
+  assert.deepEqual(serviceExecution('slack'), { local: { provider: 'standin' }, cloud: { provider: 'twins' } });
+  assert.equal(serviceExecution('stripe').cloud.provider, 'native');
+  assert.equal(serviceExecution('web').cloud.provider, 'standin');
   assert.ok(services.slack.routes.includes('* /auth.test'));
   assert.ok(services.slack.operations.includes('post_message'));
   assert.ok(services.gmail.collections.includes('messages'));
   for (const [id, entry] of Object.entries(services)) {
     const config = readJSON(mockSource(id));
     assert.deepEqual(entry.bindings, { baseUrl: config.url_env, token: config.token_env });
+    assert.match(entry.version, /^sha256:[a-f0-9]{64}$/);
     assert.match(entry.revision, /^sha256:[a-f0-9]{64}$/);
+    assert.equal(entry.capabilityDigest, digest(JSON.stringify(entry.capabilities)));
+    for (const key of ['routes', 'operations', 'collections', 'observations', 'mcp']) {
+      assert.deepEqual(entry.capabilities[key], entry[key]);
+    }
     assert.equal(runtimeStandins([entry])[0].configText, readFileSync(mockSource(id), 'utf8'));
   }
   assert.doesNotMatch(all.stdout, /genesis-test-|C0LAUNCH01|"headers":|"request":|"body":/);
   assert.deepEqual(cli(['catalog', 'slack']).json, mockCatalog(['slack']));
   assert.equal(cli(['catalog', '../package']).json.code, 'mock_unknown');
   assert.equal(mockSource('../package'), undefined);
+});
+
+test('cloud and cached metadata resolve the same pins without consulting local artifacts', () => {
+  const slack = bundledCatalogProvider().get('slack');
+  slack.version = digest('published service version');
+  const cloud = { id: 'cloud', mode: 'authoritative', ids: () => ['slack'], get: (id) => id === 'slack' ? slack : null };
+  const published = mockCatalog(undefined, cloud);
+  assert.deepEqual(published.source, { provider: 'cloud', mode: 'authoritative' });
+  assert.deepEqual(Object.keys(published.services), ['slack']);
+  assert.throws(() => mockCatalog(['gmail'], cloud), { code: 'mock_unknown' });
+  const snapshot = JSON.parse(JSON.stringify(published.services));
+  const cached = mockCatalog(['slack'], { id: 'local', mode: 'cache', get: (id) => snapshot[id] });
+  const resolve = (catalog) => prepareRuntime({ declaration: { ...declared, services: [{ id: 'slack' }] }, catalog });
+  const first = resolve(published);
+  assert.equal(first.runtime.services[0].version, slack.version);
+  assert.equal(resolve(cached).digest, first.digest);
+  assert.notEqual(resolve(mockCatalog(['slack'])).digest, first.digest);
+});
+
+test('service pins separate capabilities, local artifacts and execution placement', () => {
+  const catalog = mockCatalog(['slack']);
+  const resolve = (services) => prepareRuntime({ declaration: { ...declared, services }, catalog });
+  const request = [{ id: 'slack', bindings: { baseUrl: 'CHAT_URL' } }];
+  const first = resolve(request);
+  const [pin] = first.runtime.services;
+  const { id, version, capabilityDigest, revision } = catalog.services.slack;
+  assert.deepEqual(pin, { id, version, capabilityDigest, revision, bindings: { baseUrl: 'CHAT_URL', token: 'SLACK_BOT_TOKEN' } });
+  const provider = bundledCatalogProvider();
+  assert.equal(provider.artifact(id, revision).digest, revision);
+  assert.equal(provider.artifact(id, digest('other artifact')), null);
+  assert.deepEqual(runtimeStandins([pin])[0].config, { ...readJSON(mockSource(id)), url_env: 'CHAT_URL' });
+  assert.throws(() => runtimeStandins([pin], { ...provider, artifact: () => null }), { code: 'runtime_catalog_changed' });
+  for (const key of ['version', 'capabilityDigest']) {
+    catalog.services.slack[key] = digest('changed ' + key);
+    const next = resolve(request);
+    assert.equal(next.status, 'declared');
+    assert.notEqual(next.digest, first.digest);
+    assert.throws(() => runtimeStandins(next.runtime.services), { code: 'runtime_catalog_changed' });
+    const stale = resolve([pin]);
+    assert.equal(stale.status, 'needs_input');
+    assert.equal(stale.conflicts[0].field, `services.0.${key}`);
+    assert.throws(() => resolve([{ ...pin, [key]: 'invalid' }]), { code: 'runtime_invalid' });
+    catalog.services.slack[key] = pin[key];
+  }
+});
+
+test('local execution verifies provider bytes and metadata, not just claimed digests', () => {
+  const provider = bundledCatalogProvider();
+  const pin = provider.get('slack');
+  const real = provider.artifact(pin.id, pin.revision);
+  for (const artifact of [undefined, () => ({ ...real, bytes: real.bytes + ' ' }),
+    () => ({ ...real, bytes: '{' }), () => ({ ...real, kind: 'other' })]) {
+    assert.throws(() => runtimeStandins([pin], { ...provider, artifact }), { code: 'runtime_catalog_changed' });
+  }
+  for (const patch of [{ id: 'other' }, { capabilities: {} }, { bindings: {} }, { loopback: !pin.loopback }]) {
+    assert.throws(() => runtimeStandins([pin], { ...provider, get: () => ({ ...pin, ...patch }) }), { code: 'runtime_catalog_changed' });
+  }
+  for (const key of ['version', 'capabilityDigest']) {
+    const catalog = mockCatalog(['slack']);
+    delete catalog.services.slack[key];
+    assert.equal(prepareRuntime({ declaration: { ...declared, services: [{ id: 'slack' }] }, catalog }).status, 'needs_input');
+  }
+});
+
+test('local catalog rejects shadowing, linked files, unsafe bindings and invalid descriptors without leaking data', (t) => {
+  const dir = temporary(t);
+  const key = 'GENESIS_EDD_CATALOG_DIR';
+  const prior = process.env[key];
+  t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+  process.env[key] = './catalog';
+  const reject = () => assert.throws(() => mockCatalog(), { code: 'mock_catalog_invalid' });
+  reject();
+  process.env[key] = dir;
+  const config = { url_env: 'ROOM_URL', token_env: 'ROOM_TOKEN', routes: [] };
+  for (const [file, patch] of [['slack', {}], ['main', {}], ['edd-model', {}], ['room', { token_env: 'PATH' }],
+    ['room', { routes: [{ path: 'PRIVATE_ROUTE' }] }], ['room', { mcp: { secret: 'PRIVATE_DATA' } }]]) {
+    save(dir, `${file}.json`, { ...config, ...patch });
+    reject();
+    rmSync(path.join(dir, `${file}.json`));
+  }
+  symlinkSync(mockSource('slack'), path.join(dir, 'room.json'));
+  reject();
+});
+
+test('frozen v1 records keep their digest on read, dispatch and candidate checks without accepting drift', (t) => {
+  const repo = temporary(t);
+  nodeProject(repo);
+  const { id, revision, bindings } = mockCatalog(['slack']).services.slack;
+  const declaration = { ...declared, services: [{ id }] };
+  const catalog = { schemaVersion: 1, services: { slack: { id, revision, bindings } } };
+  const { runtime, digest: original } = prepareRuntime({ declaration, catalog });
+  const file = `.genesis/edd/${CHANGE}/runtime.json`;
+  mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+  const snapshot = () => save(repo, file, { format: 'genesis.runtime/1', digest: runtimeDigest(runtime), declaration, runtime });
+  snapshot();
+  for (const check of [undefined, 'dispatch', 'candidate']) {
+    const saved = changeRuntime(repo, CHANGE, { check });
+    assert.equal(saved.digest, original);
+    assert.deepEqual(saved.runtime.services, [{ id, revision, bindings }]);
+  }
+  runtime.services[0].revision = digest('other bytes');
+  snapshot();
+  assert.throws(() => changeRuntime(repo, CHANGE), { code: 'runtime_catalog_changed' });
+});
+
+test('revision-only catalog snapshots still resolve without inventing service pins', () => {
+  const { id, bindings, revision } = mockCatalog(['slack']).services.slack;
+  const legacy = { id, bindings, revision };
+  const catalog = { schemaVersion: 1, services: { slack: legacy } };
+  const result = prepareRuntime({ declaration: { ...declared, services: [{ id }] }, catalog });
+  assert.equal(result.status, 'declared');
+  assert.deepEqual(result.runtime.services, [legacy]);
+  assert.equal(runtimeStandins(result.runtime.services)[0].configText, readFileSync(mockSource(id), 'utf8'));
 });
 
 test('portable resolver freezes only selected mocks, rejects invalid bindings, missing IDs and provider conflicts', () => {

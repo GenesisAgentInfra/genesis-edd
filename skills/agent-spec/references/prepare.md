@@ -124,8 +124,29 @@ Read JSON fields with the same `stdout.json` reply rules as for a CLI.
 ## Select local mock services
 
 Use `edd catalog` or `edd catalog slack` offline. Entries list default variable
-names, routes, operations, collections and provider types. Cloud labels are
-bundled metadata, not a live availability check. No ticket is needed.
+names, routes, operations and collections. Catalog v2 reports its source and
+separates service capabilities from execution placement. A listing does not
+confirm hosted availability. No ticket or network connection is needed.
+
+To add a local service, put a trusted stand-in JSON file in a dedicated
+host directory outside the application. For example, `rooms.json`:
+
+```json
+{
+  "url_env": "ROOMS_URL",
+  "token_env": "ROOMS_TOKEN",
+  "collections": {},
+  "routes": [{"method":"GET", "path":"/rooms", "status":200, "body":[]}]
+}
+```
+
+Set `GENESIS_EDD_CATALOG_DIR` to the absolute directory path on every host
+that prepares, verifies, authors or runs the package. Check `edd catalog rooms`
+and add `--service rooms` to `prepare`. Use lowercase service IDs starting
+with a letter, followed by letters, digits or hyphens. No symlinks, bundled
+IDs, `main` or `edd-` names. Only use synthetic data: selected files are
+copied into the kit. Keep scenario-specific data in package seeds. Unset the
+variable to use only the bundled catalog. No services are downloaded.
 
 ```sh
 edd prepare <change> --repo <app> --interface stdin-json --service slack --service gmail --harness
@@ -148,7 +169,11 @@ If the app uses different variable names, put these fields in the declaration:
 ```
 
 Use names, not values. The change runtime pins the selected IDs, effective
-variable names and provider revisions. Resolve unknown IDs, collisions or
+variable names, service version, capability digest and artifact revision.
+A revision covers the image, engine and exact stand-in bytes. Existing
+revision-only snapshots stay valid without rewriting their digests when the
+same artifacts are available. Use an explicit refresh to upgrade the pins.
+Resolve unknown IDs, collisions or
 unavailable revisions before continuing. After a provider upgrade, review
 the kit, repeat preparation and renew verification and package bindings.
 
@@ -216,7 +241,7 @@ add `--harness` to `prepare <change>`.
 The project `.dockerignore` must exclude `.genesis`. This writes the launch
 settings, Python adapter, recorder, Dockerfile and build exclusions under
 `.genesis/edd/harness/`. Add `--dry-run` to check for conflicts without writing.
-For selected services this also writes the bundled providers, server and
+For selected services this also writes the selected stand-ins, server and
 pinned image reference. No installation, Harbor or remote lookup happens here.
 Use this option before dispatching a new project or deferring verification
 with selected services. Give B the launch kit at its relative
@@ -236,7 +261,7 @@ The Runner builds from selected application files in a temporary directory.
 Builds can download images and dependencies and execute project scripts. The
 probe runs without network access when no network providers are selected.
 Otherwise it waits for healthy providers on an internal network. Mocks use
-bundled defaults, synthetic tokens and no scenario seeds. Unbound `requiredEnv`
+catalog defaults, synthetic tokens and no scenario seeds. Unbound `requiredEnv`
 names block the probe. Use `--timeout`
 in minutes (default 10). There is no remote fallback.
 

@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import { stageInstaBox } from '../src/instabox.js';
+import { hostedCall, stageInstaBox } from '../src/instabox.js';
+import { mockCatalog, runtimeStandins, standinImage } from '../src/mock-catalog.js';
 import { runTools } from '../src/run.js';
 
 test('a hosted run requires a Genesis ticket and HTTPS, never a provider account or local Docker', (t) => {
@@ -41,7 +42,12 @@ test('generated stand-ins become loopback providers with separate evidence in on
   const seed = path.join(env,'standins/slack.json');
   writeFileSync(seed,'{"collections":{}}');
   writeFileSync(file,stringify(doc));
-  assert.deepEqual(stageInstaBox(task),{slack:'127.0.0.2',web:'127.0.0.3'});
+  const hosts = stageInstaBox(task);
+  assert.deepEqual(hosts, { slack: '127.0.0.2', web: '127.0.0.3' });
+  const call = hostedCall({ id: 'journey', directory: task, hosts }, task, task, { timeout: 1 }, []);
+  const args = JSON.parse(call.command.at(-1));
+  assert.deepEqual(args.services, hosts);
+  assert.deepEqual(args.hosted_required, ['slack']);
   const result = parse(readFileSync(file,'utf8'));
   assert.deepEqual(Object.keys(result.services),['main']);
   assert.equal(result.networks.default.internal,true);
@@ -68,12 +74,10 @@ test('SDK loopback stays in the sealed task on Docker and InstaBox', async (t) =
   mkdirSync(path.join(env, 'standins'), { recursive: true });
   const file = path.join(env, 'docker-compose.yaml');
   writeFileSync(path.join(task, 'task.toml'), '[environment]\nnetwork_mode = "public"\n[verifier]\nenvironment_mode = "shared"\n');
-  const services = ['slack', 'linear'].map((name) => {
-    const config = JSON.parse(readFileSync('skills/write-eval/assets/standins/' + name + '.json'));
-    writeFileSync(path.join(env, 'standins', name + '.json'), '{}');
-    return { name, config, url: config.url_env, token: config.token_env };
-  });
-  const text = composeText(services, 'python:3.12-slim', false).replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit');
+  const catalog = mockCatalog(['slack', 'linear']);
+  const services = runtimeStandins([catalog.services.slack, catalog.services.linear]);
+  for (const { name } of services) writeFileSync(path.join(env, 'standins', name + '.json'), '{}');
+  const text = composeText(services, standinImage, false).replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit');
   const doc = parse(text);
   assert.equal(doc.services.main.environment.LINEAR_API_URL, 'http://127.0.0.1:8080');
   assert.equal(doc.services.main.environment.SLACK_URL, 'http://slack:8080');
@@ -83,6 +87,7 @@ test('SDK loopback stays in the sealed task on Docker and InstaBox', async (t) =
   assert.deepEqual(stageInstaBox(task), { slack: '127.0.0.2', linear: '127.0.0.1' });
   const remote = parse(readFileSync(file, 'utf8'));
   assert.equal(remote.services.main.network_mode, undefined);
+  assert.deepEqual(remote.services.main.environment, doc.services.main.environment);
   assert.equal(remote.networks.default.internal, true);
   for (const bad of ['service:main', 'service:other', 'container:linear', 'host']) {
     writeFileSync(file, text.replace('service:linear', bad));

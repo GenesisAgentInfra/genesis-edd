@@ -211,6 +211,43 @@ for wrong in (dict(exit_status=1), dict(signal=9), dict(argv=[]), dict(cwd='/'),
   assert.equal(out.status, 0, out.stderr);
 });
 
+test('a host-only service flows through prepare, verify, case brief and plan without a bundled file', (t) => {
+  const { repo, file, results, prepare, verify } = setup(t, { prepared: false });
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'edd-catalog-'));
+  const key = 'GENESIS_EDD_CATALOG_DIR';
+  const prior = process.env[key];
+  t.after(() => {
+    if (prior === undefined) delete process.env[key]; else process.env[key] = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env[key] = dir;
+  const descriptor = path.join(dir, 'calendar-local.json');
+  const bytes = JSON.stringify({ url_env: 'ROOM_URL', token_env: 'ROOM_TOKEN', collections: {},
+    routes: [{ method: 'POST', path: '/rooms', status: 200, body: { message: 'PRIVATE_FIXTURE' } }] }) + '\n';
+  writeFileSync(descriptor, bytes);
+  const catalog = cli(['catalog', 'calendar-local']);
+  assert.equal(catalog.status, 0, catalog.stderr);
+  assert.doesNotMatch(catalog.stdout, /PRIVATE_FIXTURE/);
+  assert.deepEqual(catalog.json.source, { provider: 'local', mode: 'extended' });
+  const prepared = prepare('--interface', 'stdin-json', '--service', 'calendar-local');
+  assert.equal(prepared.status, 0, prepared.stderr);
+  results({ ...pass, 'service-calendar-local': 'pass', $evidence: { 'service-calendar-local': 'observed' } });
+  const checked = verify();
+  assert.equal(checked.status, 'verified');
+  assert.equal(checked.services['calendar-local'], 'observed');
+  assert.equal(readFileSync(file(`${harness}/standins/calendar-local.json`), 'utf8'), bytes);
+  const brief = newEval(repo, CHANGE, { journey: true, caseBrief: true });
+  assert.deepEqual(brief.catalog, catalog.json);
+  newEval(repo, CHANGE, { journey: true });
+  const plan = planEval(repo, CHANGE);
+  assert.deepEqual(plan.catalog, brief.catalog);
+  assert.equal(plan.runtime_digest, checked.runtime_digest);
+  writeFileSync(descriptor, bytes + ' ');
+  assert.throws(() => changeRuntime(repo, CHANGE), { code: 'runtime_catalog_changed' });
+  rmSync(descriptor);
+  assert.throws(() => changeRuntime(repo, CHANGE), { code: 'runtime_catalog_changed' });
+});
+
 test('verify, case brief and plan share the pinned services, isolating seeds and detecting drift before execution', (t) => {
   const { repo, file, put, results, prepare, verify, status, tools } = setup(t, { prepared: false });
   const declaration = '.genesis/inputs/launch.json';
@@ -226,6 +263,7 @@ test('verify, case brief and plan share the pinned services, isolating seeds and
   results(servicePass);
   const checked = verify();
   assert.equal(checked.status, 'verified');
+  assert.equal(checked.runtime_digest, prepared.json.digest);
   assert.deepEqual(checked.services, { gmail: 'ready', slack: 'observed' });
   assert.doesNotMatch(readFileSync(file(`${change}/verification/latest.json`), 'utf8'), /genesis-test-|SAFE_PROBE|SECRET_VALUE/);
   const config = `${harness}/standins/slack.json`;
@@ -234,11 +272,20 @@ test('verify, case brief and plan share the pinned services, isolating seeds and
   const brief = newEval(repo, CHANGE, { journey: true, caseBrief: true });
   assert.deepEqual(brief.services, ['gmail', 'slack']);
   assert.deepEqual(brief.verification.services, checked.services);
-  assert.equal(brief.runtime.services[1].revision, brief.catalog.services.slack.revision);
+  assert.deepEqual(brief.runtime.services, prepared.json.runtime.services);
+  assert.deepEqual(Object.keys(brief.catalog.services).sort(), brief.services);
+  for (const service of brief.runtime.services) {
+    const entry = brief.catalog.services[service.id];
+    assert.equal(service.version, entry.version);
+    assert.equal(service.capabilityDigest, entry.capabilityDigest);
+    assert.equal(service.revision, entry.revision);
+  }
   newEval(repo, CHANGE, { journey: true });
   const plan = planEval(repo, CHANGE);
   assert.deepEqual(plan.standins, brief.services);
   assert.deepEqual(plan.catalog, brief.catalog);
+  assert.equal(plan.runtime_digest, checked.runtime_digest);
+  assert.equal(readJSON(file(`${change}/evals/journey/genesis-runtime.json`)).digest, checked.runtime_digest);
   assert.deepEqual(plan.kit_copied, []);
   const env = `${change}/evals/journey/environment`;
   const compose = `${env}/docker-compose.yaml`;

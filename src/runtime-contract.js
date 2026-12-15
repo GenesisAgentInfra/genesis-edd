@@ -59,9 +59,11 @@ export function validateDeclaration(value) {
     if (!Array.isArray(value.services)) invalid('services', 'expected a list of service declarations');
     for (const [index, service] of value.services.entries()) {
       const field = `services.${index}`;
-      fields(service, field, ['id', 'bindings', 'revision']);
+      fields(service, field, ['id', 'bindings', 'revision', 'version', 'capabilityDigest']);
       if (typeof service.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(service.id) || service.id === 'main') invalid(`${field}.id`, 'expected a catalog service id');
       if ('revision' in service && !revision(service.revision)) invalid(`${field}.revision`, 'expected a sha256 digest');
+      if ('version' in service && !revision(service.version)) invalid(`${field}.version`, 'expected a sha256 digest');
+      if ('capabilityDigest' in service && !revision(service.capabilityDigest)) invalid(`${field}.capabilityDigest`, 'expected a sha256 digest');
       if ('bindings' in service) {
         fields(service.bindings, `${field}.bindings`, ['baseUrl', 'token']);
         if (!Object.values(service.bindings).every(safeBinding)) invalid(`${field}.bindings`, 'use application variable names only, not URLs or credentials');
@@ -202,12 +204,15 @@ function resolveServices(services, catalog, missing, conflicts) {
     const field = `services.${index}`;
     if (ids.has(id)) conflicts.push({ field, message: `Declare ${id} only once.` });
     ids.add(id);
-    const entry = catalog?.schemaVersion === 1 && Object.hasOwn(catalog.services ?? {}, id) && catalog.services[id];
-    if (!entry || entry.id !== id || !revision(entry.revision)) {
+    const entry = [1, 2].includes(catalog?.schemaVersion) && Object.hasOwn(catalog.services ?? {}, id) && catalog.services[id];
+    const pinned = catalog?.schemaVersion === 2 || entry?.version !== undefined || entry?.capabilityDigest !== undefined;
+    if (!entry || entry.id !== id || !revision(entry.revision) || (pinned && (!revision(entry.version) || !revision(entry.capabilityDigest)))) {
       missing.push({ field: `${field}.id`, message: `No catalog entry for ${id}. Check the service id and the available mocks.` });
       return service;
     }
     if (service.revision && service.revision !== entry.revision) conflicts.push({ field: `${field}.revision`, message: `The ${id} provider revision is unavailable.` });
+    if (service.version && service.version !== entry.version) conflicts.push({ field: `${field}.version`, message: `The ${id} service version is unavailable.` });
+    if (service.capabilityDigest && service.capabilityDigest !== entry.capabilityDigest) conflicts.push({ field: `${field}.capabilityDigest`, message: `The ${id} capability contract changed.` });
     if (entry.loopback && loopback) conflicts.push({ field, message: `${loopback} and ${id} cannot share the loopback port.` });
     if (entry.loopback) loopback = id;
     const bindings = {};
@@ -219,7 +224,7 @@ function resolveServices(services, catalog, missing, conflicts) {
       variables.set(variable, `${id}.${key}`);
       bindings[key] = variable;
     }
-    return { id, bindings, revision: entry.revision };
+    return { id, bindings, revision: entry.revision, ...(entry.version ? { version: entry.version } : {}), ...(entry.capabilityDigest ? { capabilityDigest: entry.capabilityDigest } : {}) };
   }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 

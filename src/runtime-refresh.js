@@ -8,7 +8,7 @@ import { composeText, sealedCompose } from './compose.js';
 import { digest, localPath, readJSON } from './project.js';
 import { runtimeDigest, validateDeclaration } from './runtime-contract.js';
 import { kit, manifest, runtimeHarness, runtimeProblem } from './runtime-harness.js';
-import { mockCatalog, mockSource, standinImage } from './mock-catalog.js';
+import { catalogProvider, standinImage } from './mock-catalog.js';
 
 // The previous generator shipped these exact bytes. Reconstruct only for
 // ownership checks. Execution still requires current provider revisions.
@@ -18,10 +18,14 @@ const oldServer = 'sha256:65f72111a4f29a3386ea8927b65908ae36da9129ac06956e5ed0a0
 function reconstruct(repo, data) {
   if (data.hashes['environment/record.py'] !== oldRecorder) return runtimeHarness(repo, data);
   const current = structuredClone(data);
+  const provider = catalogProvider();
   for (const service of current.runtime.services ?? []) {
-    const file = mockSource(service.id);
-    if (!file || service.revision !== digest(JSON.stringify([standinImage, oldServer, digest(readFileSync(file))]))) throw new Error();
-    service.revision = mockCatalog([service.id]).services[service.id].revision;
+    const next = provider.get(service.id);
+    const bytes = next && provider.artifact(service.id, next.revision)?.bytes;
+    if (!bytes || service.revision !== digest(JSON.stringify([standinImage, oldServer, digest(bytes)]))) throw new Error();
+    service.revision = next.revision;
+    if (next.version) service.version = next.version;
+    if (next.capabilityDigest) service.capabilityDigest = next.capabilityDigest;
   }
   const prior = runtimeHarness(repo, current);
   const expected = JSON.parse(prior.files[manifest]);

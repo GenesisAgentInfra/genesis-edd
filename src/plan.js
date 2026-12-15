@@ -7,14 +7,14 @@
 // files, the notes it generates (PROJECT.md, Task.md) and the fixture it
 // writes from the rules once there are rules.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { acrossAttempts, compareAttempts } from './stability.js';
 import { MARK, composeText, providerOrigin } from './compose.js';
 export { composeText } from './compose.js';
-import { mockCatalog, mockSource } from './mock-catalog.js';
+import { catalogProvider, mockCatalog, runtimeStandins } from './mock-catalog.js';
 import { runtimeAgent, runtimeProblem } from './runtime-harness.js';
 import { ROOT, digest, readJSON } from './project.js';
 import { changeRuntime, checkKitRuntime } from './prepare.js';
@@ -569,16 +569,18 @@ export function planEval(repo, name, { groupSize } = {}) {
   if (selected) {
     const absent = named.filter((id) => !selected.some(({ name }) => id === name));
     if (absent.length) throw runtimeProblem('runtime_service_missing',
-      `Services not in the prepared runtime: ${absent.join(', ')}. Review the catalog and run prepare ${name} ${absent.map((id) => `--service ${id}`).join(' ')} for bundled mocks, or use a custom kit.`);
+      `Services not in the prepared runtime: ${absent.join(', ')}. Review the catalog and run prepare ${name} ${absent.map((id) => `--service ${id}`).join(' ')} for catalog mocks, or use a custom kit.`);
   }
+  const provider = !selected && named.length ? catalogProvider() : null;
   for (const service of selected ? [] : named) {
     const target = path.join(kit, 'standins', `${service}.json`);
     if (existsSync(target)) continue;
-    if (!mockSource(service)) { missing.push(service); continue; }
+    const entry = provider.get(service);
+    if (!entry) { missing.push(service); continue; }
     mkdirSync(path.dirname(target), { recursive: true });
-    copyFileSync(mockSource(service), target, constants.COPYFILE_EXCL);
+    const [{ configText, config: library }] = runtimeStandins([entry], provider);
+    writeFileSync(target, configText, { flag: 'wx' });
     copied.push(service);
-    const library = readJSON(target);
     warnings.push(`.genesis/edd/harness/standins/${service}.json is the service library's config, which hands main its address as ${library.url_env} and its token as ${library.token_env ?? 'no variable'}: where the launch contract names other variables for ${service}, set url_env and token_env in this copy to them.`);
   }
   const standins = selected ?? kitStandins(kit, warnings);

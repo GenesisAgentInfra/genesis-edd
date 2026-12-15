@@ -128,7 +128,10 @@ it in verification and evals. `ready` means healthy but unused; `observed`
 means it received traffic. If a required service is unsupported, use
 `run verify <change> --defer needs-standins`. For a new project,
 `prepare <change> --harness` can generate the launch files without running
-the app. Write-eval uses the bundled stand-in configs, not a cloud account.
+the app. To extend the offline catalog without a cloud account, set
+`GENESIS_EDD_CATALOG_DIR` to an absolute directory of [local stand-in
+files](skills/agent-spec/references/prepare.md#select-local-mock-services).
+Keep the same files available for preparation, verification, authoring and runs.
 To update a generated kit, preview `prepare <change> --refresh --dry-run`.
 
 **Without an EDD project**, use `genesis-edd intake request.json --repo <parent>`
