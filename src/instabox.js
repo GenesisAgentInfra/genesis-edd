@@ -5,18 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'yaml';
+import { usesHostedProvider, serviceExecution } from './mock-catalog.js';
 import { ROOT, localPath } from './project.js';
 
 const assets = path.join(ROOT, 'skills/write-eval/assets');
-const providers = (name) => JSON.parse(readFileSync(path.join(assets, name + '.json'), 'utf8'));
-const twins = new Set(providers('hosted'));
-const hosted = new Set([...twins, ...providers('native')]);
+const usesTwin = (name) => serviceExecution(name).cloud.provider === 'twins';
 
 // A new empty collection outside a hosted protocol has no records to
 // seed. Create-only outputs materialize on their first write. Declared
 // empty lists still matter because they clear defaults.
 export function unusedHostedCollection(service, config, collection) {
-  return twins.has(service) && !Object.hasOwn(config?.collections ?? {}, collection)
+  return usesTwin(service) && !Object.hasOwn(config?.collections ?? {}, collection)
     && Array.isArray(config?.routes)
     && !config.routes.some((route) => route?.collection === collection && route.action !== 'create');
 }
@@ -35,7 +34,7 @@ function routeLabel(route) {
 export function hostedCompatibility(kit, names, environment) {
   const gaps = [];
   for (const service of new Set(names)) {
-    if (!hosted.has(service)) continue;
+    if (!usesHostedProvider(service)) continue;
     const relative = 'standins/' + service + '.json';
     const issue = (reason, detail) => gaps.push({ service, reason: 'Offline hosted check: ' + relative + ' ' + reason, ...detail });
     let config, shipped;
@@ -56,7 +55,7 @@ export function hostedCompatibility(kit, names, environment) {
       issue('needs a valid routes array.');
       continue;
     }
-    if (twins.has(service)) {
+    if (usesTwin(service)) {
       let seed;
       try {
         if (environment && existsSync(path.join(environment, relative))) seed = JSON.parse(readFileSync(localPath(environment, relative), 'utf8'));
@@ -65,7 +64,7 @@ export function hostedCompatibility(kit, names, environment) {
         continue;
       }
       if (seed && Object.keys(seed).some((key) => !['collections','events'].includes(key))) issue('needs a seed with collections only or declared external events.');
-      if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => twins.has(n)), { provider: true }) ||
+      if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => usesTwin(n)), { provider: true }) ||
           seed.events.some((rule) => rule.when.service !== service))) issue('has invalid or unsupported external events.');
       const collections = { ...config.collections, ...seed?.collections };
       for (const [name, items] of Object.entries(collections)) {
@@ -89,7 +88,7 @@ export function hostedCompatibility(kit, names, environment) {
   return gaps;
 }
 
-export const hostedService = (name) => hosted.has(name);
+export const hostedService = (name) => usesHostedProvider(name);
 
 function access() {
   const url = process.env.GENESIS_EDD_RUNNER_URL;
@@ -140,9 +139,9 @@ export function stageInstaBox(task, { screen = false, modelProvider } = {}) {
         doc.configs?.[name+'-seed']?.file !== './standins/'+name+'.json') {
       throw new Error('Unsupported custom service '+name+'. Use the standard stand-in kit.');
     }
-    if (hosted.has(name)) {
+    if (usesHostedProvider(name)) {
       const seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
-      if (Object.keys(seed).some((key) => key !== 'collections' && !(key === 'events' && twins.has(name)))) {
+      if (Object.keys(seed).some((key) => key !== 'collections' && !(key === 'events' && usesTwin(name)))) {
         throw new Error('Hosted seeds must contain collections only or validated twin events.');
       }
     }
@@ -187,7 +186,7 @@ export function hostedCall(item, target, logs, options, steps) {
   const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
     ...(options.browserOrigin ? { browser_origin: options.browserOrigin } : {}),
     ...(access ? { model_provider: access.provider } : {}),
-    hosted_required: Object.keys(item.hosts).filter((name) => hosted.has(name)) };
+    hosted_required: Object.keys(item.hosts).filter((name) => usesHostedProvider(name)) };
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,
     command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args),

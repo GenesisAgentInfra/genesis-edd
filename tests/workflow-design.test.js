@@ -81,7 +81,9 @@ function bindPage(kit) {
 }
 
 test('new projects retain parallel dispatch and keep saved design guidance separate for the evaluator', (t) => {
-  const { kit, save, status, cli } = setup(t, { live: false, mode: 'new' });
+  const { repo, kit, save, status, cli } = setup(t, { live: false, mode: 'new' });
+  assert.equal(status().suggestion.options.find((entry) => entry.path === 'eval').command[0], 'prepare');
+  writeFileSync(path.join(repo, 'runtime-contract.md'), 'Use the custom browser harness.');
   const original = status();
   const { command } = original.suggestion.options.find((entry) => entry.path === 'eval');
   assert.deepEqual(command.slice(0, 2), ['parallel', 'start']);

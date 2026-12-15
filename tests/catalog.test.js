@@ -17,6 +17,25 @@ function kit(t) {
   return { root, dir, write };
 }
 
+test('eval discovers host catalog extensions before prepare and prefers the kit after binding', (t) => {
+  const host = kit(t), project = kit(t);
+  host.write('bookshop', { url_env: 'SHOP_URL', token_env: 'SHOP_TOKEN', routes: [{ path: '/books', body: 'private-body' }] });
+  const key = 'GENESIS_EDD_CATALOG_DIR';
+  const prior = process.env[key];
+  t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+  process.env[key] = host.dir;
+  const read = () => localCatalog(project.root).services.bookshop;
+  const entry = read();
+  assert.equal(entry.kind, 'library');
+  assert.deepEqual(entry.routes, ['GET /books']);
+  assert.doesNotMatch(JSON.stringify(entry), /private-body|SHOP_TOKEN/);
+  project.write('bookshop', { routes: [{ path: '/bound' }] });
+  assert.equal(read().kind, 'kit');
+  assert.deepEqual(read().routes, ['GET /bound']);
+  project.write('bookshop', 'invalid');
+  assert.equal(read(), undefined);
+});
+
 test('public route templates cover only the requested method and path shapes', () => {
   const routes = ['POST /issues/{id}', 'GET /health', '* /v1/*', 'GET /docs/{id}/details'];
   for (const label of ['POST /issues/45', 'POST /issues/{issue_id}', 'GET /health/', '* /v1/*',

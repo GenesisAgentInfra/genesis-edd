@@ -86,7 +86,8 @@ class WebReplay(unittest.TestCase):
             self.assertEqual(data["state"], data["initial"])
             self.assertEqual(data["state"]["snapshot"], SEED["collections"]["snapshot"])
             self.assertNotIn("docs.example", json.dumps(data["ledger"]))
-            self.assertEqual(data["ledger"], service.ledger)
+            self.assertTrue(all("state_changes" not in row for row in service.ledger))
+            self.assertEqual(data["ledger"], [{**row, "state_changes": {}} for row in service.ledger])
             first, miss, _ = data["ledger"]
             self.assertEqual(first["target"], PAGE["path"])
             self.assertEqual(first["path"], "/docs")

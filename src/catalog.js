@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './project.js';
+import { catalogProvider } from './mock-catalog.js';
 
 const assets = path.join(ROOT, 'skills/write-eval/assets');
-const library = path.join(assets, 'standins');
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 // These protocol handlers are placeholders for hosted sandboxes. A project
 // can rename a service, but cannot enable the missing handler locally.
@@ -168,7 +168,8 @@ function describe(service, kind, config, protocols) {
 export function localCatalog(kit, { hashes = true } = {}) {
   const folder = path.join(kit, 'standins');
   const result = { version: 1, services: {}, issues: [] };
-  const files = new Map(readdirSync(library).filter((file) => file.endsWith('.json')).map((file) => [file, library]));
+  const provider = catalogProvider();
+  const files = new Map(provider.ids().map((id) => [`${id}.json`, null]));
   const protocols = new Set(readdirSync(path.join(assets, 'protocols')).filter((file) => file.endsWith('.py'))
     .map((file) => file.slice(0, -3).replaceAll('_', '-')));
   // Do not fall back to stock definitions when a project override is broken.
@@ -193,10 +194,15 @@ export function localCatalog(kit, { hashes = true } = {}) {
       continue;
     }
     const directory = files.get(file);
-    const location = path.join(directory, file);
     try {
-      if (!lstatSync(location).isFile()) throw new Error();
-      const raw = readFileSync(location, 'utf8');
+      let raw;
+      if (directory === folder) {
+        const location = path.join(folder, file);
+        if (!lstatSync(location).isFile()) throw new Error();
+        raw = readFileSync(location, 'utf8');
+      } else {
+        raw = provider.artifact(service, provider.get(service).revision).bytes;
+      }
       const entry = describe(service, directory === folder ? 'kit' : 'library', JSON.parse(raw), protocols);
       if (!entry) throw new Error();
       definitions.push({ service, entry, raw });

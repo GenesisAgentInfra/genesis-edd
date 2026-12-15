@@ -3,6 +3,21 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.18.0
+
+Prepare a Node, Python or Dockerfile runtime before writing an eval. Use
+`run verify` to check startup and a JSON exchange without judging the business
+result. Journey rules can link evidence across calls and check stability
+across independent attempts.
+
+`catalog` now returns schema v2. Service capabilities and local artifact
+revisions are pinned separately from execution placement. Use
+`GENESIS_EDD_CATALOG_DIR` to [add local mocks](skills/agent-spec/references/prepare.md#select-local-mock-services)
+without changing the installation. The bundled catalog remains the default.
+Existing revision-only runtimes still work with the same artifacts. To upgrade
+a generated kit, preview `prepare <change> --refresh --dry-run`, refresh,
+verify again, then rebind and check affected packages.
+
 ## 0.17.0
 
 Before writing an eval, EDD checks whether the project uses a model and

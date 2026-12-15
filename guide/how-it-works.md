@@ -1,14 +1,15 @@
 # How it works
 
-How Genesis EDD works in detail: the four skills, the two paths, the two
+How Genesis EDD works in detail: the five skills, the two paths, the two
 tiers, one small change step by step, and every decision that is yours.
 For installation and a first run, start with the [README](../README.md).
 
-## The four skills
+## The five skills
 
 | Skill | What it gives you |
 | --- | --- |
 | [agent-spec](../skills/agent-spec/SKILL.md) | An OpenSpec feature spec with the source of each requirement, acceptance scenarios and a validated export. |
+| [prepare](../skills/prepare/SKILL.md) | Reviews the entry point and verifies a launch proposal before writing evals. |
 | [write-eval](../skills/write-eval/SKILL.md) | One end-to-end Harbor task that walks the user's goal through every requirement's success path, sealed from the network unless it declares a live dependency; branch scenarios are listed as out of scope. Checks are declarative rules over the stand-in services' records, judged by a shipped verifier. Each check is proved by a positive run, near misses generated from its evidence that must fail, and a probe in which nothing happens; a reviewer judges every line. |
 | [run-eval](../skills/run-eval/SKILL.md) | Start a configured trial with `run start NAME --trial --result` to receive its check outcomes, evidence, Harbor rewards and result paths in one call. Your confirmation of the checks and the run plan, a baseline, trial runs, and a check-by-check comparison with the changed code. A baseline comparison outside a loop reports the observed change. A passing first parallel candidate is eligible for human review and acceptance. The record distinguishes a failed expectation from an eval that could not run. A package with a live dependency, such as a model call, runs the number of attempts you confirm, and a check passes only when every attempt passes. |
 | [loop-and-implement](../skills/loop-and-implement/SKILL.md) | An implementation, or a verdict on code already written, with a report for each full run and a recorded final review. A failure on the same code always counts, the budget stops the loop, and with more than one attempt only a passing final run can be accepted. A stop holds, except a stop on budget, which more budget from you lifts. A new loop needs your go-ahead. On the direct path, an implementation checked by your project's own tests, which the CLI runs and records line by line. |
@@ -51,8 +52,16 @@ isolation and only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and the
 variables you allow. A direct acceptance is not an eval run, and its record
 says so.
 
-For a new project on the eval path, use [parallel dispatch](../skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path).
-The host gives each worker the same frozen Spec and its own writable workspace.
+On the eval path, [prepare the runtime](../skills/agent-spec/references/prepare.md)
+after export, before writing evals. The [prepare skill](../skills/prepare/SKILL.md)
+checks project evidence even when automatic detection succeeds. Use `catalog` and `prepare --service ID`
+to select startup mocks. Verification and local evals use the same providers
+and bindings; only evals add scenario data. For a supported CLI or HTTP JSON app, verify one
+safe request in local Docker with permission, or explicitly defer it. The
+Runner tests startup, not business correctness. For a new project, use
+[parallel dispatch](../skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path).
+The host gives both workers the same frozen Spec and runtime contract, each
+in its own writable workspace.
 It stages each delivery in the orchestration checkout. Either can finish first.
 When both receipts are ready, the host asks where to run the eval. B runs the sealed checks against A's candidate in the environment the user chose.
 A first pass can go straight to review. A failed business check identifies
@@ -96,6 +105,8 @@ original process and records before continuing when execution returns.
 | --- | --- | --- |
 | `.dockerignore` gets its `.genesis` line before `spec new` when the packages will build from the project root. `spec new` warns when the line is missing; added later, it shows at confirmation as a code change before the baseline | an edit to `.dockerignore` | [readiness.md](../skills/write-eval/references/readiness.md#new-project), "New project"; [harbor.md](../skills/write-eval/references/harbor.md#the-environment), "The environment" |
 | The Spec: the change is started and written. Before the export, the user confirms or changes the rules the agent inferred that would change the result, sees the planned scenarios and chooses the eval path; then the change is exported, and the user sees what the export holds | `spec new`, `spec validate`, `spec confirm`, `spec export` | [agent-spec](../skills/agent-spec/SKILL.md); [spec-format.md](../skills/agent-spec/references/spec-format.md) |
+| The runtime: identify the install, build and start commands and declare how to call the application. An existing kit or `runtime-contract.md` can stay in use without migration | `prepare` | [prepare.md](../skills/agent-spec/references/prepare.md) |
+| Existing app: verify one safe JSON request in the Runner before the first package, or record why it must wait. A new project can dispatch without executable code | `run verify` | [Runtime verification](../skills/agent-spec/references/prepare.md#verify-an-existing-application-before-writing-the-first-package) |
 | The package: one end-to-end journey over every requirement's success path, on the project kit that holds the adapter, the stand-in services and the shared verifier code | `eval new --journey`, `eval sync`, `eval plan`, `eval validate` | [write-eval](../skills/write-eval/SKILL.md); [task-package.md](../skills/write-eval/references/task-package.md), [harbor.md](../skills/write-eval/references/harbor.md), [verifier.md](../skills/write-eval/references/verifier.md) |
 | The probes: each package runs with an agent that does nothing, and every gating check other than a code test has to come out `unknown` | `eval check` | [Prove and review the package](../skills/write-eval/references/prove.md) |
 | The baseline: the expected result of each check is written to `baseline-expectations.json`, then the packages run on the code before the change. The adapter runs here for the first time | `run start --baseline --expect FILE` | [run-eval](../skills/run-eval/SKILL.md#the-baseline), "The baseline"; [runs.md](../skills/run-eval/references/runs.md#baseline-expectations), "Baseline expectations" and "Run records" |

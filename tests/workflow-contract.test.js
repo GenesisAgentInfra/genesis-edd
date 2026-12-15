@@ -114,8 +114,10 @@ test('export and the journey brief keep the two stages in order with constraints
   assert.deepEqual(scenarios.map((s) => s.when), [[offer.trigger], [hold.trigger]]);
   assert.deepEqual(scenarios.map((s) => s.then), [offer.expected, [...hold.expected, ...workflow.constraints]]);
   assert.deepEqual(scenarios.map((s) => s.evidence), [['reply'], [null, 'reply', 'library', null]]);
-  const status = run('workflow', 'status');
-  const { command } = status.suggestion.options.find((entry) => entry.path === 'eval');
+  const evalPath = () => run('workflow', 'status').suggestion.options.find((entry) => entry.path === 'eval');
+  assert.deepEqual(evalPath().command, ['inspect', CHANGE, '--repo', repo]);
+  writeFileSync(path.join(repo, 'runtime-contract.md'), 'Use the custom library harness.');
+  const { command } = evalPath();
   assert.deepEqual(command, ['eval', 'new', CHANGE, '--repo', repo, '--journey', '--case-brief']);
   const { status: exitCode, json: result, stderr } = cli(command);
   assert.equal(exitCode, 0, stderr);

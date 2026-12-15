@@ -16,8 +16,8 @@ Keep the user interaction short. Ask only about ambiguity that changes business
 acceptance. Existing code and maps describe facts, not requirements. Preserve the
 source and status of every requirement; agent suggestions are not user decisions.
 
-Spec authoring, eval packages, eval runs and the implementation loop are
-implemented; prepare is planned. Do not present a planned command as working
+Spec authoring, local runtime preparation, eval packages, eval runs and the
+implementation loop are implemented. Do not present a planned command as working
 functionality. Harbor and Docker are separate tools that run-eval needs; do not
 vendor Harbor. Keep baseline unavailability and blocked execution distinct from
 a failing business check.

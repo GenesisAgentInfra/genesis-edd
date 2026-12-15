@@ -1,0 +1,87 @@
+// The host coding agent supplies one reviewed proposal per invocation. Only
+// a successful Runner probe promotes it into the project's reusable kit.
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { requireSpec } from './eval.js';
+import { applicationSnapshot, digest, localPath, readJSON } from './project.js';
+import { prepareProject, saveRuntimeRecord } from './prepare.js';
+import { beginAttempt, feedback, instructions, maxAttempts, parseAgentJSON, proposalFor } from './runtime-agent.js';
+import { inspectRuntime } from './runtime-inspect.js';
+import { runtimeProblem } from './runtime-harness.js';
+import { recordVerification } from './runtime-receipt.js';
+import { ignoreRecords, runRuntimeTasks } from './run.js';
+
+const stateFile = (repo, name) => localPath(repo, `.genesis/edd/${name}/verification/agent.json`);
+const format = 'genesis.runtime-agent/1';
+function readState(repo, name, spec) {
+  const file = stateFile(repo, name);
+  if (!existsSync(file)) return null;
+  const row = readJSON(file);
+  if (row.format !== format || !Array.isArray(row.history) || row.history.length > maxAttempts ||
+      row.history.some((item) => !item?.guard || !Array.isArray(item.required))) throw runtimeProblem('agent_state_invalid', 'Review the local verification history.');
+  return row.spec === spec ? row : null;
+}
+
+export function inspectProject(repo, name) {
+  const handoff = name ? requireSpec(repo, name) : undefined;
+  const context = inspectRuntime(repo, { name, handoff, project: true });
+  const state = name && readState(repo, name, handoff.id);
+  return { ...context, instructions, maxAttempts, ...(state && state.candidate === applicationSnapshot(repo).digest ? { previousVerification: state.history } : {}) };
+}
+
+function readProposal(repo, file) {
+  const source = localPath(repo, file);
+  if (!source.startsWith(path.join(repo, '.genesis') + path.sep)) {
+    throw runtimeProblem('agent_proposal_invalid', 'Keep proposals under .genesis/ so repairs never modify the candidate.');
+  }
+  const stat = lstatSync(source);
+  if (!stat.isFile() || stat.size > 65536) throw runtimeProblem('agent_proposal_invalid', 'Provide a regular JSON proposal file up to 64 KiB.');
+  return parseAgentJSON(readFileSync(source, 'utf8'));
+}
+
+export function hostProposal(repo, name, file, { verify = false, env, timeout, allowEnv, harness, refresh } = {}) {
+  const handoff = requireSpec(repo, name);
+  const proposal = readProposal(repo, file);
+  const review = proposalFor(inspectRuntime(repo, { name, handoff }), proposal);
+  if (review.status) return review;
+  const analysis = { evidence: review.evidence, analysis: review.analysis };
+  const options = { name, handoff, proposal: review.declaration, candidate: verify, harness: verify ? !refresh : harness, refresh };
+  // A proposal has no authority to update the project, even if --dry-run was omitted.
+  if (!verify) return { ...prepareProject(repo, { ...options, dryRun: true }), ...analysis };
+  if (env !== 'docker') throw runtimeProblem('runtime_environment_required', 'Review the proposal and explicitly select --env docker.');
+  const prepared = prepareProject(repo, { ...options, dryRun: true });
+  if (!prepared.digest) return prepared;
+  if (prepared.refresh?.conflicts.length) throw runtimeProblem('runtime_harness_changed', 'Resolve the conflicts in the refresh preview first.');
+  const candidate = applicationSnapshot(repo).digest;
+  if (!candidate) throw runtimeProblem('runtime_candidate_missing', 'Verify requires a readable Git candidate.');
+  const state = stateFile(repo, name);
+  mkdirSync(path.dirname(state), { recursive: true });
+  ignoreRecords(repo, true);
+  const lock = `${state}.lock`;
+  try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); }
+  catch { throw runtimeProblem('agent_busy', 'Check for an active proposal verification before retrying.'); }
+  try {
+    const spec = handoff.id;
+    const previous = readState(repo, name, spec);
+    const history = previous?.candidate === candidate ? previous.history : [];
+    const current = beginAttempt(history, prepared, review.probe);
+    const save = (entry) => saveRuntimeRecord(state, { format, spec, candidate, history: [...history, entry] });
+    const receipt = { mode: 'verify', change: name, spec, candidate, env, runtime_digest: prepared.digest,
+      input_file: path.relative(repo, localPath(repo, file)), input_kind: 'proposal', input_digest: digest(review.probe) };
+    const record = (outcome) => recordVerification(repo, name, { ...receipt, ...outcome });
+    let started = false;
+    let outcome = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, probe: review.probe, disposable: true,
+      beforeRun() { started = true; save(current); record({ status: 'blocked', stage: 'incomplete', execution_status: 'blocked' }); } });
+    if (outcome.status === 'verified') {
+      const preview = prepareProject(repo, { ...options, dryRun: true });
+      if (requireSpec(repo, name).id !== spec || applicationSnapshot(repo).digest !== candidate ||
+          JSON.stringify(readProposal(repo, file)) !== JSON.stringify(proposal) || preview.digest !== prepared.digest ||
+          preview.harness_digest !== outcome.harness_digest) {
+        outcome = { status: 'blocked', stage: 'stale', execution_status: 'blocked' };
+      } else prepareProject(repo, options);
+    }
+    const entry = feedback(current, outcome);
+    if (started) save(entry);
+    return { ...record(outcome), feedback: entry, ...analysis };
+  } finally { rmSync(lock, { force: true }); }
+}

@@ -1065,7 +1065,7 @@ test('agent-spec installs for both agents and runs the pinned CLI', (t) => {
     assert.match(readFileSync(path.join(scripts, '.gitignore'), 'utf8'), /runtime.json/);
     assert.equal(existsSync(path.join(repo, directory, 'skills/genesis-spec')), false);
     // The installed skills point at this machine's checkout and stay out of Git.
-    for (const skill of ['agent-spec', 'write-eval', 'run-eval', 'loop-and-implement']) {
+    for (const skill of ['agent-spec', 'prepare', 'write-eval', 'run-eval', 'loop-and-implement']) {
       assert.equal(readFileSync(path.join(repo, directory, 'skills', skill, '.gitignore'), 'utf8'), '*\n');
     }
   }

@@ -37,7 +37,7 @@ const LEGACY_SKILL_HASHES = {
   'scripts/run.mjs': 'sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a',
   'scripts/.gitignore': 'sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735',
 };
-export const SKILLS = ['agent-spec', 'write-eval', 'run-eval', 'loop-and-implement'];
+export const SKILLS = ['agent-spec', 'prepare', 'write-eval', 'run-eval', 'loop-and-implement'];
 // A file of the project's own in an installed skill: init never creates,
 // changes or deletes it, so a team keeps its additions to a skill there.
 export const LOCAL_SKILL_FILE = 'LOCAL.md';
@@ -55,18 +55,37 @@ const PREVIOUS_SCHEMA_HASHES = [
   'sha256:2ca194edb19cc4fc87b9d6ef6c58b31f9b75ce49bdde17b970697182d70f89fc', 'sha256:49dafa3760a7df72b9ea34ae9f5eb2479b1f04d7b807146799f2cf35da07743d'];
 const PREVIOUS_SKILL_HASHES = {
   'write-eval/scripts/authoring.py': [
+    'sha256:7f19e28e32dcab52164507bcb8fafa3248a1c490dd0ebbd2e5834fd47a2cd76f',
+    'sha256:06b69d3c80567fe7b2e0a9849ec5301c03637c66d86eba97233819257fdec93d',
     'sha256:7dceb29cf35a4687d53d146ffe2f22ccacfe19bc5563034d1b6a963a8b02402c',
-    'sha256:05d3ab0f45b599459929a5ca22656a63647cc9161e0ef48387d9751df818bc48'],
-  'write-eval/scripts/finish.mjs': ['sha256:10645fcf59c48ddf963c4313041656248f08031f17926fea46102ef13cc939a6', 'sha256:bae03c4f9d7f58043e9b0acf9487bc8c5c48004f4b30c2f4c985164015cbea3a'],
+    'sha256:05d3ab0f45b599459929a5ca22656a63647cc9161e0ef48387d9751df818bc48',
+  ],
+  'write-eval/assets/protocols/resend.py': ['sha256:07ee75b48a54a0f25238b1c99ee0f72af136e6720a34bb133acecc8696836e86'],
+  'agent-spec/references/prepare.md': ['sha256:3f3d9f86f4273a165499f265fa24bbaf2e50031f88286621e5694cecc30f5839', 'sha256:194f557ab7ef397598c26897e8976f00be5a277e9ff4f292b428f61b9030bb53'],
+  'write-eval/scripts/finish.mjs': [
+    'sha256:b503f0233a9a64939d387c49145285cbaf574b59237164205ed869f9a808f921',
+    'sha256:81b1122c1c7bbc231bc5eb622d36c9630927e9f8a12f809777c1571593c98cec',
+    'sha256:10645fcf59c48ddf963c4313041656248f08031f17926fea46102ef13cc939a6',
+    'sha256:bae03c4f9d7f58043e9b0acf9487bc8c5c48004f4b30c2f4c985164015cbea3a',
+  ],
   'run-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'write-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'loop-and-implement/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'write-eval/references/checks.md': [
+    'sha256:eea1320b3ccb1e46d547559a174a9e0a21703376263591969f6efd48d71ba26a',
+    'sha256:83522cb87ea93b81004867c2ff2c344672ed7a4040b0f4f2ed83c144c3d2bb19',
+    'sha256:ff15f612f6b367c168f6f607fd46764c71afd6b2bec40167b2a5be317eac3852',
+    'sha256:2c0df670cbe1dc7816ac590c9ff5181133216cdf8935fc8c31ba3998c0124db5',
     'sha256:dfb2179c841b3269c20852061153dd9e8e7aae38449a049f77a860a7e7bdab0e',
-    'sha256:2c0df670cbe1dc7816ac590c9ff5181133216cdf8935fc8c31ba3998c0124db5'],
+  ],
   'write-eval/assets/checks.py': [
+    'sha256:c2c98f4c3be574337c10a80229c160ea81688d9c5fa5fa30cbb5e67681c69ba1',
+    'sha256:ee163e4aa9d021542853afe1c02ffe1b62d191339551aa63eec4b5b668ada356',
     'sha256:e6a2ee51572906dd71a9f5b7f621678b10d35e6ad9a43abf59e543523f7adc42',
-    'sha256:cfe221ed7f10bce4f8645bf2bd541e97abeecc2b4c233f315277f27fccb1519a', 'sha256:cf7f1fe74b5ce0af24124b8ae95b33cfbb31189f6d5047188738ca1dcacbadf5'],
+    'sha256:adac6e57dffd92747afc658c9d3e7f7cc7b145cacd359fe4266bcb8052d9fbae',
+    'sha256:cf7f1fe74b5ce0af24124b8ae95b33cfbb31189f6d5047188738ca1dcacbadf5',
+    'sha256:cfe221ed7f10bce4f8645bf2bd541e97abeecc2b4c233f315277f27fccb1519a',
+  ],
   'loop-and-implement/references/continuation.md': ['sha256:2b6d8f448c62feb8fa7c7bd198f66d6bda26565737d4d2d8b9f0cf6fcd852ac1'],
   'write-eval/assets/protocols/google_calendar.py': ['sha256:c32fe77fa5829b2b6463510b1e2123c2c21b1cc39597426b440b91fdd08c0087'],
   'write-eval/assets/standins/google-calendar.json': ['sha256:3364e263019ad1f93ca5feac61768d7ca7f528fa745bc63c011b93b8d5bf1d4e'],
@@ -90,6 +109,9 @@ const PREVIOUS_SKILL_HASHES = {
   'write-eval/assets/standins/slack.json': ['sha256:d958fe7516b71e98035c8dae5f3c6b828f986e53f3eeebdc1711984a3bc23a44'],
   'write-eval/assets/protocols/slack.py': ['sha256:2e7069dd6051fab3b6e0ebe61d5a3d0c0375a84b41b8b91e027393e2f512ed17'],
   'write-eval/assets/standin.py': [
+    'sha256:684633ec4a5312de0a20c488a2eed5fb660cf76705ba1e4ee87916388a16e749',
+    'sha256:535f8c8743ab7161fe7028057ea4b2d3e5aedc4414dbe3124bc64ff35da8242b',
+    'sha256:9afee93266a2f3bcbc995d9c1e3336a5c160b936497a318250315b6ae33d01d9',
     'sha256:0179b2e3ef1113976d9ca4c2d2a320ee645b27d2b2b9b7fa8154e2906678672f',
     'sha256:ad04f03b28f9eebc45dc0b80172a1c941ca5ee50203c21869e80b9ca7a45afbf',
     'sha256:5230ab45398fa783855ae34b9a3093fd447779dfbab025d7d6f3aa92f68070ca',
@@ -102,6 +124,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:db32e2fbf9bf90d3db79da9fd5cdabfa5f540b4c9f71a8a1e97e6b75739d91fd',
   ],
   'agent-spec/SKILL.md': [
+    'sha256:ae358ea22f676410c02d20aa776b83cedc73f11faa342475050d861d44170f20',
+    'sha256:30f21aa021424cfd668244193ec628ac4f4cfabd910f58fa10e08aefae9f0278',
+    'sha256:821bffbab777822372edff5d6f4d6b1eece75fd656c0c38e9cb4dc6c94492efe',
     'sha256:527306065f6f79d65768255491f1a7bd4e65d20ea1f9ac737f0ed90858be77be',
     'sha256:43c36578fab04a7b1950d03344f12bfaa0ff79944ed8220a7644731c35335d05',
     'sha256:a3d9d703879b13f1bd5ef04f31eb61c78dd5b053317d2760f54564424e4ae845',
@@ -146,6 +171,10 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:fccef6050736924d6b808227c427b79d11ee725dcaa55e4a65885963ee0e5697',
   ],
   'write-eval/SKILL.md': [
+    'sha256:598d696f48ab498969d039490ee50551d4ad31cc69aeea81c5f73e9b71238c5b',
+    'sha256:b0ccab1abad774cb2de2534e0ba3c6bd236255ff1d334bda9ee6b059c6b9afc9',
+    'sha256:ce2db552826d3dedabaa1751a66530ee65a8e39dfbfbbe87a6de474fc3346607',
+    'sha256:c4f4b16197b15767aff120d2dd2eb8c5fdcb87a59c5fb86d21c11e999e4ba66b',
     'sha256:6e72aaf891c0e32d1623a3b3e168ba608346226e0c5a7efad1e251800959705d',
     'sha256:5d9c08d892a7c8387047f2c405c64aa3ceccc864d2610dd733204443d8f989c0',
     'sha256:2f12bab04718b6498af6c174f45d7d5d36c9f4f2881752977eeaa905b82d2a19',
@@ -171,6 +200,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:5588f5cf75bebdf2068d1ee5a1a16fa05e5712d379db19885f43a5d51e0630cf',
     'sha256:a421aa7b9438e0d21bc3f53394c218737bd7c5d778f8d09ddc631246e7e046da',
     'sha256:101fcb732ae8bf68564489750788cc4d9ed9e485f90b1228f0237b4d6bf6948d',
+    'sha256:0a3714d4144005f1ada7ff950925ac541593917cedeabdfec009bdc73c15d57d',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
@@ -197,6 +227,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:bbdeb88a8ed9b5e54fb25aaff3c8fcb6970f80625c2442e1621a3e0fb10e51ed',
   ],
   'run-eval/SKILL.md': [
+    'sha256:8b2ed234fed724f54e48b33e304069420e1d18607d978f635c83f49011a6f4db',
+    'sha256:bb2291f89b41962b0d8ea9caff335369fb8fbc46fc48c00c56190a1da98c2ab8',
+    'sha256:a19a0b1798bcd38d7f19fd820e63d6cb84b0f6439fbfd05d6d8b2500c1ffad3d',
     'sha256:a3724085f8f7e9e6c6c2f74fd17fbf0abfb6f491d469a8c40494f8d0ad8670d8',
     'sha256:8fddec75515f022b89f80a6554ea3478ce3edd2e4060fee05aeb5979f169a526',
     'sha256:54ca5a6953b8928c332358907406c73be79ffd94f6965b4980d8833496678dba',
@@ -271,6 +304,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:7c50e4e4605bdb7c10fef763a0bfc435581f2a1167cd5e16c0b6cbd3dcf3497d',
   ],
   'write-eval/references/environment.md': [
+    'sha256:31d92b5e480d9774d76b8e1f19b4a4c44f2116de0ede302ecf06a6b79c0be318',
+    'sha256:ed505c34ebc4b441a1f3bd432132d92bbb46ebec04b2c9af7b9c85593b56fcae',
+    'sha256:99dc8c6b82488b4b38662309a5f8c91aad636aba27af8afbec868e8afea8a054',
     'sha256:6c35b8304c3f2f902a9c662ec234cfa1d1a58cf46d9f0750661664266fc3ac03',
     'sha256:4bcc28a36a429cf241661d2db7c6c7f458b0f20183f72a052b17ecd3b248051d',
     'sha256:e2ce972d95abc375dc89df2034b912acdb33ff701ed7e91886fd23e49d79cc16',
@@ -282,6 +318,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:36f276b1f48e7688a87b0d1b22206cbf14442e4b3b1473cf4a39ce15b170e5cf',
   ],
   'loop-and-implement/SKILL.md': [
+    'sha256:328a694deaed8062b9e9f32420e4b165fc527c196599868f2366f306e09657f4',
     'sha256:edfdebe6731a36f54715d8505c0f6340b9e879ddf723d8182b1f0bdab5e7dbb5',
     'sha256:23ac13c23c3ac1e97410de89b3bd32db8b2e317c34372baa480c93919f7f79a1',
     'sha256:e084307e3e17c1dfd7c2a6c79c81de39232d28dd81ec4633f963300c92534490',
@@ -371,7 +408,11 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:64fbafbcb349ca1ed34992a6dc629fdc97f5337716c351a31fc2a05e4b3c2494',
     'sha256:4d82f45cb02a7f097b6c53e624e7cc48a19dbe99bd0209e8e9f5d311a92314dd','sha256:2c32279298153c5cd2556c0b931b1f0497d60e3b865700ac48a0bc0fa02f42a4', 'sha256:c358df997fbb254df06bab03a8600bd3120a6710951b3ab91273feb59879f286'],
   'write-eval/references/readiness.md': ['sha256:4bf856b03e32ef3b4d5bb351f01a7ca2b3dc1160241066de4b1994de257f0554', 'sha256:4c9e03839ab27a5984d57aa70f89cf1d48b9f1d93976e90e583be95327803eec'],
-  'write-eval/assets/record.py': ['sha256:252aec60cc26399135b89515322ffe72eecefe22b87ca6d00bc6f5029141b84b'],
+  'write-eval/assets/record.py': [
+    'sha256:0a5f053724d5188a314331f363bd4888aa02c862a4fba51b0d70aff8214c20cb',
+    'sha256:252aec60cc26399135b89515322ffe72eecefe22b87ca6d00bc6f5029141b84b',
+    'sha256:19b5e74712f520823085076fef08446d94e071fdfd828fb51f042a38ce558014',
+  ],
   'write-eval/references/harbor-images.md': ['sha256:5a4c2c03a552ef9f3dcbe73e4c768949dae6edb878e91ef93f3795576b51f5e3'],
 };
 // Files Genesis itself writes are not changes to the application.
@@ -725,12 +766,15 @@ export const isLeftover = (file) => /^(?:\.DS_Store|Thumbs\.db)$|\.sw[op]$|~$/.t
 // they name, the .gitignore that keeps only the run records out, the project
 // kit, and the change's eval packages, expected baseline results, the
 // reviewer's verdicts, the user's checks confirmation, reports and acceptance.
-const committedArtifacts = (name) => ({
+const committedArtifacts = (repo, name) => ({
   [`openspec/changes/${name}/`]: 'Spec of this change',
   'openspec/config.yaml': 'OpenSpec project files',
   'openspec/genesis.json': 'OpenSpec project files',
   [`openspec/schemas/${SCHEMA}/`]: 'Spec schema',
   '.genesis/edd/.gitignore': null,
+  // Runtime records are optional. Legacy projects have neither to commit.
+  ...(existsSync(path.join(repo, '.genesis/edd/runtime.json')) ? { '.genesis/edd/runtime.json': 'project runtime' } : {}),
+  ...(existsSync(path.join(repo, `.genesis/edd/${name}/runtime.json`)) ? { [`.genesis/edd/${name}/runtime.json`]: 'change runtime' } : {}),
   '.genesis/edd/harness/': 'project kit',
   [`.genesis/edd/${name}/evals/`]: 'eval packages',
   [`.genesis/edd/${name}/spec-drafts/`]: 'kept Spec drafts',
@@ -763,7 +807,7 @@ function ruleFix(pattern) {
 // Read-only; nothing outside Git is ignored. Returns { paths, warning }: the
 // ignored ones, and a warning, or null.
 export function ignoredArtifacts(repo, name) {
-  const artifacts = committedArtifacts(name);
+  const artifacts = committedArtifacts(repo, name);
   // -z gives each match as four fields, source, line, pattern and path, so a
   // source with a colon in it, such as a Windows path with its drive letter,
   // is read as it is. -v also prints a path a `!` rule matched last, which is
@@ -816,12 +860,12 @@ function ignoredUntracked(repo, paths, ignoredFolders) {
 // without Git.
 export function uncommittedArtifacts(repo, name) {
   const listed = gitStatus(repo, [`openspec/changes/${name}/`, 'openspec/config.yaml', 'openspec/genesis.json', `openspec/schemas/${SCHEMA}/`,
-    `.genesis/edd/${name}/`, '.genesis/edd/harness/', '.genesis/edd/.gitignore'], 'normal');
+    `.genesis/edd/${name}/`, '.genesis/edd/harness/', '.genesis/edd/runtime.json', '.genesis/edd/.gitignore'], 'normal');
   if (listed === null) return null;
   // Git lists an untracked folder by its name alone, so its files are read.
   const own = (entry) => !isLeftover(entry.file) && !(entry.code === '??' && entry.file.endsWith('/')
     && (gitStatus(repo, [entry.file]) ?? [entry]).every((inside) => isLeftover(inside.file)));
-  const ignored = ignoredUntracked(repo, Object.keys(committedArtifacts(name)), ignoredArtifacts(repo, name).paths);
+  const ignored = ignoredUntracked(repo, Object.keys(committedArtifacts(repo, name)), ignoredArtifacts(repo, name).paths);
   return [...new Set([...listed.filter(own).map((entry) => entry.file), ...ignored])].sort();
 }
 

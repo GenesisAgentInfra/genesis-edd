@@ -87,6 +87,12 @@ agent 会从两条路径里推荐一条，由你来选。
 
 走直接路径时，agent 实现改动，CLI 运行计划里列出的测试，然后由你接受或拒绝。测试在你的机器上运行，没有容器隔离，也没有网络隔离。
 
+**在本地准备评测。** 导出 Spec 并选择评测路径后，在编写评测或分发 A/B 任务前使用 [prepare 技能](skills/prepare/SKILL.md)。即使静态检测已完整，宿主 Coding Agent 也要结合 `genesis-edd inspect <change> --repo <app>` 和代码复核入口，提出有依据的运行方案。手动接入可用 `genesis-edd prepare <change> --repo <app> --dry-run` 预览 Node.js 或 Python 配置，不执行脚本。[如何声明运行契约，包括从零开发的项目](skills/agent-spec/references/prepare.md)。
+
+**写第一个评测包前，先检查应用能否运行。** 对于收发 JSON 的 Node、Python 或 Dockerfile 产物（命令行应用或 HTTP 服务），经你同意后，可以运行 `genesis-edd run verify <change> --repo <app> --env docker --input .genesis/inputs/probe.json`，用一条安全的模拟请求检查安装、构建、启动和 JSON 往返，不判断业务对错。需要外部服务时，用 `genesis-edd catalog slack` 离线查看服务能力，在 `prepare` 时加 `--service slack`，验证和评测就会使用同一套替身。`ready` 只表示服务已就绪，`observed` 才表示收到了请求。暂不支持的服务可用 `run verify <change> --defer needs-standins` 明确延期。新项目可用 `prepare <change> --harness` 只生成启动配置，不等应用写完。编写评测包用的是随工具分发的替身配置，不需要云账号。用 `prepare <change> --refresh --dry-run` 可以预览启动配置的更新。
+
+**不初始化 EDD 也能接入。** 使用 `genesis-edd intake request.json --repo <父目录>` 解析运行配置，默认不写文件、不启动应用。参见[请求格式和本地 Docker 运行方式](skills/agent-spec/references/prepare.md#run-a-standalone-request)。只有显式启用[托管 Agent](skills/agent-spec/references/prepare.md#optional-managed-agent) 才会请求配置的模型端点。
+
 **写好 eval 后，EDD 会问你要「本地跑」还是「云端跑」。** 选好后才会开始。选本地时传 `--env docker`，启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor。本地运行不需要 Genesis 凭证或云账号。
 
 要把封存的评测包放到云端运行，给 `run start` 加上 `--env instabox`。[云端运行服务](skills/run-eval/references/runs.md#instabox) 用 Genesis 运行凭证开一台临时 VM，返回行为证据后销毁机器。省略参数时，CLI 会列出两个选项并等待选择，不会启动评测。
@@ -107,11 +113,12 @@ agent 会从两条路径里推荐一条，由你来选。
 
 Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-works.md#work-already-in-progress)。
 
-## 四个技能
+## 五个技能
 
 | 技能 | 做什么 |
 | --- | --- |
 | [agent-spec](skills/agent-spec/SKILL.md) | 写规格：每条需求和它的出处，加上验收场景。 |
+| [prepare](skills/prepare/SKILL.md) | 基于代码和清单提出运行方案，在编写评测前用 Runner 验证启动。 |
 | [write-eval](skills/write-eval/SKILL.md) | 编写一条端到端的 happy path，并验证检查能拒绝错误结果。 |
 | [run-eval](skills/run-eval/SKILL.md) | 运行首版候选评测、试运行或基线对比，记录可核对的证据。 |
 | [loop-and-implement](skills/loop-and-implement/SKILL.md) | 实现改动，或评判已经写好的代码，每次完整运行都出一份报告。 |

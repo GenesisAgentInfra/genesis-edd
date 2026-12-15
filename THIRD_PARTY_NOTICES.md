@@ -24,5 +24,5 @@ The text is written for this project; no file is copied from it.
 
 - Upstream: https://github.com/langchain-ai/langchain-skills
 
-The direct `yaml` dependency is ISC-licensed. Transitive packages retain their
+The direct `yaml` and `semver` dependencies are ISC-licensed. Transitive packages retain their
 respective licenses. Exact versions and integrity hashes are in `package-lock.json`.

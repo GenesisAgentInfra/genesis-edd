@@ -1,3 +1,8 @@
+import { acrossAttempts, requiredRules } from './stability.js';
+import { sealedCompose } from './compose.js';
+export { sealedCompose } from './compose.js';
+import { eventProblem as scheduledEventProblem } from './standin.js';
+import { mockCatalog } from './mock-catalog.js';
 import { eventProblem, eventSeed } from './external-events.js';
 import { inputBindingPlan } from './input-bindings.js';
 import { localCatalog } from './catalog.js';
@@ -13,6 +18,9 @@ import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
 import { ROOT, changeDirectory, digest, genesisRuleGap, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
 import { readRunIndex } from './records.js';
+import { bindRuntime, changeRuntime, checkKitRuntime, requiresPreparation, runtimeGaps } from './prepare.js';
+import { runtimeProblem } from './runtime-harness.js';
+import { verificationStatus } from './runtime-receipt.js';
 import { frozenSpec, specHandoff, validateSpec } from './spec.js';
 // eval sync writes the positive fixture plan.js generates from the rules.
 import * as planner from './plan.js';
@@ -1394,7 +1402,7 @@ export function requireSpec(repo, name, stage = null) {
   return handoff;
 }
 
-const taskToml = (name, folder, description) => `schema_version = "1.4"
+export const taskToml = (name, folder, description) => `schema_version = "1.4"
 
 [task]
 name = "genesis-edd/${name}--${folder}"
@@ -1410,20 +1418,6 @@ timeout_sec = 600.0
 [environment]
 network_mode = "public"
 build_timeout_sec = 600.0
-`;
-
-// A new package is sealed: its program runs without network access, so no
-// remote service, a model included, decides its result. task.toml stays
-// public, since Harbor's egress sidecar would take over every service without
-// network settings of its own.
-export const sealedCompose = `# The evaluated program runs without network access, so no remote service,
-# a model included, can decide its result. Add environment/Dockerfile, or a
-# build for main, to make the environment. With stand-in services, give every
-# service only networks declared internal: true instead of network_mode: none,
-# so main reaches them by name and nothing reaches outside networks.
-services:
-  main:
-    network_mode: none
 `;
 
 const setupLines = (item) => [...item.given.map((line) => `GIVEN ${line}`), ...item.when.map((line) => `WHEN ${line}`)].join('\n');
@@ -1990,11 +1984,23 @@ export function newEval(repo, name, options = {}) {
   if (requiresBrowser(source.handoff) && !options.caseBrief && !journeyCase) {
     throw new Error('A browser observation requires a shared journey with bound page routes. Use --journey --case-file.');
   }
+  const prepared = changeRuntime(repo, name);
+  const first = !source.draft && !traceInput && !readCases(path.join(eddDirectory(repo, name), 'evals')).length;
+  if (first && !prepared && requiresPreparation(repo, name)) {
+    throw runtimeProblem('runtime_missing', `Run prepare ${name} before writing the first application eval.`);
+  }
+  const verification = first && prepared?.verifyBeforeAuthoring ? verificationStatus(repo, name, source.id, prepared) : null;
+  if (verification && !['verified', 'deferred'].includes(verification.status)) {
+    throw runtimeProblem('runtime_verification_required', `Runtime verification is ${verification.status}. Before authoring, run verify ${name} --env docker --input FILE with approval, or explicitly defer with --defer needs-standins|no-safe-input|custom-runtime.`);
+  }
+  const standins = (first || options.caseBrief || prepared?.runtime.services?.length) ? checkKitRuntime(repo, prepared) : null;
+  const launch = prepared ? { runtime: prepared.runtime, runtime_digest: prepared.digest, runtime_file: prepared.file, ...(verification ? { verification } : {}) } : {};
   if (options.caseBrief) {
     if (!journey || journeyCase) throw new Error('--case-brief requires --journey without --case-file.');
     const kit = kitDirectory(repo);
     const contract = path.join(repo, 'runtime-contract.md');
     const harness = path.join(kit, 'harness.json');
+    const selected = standins?.map(({ name }) => name);
     const local = localCatalog(kit, { hashes: false });
     const settings = existsSync(harness) ? readJSON(harness) : null;
     // Project only checked origins below. Malformed entries may contain raw
@@ -2018,8 +2024,9 @@ export function newEval(repo, name, options = {}) {
       throw error;
     }
     return {
-      spec: source.id, ...successPath(pathItems, workflow),
-      catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null),
+      spec: source.id, ...launch, ...successPath(pathItems, workflow),
+      ...(selected?.length ? { catalog: mockCatalog(selected), environment_catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null) }
+        : { catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null) }),
       desktop_default: desktopAvailable(kit),
       ...(pages.length ? {
         browser: 'Bind each named service on its stage with interface browser, a concrete GET page route, and desktop true. Resolve missing pages before writing a case.',
@@ -2031,7 +2038,7 @@ export function newEval(repo, name, options = {}) {
       adapter_events: adapterEvents(kit, settings),
       launch: existsSync(contract) ? readFileSync(contract, 'utf8') : null,
       harness: publicSettings,
-      services,
+      services: selected ?? services,
       lookup_contract: 'Bind a public GET or POST request for each source read. Use service, method, target (path with real filters), optional body, record (1-based invocation) and returns (optional flat partial rows such as [{"id":"B4"}], no envelope, omit for rows already required by read rules). Never include secrets.',
       hosted_conflicts: hostedCompatibility(kit, services),
       authoring: { python_path: path.join(ROOT, 'skills/write-eval/scripts'),
@@ -2138,6 +2145,7 @@ export function newEval(repo, name, options = {}) {
       created.push(item.case);
     }
   }
+  for (const id of created) bindRuntime(repo, path.join(root, id), prepared);
   if (source.draft && created.length && !existsSync(draftFile(repo, name, source.id))) writeJSON(draftFile(repo, name, source.id), source.handoff);
   const outOfLine = [...new Set(sharedCodeMismatches(repo, name, [...kept]).map((entry) => entry.case).filter(Boolean))];
   const ignored = ignoredArtifacts(repo, name).warning;
@@ -2148,7 +2156,7 @@ export function newEval(repo, name, options = {}) {
   const unsourced = walked.reduce((count, item) => count + item.then.filter((line, index) => !evidenceOf(item, index).evidence).length, 0);
   return {
     ...(preflight ? { preflight } : {}),
-    change: name, spec: source.id, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
+    change: name, spec: source.id, ...launch, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
     note: workflow
       ? 'Keep every Workflow stage in order in this shared journey. The final scenario also carries the constraints that apply across the whole run. Verify each trigger and the transfer of each required value between stages.'
       : journey && marked
@@ -2481,9 +2489,16 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     let part;
     try { part = readJSON(file); } catch (error) { problem(shown, null, `it cannot be read (${error.message.split('\n')[0]}).`); continue; }
     if (!record(part)) { problem(shown, null, `a part is a JSON object with ${PART_FIELDS.join(', ')}.`); continue; }
-    const extra = Object.keys(part).filter((key) => !PART_FIELDS.includes(key));
+    const extra = Object.keys(part).filter((key) => !PART_FIELDS.includes(key) && !(world && key === 'events'));
     if (extra.length) problem(shown, null, `${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field of a part, which has ${PART_FIELDS.join(', ')}.`);
-    if (world && (Object.keys(part).some((key) => key !== 'seed') || !record(part.seed))) problem(shown, null, 'world.json holds only the initial service seed.');
+    if (world && (Object.keys(part).some((key) => !['seed', 'events'].includes(key)) || !record(part.seed))) problem(shown, null, 'world.json holds only the initial service seed and optional events.');
+    if (world && part.events !== undefined) {
+      if (!record(part.events)) problem(shown, null, 'events maps services to ordered world events.');
+      else for (const [service, events] of Object.entries(part.events)) {
+        const issue = scheduledEventProblem(service, events, part.seed?.[service], checks.journey_case);
+        if (issue) problem(shown, null, issue);
+      }
+    }
     parts.push({ shown, number: world ? 0 : Number(number), part });
   }
   parts.sort((a, b) => a.number - b.number);
@@ -2707,6 +2722,23 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
       seed.config = eventSeed(seed.config, journey.external_events, service);
     }
   }
+  if (sharedWorld && !journey?.external_events?.length) {
+    // Removing a schedule must clear it on re-sync even if the entire service
+    // disappeared from the authored seed.
+    const file = `${SEEDS}/slack.json`;
+    const target = path.join(directory, file);
+    if (!seeds.has('slack') && existsSync(target)) {
+      try {
+        const config = readJSON(target);
+        if (config?.events !== undefined) seeds.set('slack', { file, config, collections: new Map() });
+      } catch { problem(sharedWorld.shown, null, `${file} cannot be read.`); }
+    }
+    const slack = seeds.get('slack');
+    if (slack) {
+      delete slack.config.events;
+      if (sharedWorld.part.events?.slack?.length) slack.config.events = sharedWorld.part.events.slack;
+    }
+  }
   const words = checks.journey_case ? [checks.journey_case.instruction].filter(nonempty) : parts.map(({ part }) => part.instruction).filter(nonempty);
   return {
     parts: parts.map(({ shown }) => shown), checks: next, rules, manual, owner, bareReply,
@@ -2779,7 +2811,7 @@ export function lintPart(repo, name, part) {
   const warnings = [];
   for (const check of merged.checks.checks ?? []) {
     if (merged.owner.get(check.id) !== shown || !record(check.rule)) continue;
-    for (const problem of ruleProblems(check.rule, standin).filter((row) => !row.warning)) {
+    for (const problem of [...ruleProblems(check.rule, standin).filter((row) => !row.warning), ...stabilityProblems(check, merged.checks.checks)]) {
       problems.push({ part: shown, check: check.id, text: problem.text });
     }
     const bare = merged.bareReply(check);
@@ -2834,7 +2866,8 @@ export function mergeParts(repo, directory) {
   // against the stand-ins with the seed just written.
   const reader = standinReader(kitDirectory(repo), directory);
   const flagged = !applied || !Array.isArray(merge.checks.checks) ? [] : merge.checks.checks.filter((check) => record(check) && merge.owner.has(check.id) && check.rule !== undefined)
-    .flatMap((check) => [...ruleProblems(check.rule, reader), ...evidenceProblems(check), ...replyFieldProblems(check, merge.checks.checks)].map(({ text }) => ({ part: merge.owner.get(check.id), check: check.id, text })));
+    .flatMap((check) => [...ruleProblems(check.rule, reader), ...evidenceProblems(check), ...replyFieldProblems(check, merge.checks.checks), ...stabilityProblems(check, merge.checks.checks)]
+      .map(({ text, code }) => ({ part: merge.owner.get(check.id), check: check.id, text, ...(code ? { code } : {}) })));
   if (applied) writeMerged(repo, directory, merge);
   return { parts: merge.parts, rules: merge.rules, recipes: merge.recipes, manual: merge.manual, seeds: merge.seeds.map((seed) => seed.file),
     instruction: merge.instruction !== null, written: changes.map((change) => change.file),
@@ -2878,13 +2911,7 @@ export function syncPart(repo, name, result, n) {
   const merged = result.merged.find(here);
   const rule_problems = (merged?.rule_problems ?? []).filter((entry) => entry.part === shown).map(({ check, text }) => ({ check, text }));
   const generated = result.generated.find(here);
-  if (generated?.unverified && record(part?.seed)) {
-    // Reuse the actual seed interpreter, and only on the exceptional dry-run path.
-    const probe = spawnSync('python3', ['-I', '-c',
-      'import json,sys; sys.path.insert(0,sys.argv[1]); from standin import timed; timed(json.load(sys.stdin), 0)',
-      path.join(ROOT, 'skills/write-eval/assets')], { input: JSON.stringify(part.seed), encoding: 'utf8' });
-    if (probe.status !== 0) problems.push({ check: null, text: probe.stderr?.trim() || generated.unverified });
-  }
+  if (generated?.unverified) problems.push({ check: null, text: generated.unverified });
   const unsatisfied = (generated?.unsatisfied ?? []).filter((entry) => mine.has(entry.check));
   const waiting = (generated?.waiting ?? []).filter((id) => mine.has(id));
   return {
@@ -3051,11 +3078,23 @@ function rebindCheck(repo, name, item, from, current) {
 // why. Its proofs and its reviewer's verdicts do not rest on spec_ref
 // (boundFree), so a re-bound package keeps them; its task and run digests
 // change. { change, spec, rebound, stale, current, unreadable }.
-export function rebindEval(repo, name) {
+export function rebindEval(repo, name, runtime) {
   const frozen = frozenSpec(repo, name);
   if (!frozen.handoff) throw specBlocked(frozen.gaps);
   const current = { id: frozen.handoff.id, handoff: frozen.handoff.handoff };
   const root = path.join(eddDirectory(repo, name), 'evals');
+  if (runtime !== undefined) {
+    const prepared = changeRuntime(repo, name);
+    if (prepared?.digest !== runtime) throw new Error(`Use the runtime digest returned by prepare ${name}.`);
+    checkKitRuntime(repo, prepared);
+    const items = readCases(root);
+    if (!items.length || items.some((item) => item.checks?.spec_ref?.sha256 !== current.id || item.checks.spec_ref.draft)) {
+      throw new Error('Bind the packages to the current Spec before updating their runtime.');
+    }
+    for (const item of items) bindRuntime(repo, item.directory, prepared);
+    return { change: name, spec: current.id, runtime_digest: runtime, packages: items.map((item) => item.id),
+      suggestion: { command: ['eval', 'validate', name, '--repo', repo], why: 'Check the runtime bindings and renew proofs for changed packages.' } };
+  }
   const at = new Date().toISOString();
   const result = { rebound: [], stale: [], current: [], unreadable: [] };
   for (const item of readCases(root)) {
@@ -4443,13 +4482,15 @@ const helperCalls = (text) => [...text.matchAll(/^[ \t]*(gate|note|gate_code|not
 // The rules of checks.json 1.2, which the shipped check library judges from
 // the evidence: the fields of each type beside type, and those it needs. An
 // effect or no_effect rule is a matcher, whose service is checked with it.
-const MATCHER_FIELDS = ['service', 'method', 'path', 'where', 'status'];
+const MATCHER_FIELDS = ['service', 'method', 'path', 'where', 'status', 'record'];
 const RULE_FIELDS = {
   read: { required: ['service', 'collection', 'item'], allowed: ['service', 'collection', 'item', 'record'] },
-  effect: { required: [], allowed: [...MATCHER_FIELDS, 'count', 'record', 'review_missing'] },
-  no_effect: { required: [], allowed: [...MATCHER_FIELDS, 'record'] },
+  effect: { required: [], allowed: [...MATCHER_FIELDS, 'count', 'review_missing'] },
+  no_effect: { required: [], allowed: MATCHER_FIELDS },
   order: { required: ['first', 'then'], allowed: ['first', 'then', 'every_then'] },
-  state: { required: ['service', 'collection', 'key'], allowed: ['service', 'collection', 'key', 'key_field', 'where', 'absent'] },
+  chain: { required: ['steps'], allowed: ['steps'] },
+  stable: { required: ['by', 'field'], allowed: [...MATCHER_FIELDS, 'by', 'field', 'across'] },
+  state: { required: ['service', 'collection', 'key'], allowed: ['service', 'collection', 'key', 'key_field', 'where', 'absent', 'record'] },
   unchanged: { required: ['service'], allowed: ['service', 'except'] },
   reply: { required: ['where'], allowed: ['record', 'where'] },
   binding: { required: ['compare', 'left', 'right'], allowed: ['compare', 'left', 'right'] },
@@ -4457,7 +4498,11 @@ const RULE_FIELDS = {
   any: { required: ['rules'], allowed: ['rules'] },
 };
 // The rules an all or any rule holds, at any depth, and the rule itself.
-const ruleTree = (rule) => (record(rule) && ['all', 'any'].includes(rule.type) && Array.isArray(rule.rules) ? [rule, ...rule.rules.flatMap(ruleTree)] : [rule]);
+function childrenOf(rule) {
+  const children = rule?.type === 'chain' ? rule.steps : ['all', 'any'].includes(rule?.type) ? rule.rules : null;
+  return Array.isArray(children) ? children : [];
+}
+const ruleTree = (rule) => [rule, ...childrenOf(rule).flatMap(ruleTree)];
 // What where may name: a field of a ledger record, or of a reply record.
 const LEDGER_FIELDS = ['body', 'query', 'path', 'headers', 'response'];
 // The fields of a ledger record where may name whole.
@@ -4465,12 +4510,35 @@ const WHOLE_FIELDS = ['path', 'method', 'body', 'response'];
 const REPLY_FIELDS = ['exit_status', 'signal', 'stdout', 'stderr', 'stdin'];
 // How equals and in compare: id is equal once "-" is dropped and case ignored;
 // handle, once a leading @, u/ or /u/ is dropped and case ignored.
-const COMPARES = ['exact', 'casefold', 'trim', 'number', 'id', 'handle', 'resource_url'];
-const CONDITIONS = `a plain value, or one of {"equals": value, "compare": ${COMPARES.join('|')}}, {"in": [values], "compare": ...}, {"not": value}, {"present": true|false}, {"contains": value}, {"mentions": "text" or ["text", ...], "compare": "casefold"}`;
+const COMPARES = ['exact', 'casefold', 'trim', 'number', 'id', 'handle', 'resource_url', 'instant', 'rich_text'];
+const CONDITIONS = `a plain value, or one of {"equals": value, "compare": ${COMPARES.join('|')}}, {"in": [values], "compare": ...}, {"not": value}, {"present": true|false}, {"contains": value}, {"mentions": "text" or ["text", ...], "compare": "casefold"}, {"some": where}, {"between": [low, high], "compare": "instant" or "decimal"}`;
 const statusCode = (value) => Number.isInteger(value) && value >= 100 && value <= 599;
 // A status a matcher accepts: a class such as "2xx", or a code.
 const statusOf = (value) => (typeof value === 'string' && /^[1-5]xx$/.test(value)) || statusCode(value);
 const countOf = (value) => Number.isInteger(value) && value >= 0;
+
+// Only unconditional bounds can disprove a stability requirement. An `any`
+// branch, a narrower filter or a success-only count may leave room for retries.
+function stabilityProblems(check, siblings) {
+  const problems = [];
+  for (const stable of requiredRules(check.rule).filter((rule) => rule?.type === 'stable')) {
+    for (const other of siblings) {
+      if (!other || (other !== check && other.role !== 'gating')) continue;
+      for (const limit of requiredRules(other.rule)) {
+        if (!['effect', 'no_effect'].includes(limit?.type) || limit.service !== stable.service) continue;
+        const max = limit.type === 'no_effect' ? 0 : limit.count?.max ?? limit.count;
+        const minimum = stable.across === 'attempts' ? 1 : 2;
+        if (!countOf(max) || max >= minimum || (limit.path && limit.path !== stable.path)
+            || (limit.method && limit.method !== '*' && limit.method !== stable.method)
+            || (limit.record !== undefined && canonical(limit.record) !== canonical(stable.record))
+            || (limit.status !== 'any' && canonical(limit.status ?? '2xx') !== canonical(stable.status ?? 'any'))
+            || Object.entries(limit.where ?? {}).some(([field, test]) => canonical(stable.where?.[field]) !== canonical(test))) continue;
+        problems.push({ code: 'stable_count_conflict', text: `stable needs ${minimum === 1 ? 'one observation per attempt' : 'two observations'} of ${stable.service} ${stable.path ?? '*'}, but ${other.id} permits at most ${max}. Use separate controlled observations or report insufficient evidence. Never force a retry.` });
+      }
+    }
+  }
+  return problems;
+}
 // The parts of a path in the stand-in's pattern syntax: {name} matches one
 // segment, a final * the rest.
 const pathParts = (text) => text.replace(/^\/+|\/+$/g, '').split('/');
@@ -4491,7 +4559,20 @@ function pathsMeet(first, second) {
 // reached through several routes, body and response the whole of each), reply (a field of a reply record,
 // stdout.json.<path> its stdout read as JSON) or state (a field of an item).
 // A reply rule judges nothing but its where, which names a field therefore.
-function whereProblems(where, kind, boundPath, service) {
+const isRef = (value) => record(value) && Object.hasOwn(value, '$ref');
+
+function referenceProblems(value, bindings) {
+  const [name, ...path] = typeof value.$ref === 'string' ? value.$ref.split('.') : [];
+  const source = bindings?.get(name);
+  if (!source || !path.length || !path.every(nonempty) || path.includes('*')) return ['a $ref names one field of an earlier named chain event'];
+  if (Object.keys(value).some((key) => !['$ref', 'extract'].includes(key)) || (value.extract !== undefined
+      && !(Array.isArray(value.extract) && value.extract.length === 2 && value.extract.every((s) => typeof s === 'string' && s.length)))) {
+    return ['a $ref accepts only optional extract: [opening text, closing text]'];
+  }
+  return whereProblems({ [path.join('.')]: { present: true } }, source.type === 'reply' ? 'reply' : 'ledger', source.path).map(({ text }) => text);
+}
+
+function whereProblems(where, kind, boundPath, bindings, service) {
   if (!record(where) || (kind === 'reply' && !Object.keys(where).length)) return [{ text: `where maps a field to the condition it must meet: ${CONDITIONS}.` }];
   return Object.entries(where).flatMap(([field, condition]) => {
     const problems = [];
@@ -4501,32 +4582,46 @@ function whereProblems(where, kind, boundPath, service) {
       && !(service === 'web-replay' && field === 'target');
     if (request && (!LEDGER_FIELDS.includes(root) || !name)) problems.push(`where.${field}: a field of a ledger record is ${LEDGER_FIELDS.map((entry) => `${entry}.<name>`).join(', ')}, or ${WHOLE_FIELDS.join(', ')}`);
     else if (request && root === 'path' && !(nonempty(boundPath) && (pathParts(boundPath).includes(`{${name}}`) || (name === '_rest' && pathParts(boundPath).at(-1) === '*')))) problems.push(`where.${field}: the matcher's path binds no segment {${name}}${name === '_rest' ? ' (a final * binds the rest as _rest)' : ''}`);
-    if (kind === 'reply' && !REPLY_FIELDS.includes(field) && !/^stdout\.json\.\S/.test(field)) problems.push(`where.${field}: a field of a reply record is ${REPLY_FIELDS.join(', ')} or stdout.json.<path>`);
+    if (kind === 'reply' && !REPLY_FIELDS.includes(field) && !/^(stdout|stdin)\.json\.\S/.test(field)) problems.push(`where.${field}: a field of a reply record is ${REPLY_FIELDS.join(', ')} or stdout.json.<path>`);
     if (kind === 'state' && !field.split('.').every(nonempty)) problems.push(`where.${field}: a field of the item, dotted`);
     if (field.split('.').filter((step) => step === '*').length > 1) problems.push(`where.${field}: one * per field, for every item of one list`);
     if (record(condition)) {
       const keys = Object.keys(condition);
-      const compared = ['equals', 'in', 'mentions'].find((key) => keys.includes(key));
-      const fits = compared ? keys.every((key) => [compared, 'compare'].includes(key)) && (condition.compare === undefined || COMPARES.includes(condition.compare))
-          && (compared === 'equals' || (compared === 'in' ? Array.isArray(condition.in) && condition.in.length > 0
-            : nonempty(condition.mentions) || (Array.isArray(condition.mentions) && condition.mentions.length > 0 && condition.mentions.every(nonempty))))
-        : keys.length === 1 && (keys[0] === 'present' ? typeof condition.present === 'boolean' : ['not', 'contains'].includes(keys[0]));
-      const identity = (v) => ['string', 'number', 'boolean'].includes(typeof v) ||
-        (record(v) && (v.compare === undefined || COMPARES.includes(v.compare)) &&
-          ((typeof v.equals === 'string' && Object.keys(v).every((key) => ['equals','compare'].includes(key))) ||
-           (Array.isArray(v.in) && v.in.length && v.in.every(nonempty) && Object.keys(v).every((key) => ['in','compare'].includes(key)))));
-      const literalRow = (value) => record(value) && Object.keys(value).length > 0
-        && Object.entries(value).every(([key, v]) => key.length && !key.includes('.') && identity(v));
-      const replyList = kind === 'reply' && field.startsWith('stdout.json.') && !field.split('.').includes('*');
-      const receiptList = kind === 'ledger' && /^(body|response)\./.test(field) && !field.endsWith('.*');
-      // Presence and nonblank selectors on a receipt must accompany a real
-      // value constraint on the very same row. Never use them as identity.
-      const receiptRow = (row) => record(row) && Object.values(row).some(identity)
-        && Object.entries(row).every(([k, v]) => k.length && !k.includes('.') && (identity(v)
-          || (record(v) && (v.present === true || v.nonblank === true) && Object.keys(v).length === 1)));
-      const rows = ((replyList && literalRow(condition.row)) || (receiptList && receiptRow(condition.row)))
-        && keys.every((key) => key === 'row' || (replyList && key === 'before' && literalRow(condition.before)));
-      if (!fits && !rows) problems.push(`where.${field}: a condition is ${CONDITIONS}`);
+      if (keys.length === 1 && keys[0] === 'some' && record(condition.some) && Object.keys(condition.some).length) {
+        problems.push(...whereProblems(condition.some, 'state', null, bindings).map(({ text }) => `where.${field}.some: ${text}`));
+      } else if (keys.length === 2 && ['instant', 'decimal'].includes(condition.compare)
+          && Array.isArray(condition.between) && condition.between.length === 2) {
+        for (const bound of condition.between) {
+          if (isRef(bound)) problems.push(...referenceProblems(bound, bindings));
+          else if (!nonempty(bound)) problems.push(`where.${field}: time bounds are strings`);
+        }
+      } else {
+        if (isRef(condition.equals)) problems.push(...referenceProblems(condition.equals, bindings));
+        if (['instant', 'rich_text'].includes(condition.compare) && !(typeof condition.equals === 'string' || isRef(condition.equals))) {
+          problems.push(`where.${field}: ${condition.compare} requires equals with a string or a reference`);
+        }
+        const compared = ['equals', 'in', 'mentions'].find((key) => keys.includes(key));
+        const fits = compared ? keys.every((key) => [compared, 'compare'].includes(key)) && (condition.compare === undefined || COMPARES.includes(condition.compare))
+            && (compared === 'equals' || (compared === 'in' ? Array.isArray(condition.in) && condition.in.length > 0
+              : nonempty(condition.mentions) || (Array.isArray(condition.mentions) && condition.mentions.length > 0 && condition.mentions.every(nonempty))))
+          : keys.length === 1 && (keys[0] === 'present' ? typeof condition.present === 'boolean' : ['not', 'contains'].includes(keys[0]));
+        const identity = (v) => ['string', 'number', 'boolean'].includes(typeof v) ||
+          (record(v) && (v.compare === undefined || COMPARES.includes(v.compare)) &&
+            ((typeof v.equals === 'string' && Object.keys(v).every((key) => ['equals','compare'].includes(key))) ||
+             (Array.isArray(v.in) && v.in.length && v.in.every(nonempty) && Object.keys(v).every((key) => ['in','compare'].includes(key)))));
+        const literalRow = (value) => record(value) && Object.keys(value).length > 0
+          && Object.entries(value).every(([key, v]) => key.length && !key.includes('.') && identity(v));
+        const replyList = kind === 'reply' && field.startsWith('stdout.json.') && !field.split('.').includes('*');
+        const receiptList = kind === 'ledger' && /^(body|response)\./.test(field) && !field.endsWith('.*');
+        // Presence and nonblank selectors on a receipt must accompany a real
+        // value constraint on the very same row. Never use them as identity.
+        const receiptRow = (row) => record(row) && Object.values(row).some(identity)
+          && Object.entries(row).every(([k, v]) => k.length && !k.includes('.') && (identity(v)
+            || (record(v) && (v.present === true || v.nonblank === true) && Object.keys(v).length === 1)));
+        const rows = ((replyList && literalRow(condition.row)) || (receiptList && receiptRow(condition.row)))
+          && keys.every((key) => key === 'row' || (replyList && key === 'before' && literalRow(condition.before)));
+        if (!fits && !rows) problems.push(`where.${field}: a condition is ${CONDITIONS}`);
+      }
     }
     return problems.map((text) => ({ text: `${text}.` }));
   });
@@ -4626,7 +4721,15 @@ const unknownField = (field, service) => ({ text: `rule_field_unknown: ${field} 
 // gives { config } or { problem }); a path no route of that config answers
 // is a warning, as the stand-in answers it 404, and so is a field of the
 // request or the answer the stand-in shows nowhere (rule_field_unknown).
-function matcherProblems(matcher, standin, allowed = MATCHER_FIELDS) {
+function recordProblems(selector) {
+  if (selector === undefined || selector === 'last' || (countOf(selector) && selector > 0)) return [];
+  if (record(selector) && Object.keys(selector).length === 1 && record(selector.where) && Object.keys(selector.where).length) {
+    return whereProblems(selector.where, 'reply').map((problem) => ({ ...problem, text: `record.${problem.text}` }));
+  }
+  return [{ text: 'record is {"where": W}, the last reply record that meets W, "last", or a record number from 1.' }];
+}
+
+function matcherProblems(matcher, standin, allowed = MATCHER_FIELDS, bindings) {
   if (!record(matcher)) return [{ text: `a matcher is {${MATCHER_FIELDS.join(', ')}}, service required.` }];
   const problems = [];
   const add = (text, warning = false) => problems.push({ text: `${text}.`, ...(warning ? { warning } : {}) });
@@ -4634,7 +4737,8 @@ function matcherProblems(matcher, standin, allowed = MATCHER_FIELDS) {
   if (extra.length) add(`${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field here, which has ${allowed.filter((key) => key !== 'type').join(', ')}`);
   if (matcher.method !== undefined && !(nonempty(matcher.method) && /^(?:[A-Za-z]+|\*)$/.test(matcher.method))) add('method is an HTTP method, such as POST');
   if (matcher.path !== undefined && !(typeof matcher.path === 'string' && matcher.path.startsWith('/'))) add('path starts with /, in the stand-in\'s pattern syntax: {name} one segment, a final * the rest');
-  if (matcher.where !== undefined) problems.push(...whereProblems(matcher.where, 'ledger', matcher.path, matcher.service));
+  problems.push(...recordProblems(matcher.record));
+  if (matcher.where !== undefined) problems.push(...whereProblems(matcher.where, 'ledger', matcher.path, bindings, matcher.service));
   const replayProblem = planner.replayVisitProblem(matcher);
   if (replayProblem) add(replayProblem);
   if (matcher.status !== undefined && matcher.status !== 'any' && !statusOf(matcher.status)
@@ -4663,15 +4767,6 @@ function serviceProblems(service, standin) {
   return found.problem ? [{ text: `${found.problem}.` }] : [];
 }
 
-function selectorProblems(rule) {
-  const problems = [];
-  const add = (text) => problems.push({ text: text + '.' });
-  const chosen = record(rule.record) && Object.keys(rule.record).length === 1 && record(rule.record.where) && Object.keys(rule.record.where).length;
-  if (rule.record !== undefined && rule.record !== 'last' && !(countOf(rule.record) && rule.record > 0) && !chosen) add('record is {"where": W}, the last reply record that meets W (what the program was asked: {"stdin": {"mentions": "..."}}), "last", or a record number from 1');
-  if (chosen) problems.push(...whereProblems(rule.record.where, 'reply').map((problem) => ({ ...problem, text: `record.${problem.text}` })));
-  return problems;
-}
-
 function checkReviewMissing(rule, add) {
   if (rule.review_missing !== undefined) {
     const review = rule.review_missing;
@@ -4697,15 +4792,15 @@ function checkReviewMissing(rule, add) {
 // What is wrong with a check's rule: [{ text, warning }], as the shipped check
 // library reads it: a known type, its required fields and no others, the
 // shape of each, and services the kit configures.
-function ruleProblems(rule, standin) {
+function ruleProblems(rule, standin, bindings) {
   const fields = record(rule) ? RULE_FIELDS[rule.type] : null;
   if (!fields) return [{ text: `rule is an object whose type is ${Object.keys(RULE_FIELDS).join(', ')}.` }];
   const problems = [];
   const add = (text) => problems.push({ text: `${text}.` });
-  const matcher = ['effect', 'no_effect'].includes(rule.type);
+  const matcher = ['effect', 'no_effect', 'stable'].includes(rule.type);
   const lacking = fields.required.filter((key) => rule[key] === undefined);
   if (lacking.length) add(`a ${rule.type} rule needs ${lacking.join(' and ')}`);
-  if (matcher) problems.push(...matcherProblems(rule, standin, ['type', ...fields.allowed]));
+  if (matcher) problems.push(...matcherProblems(rule, standin, ['type', ...fields.allowed], bindings));
   else {
     const extra = Object.keys(rule).filter((key) => key !== 'type' && !fields.allowed.includes(key));
     if (extra.length) add(`${extra.join(', ')} ${extra.length === 1 ? 'is' : 'are'} no field of a ${rule.type} rule, which has ${fields.allowed.join(', ')}`);
@@ -4718,14 +4813,50 @@ function ruleProblems(rule, standin) {
   if (rule.type === 'order') {
     if (rule.every_then !== undefined && typeof rule.every_then !== 'boolean') add('order.every_then must be a boolean');
     for (const key of ['first', 'then']) if (rule[key] !== undefined) {
-      const allowed = [...MATCHER_FIELDS, 'record'];
+      const allowed = [...MATCHER_FIELDS];
       if (key === 'then') allowed.push('review_missing');
       const errors = matcherProblems(rule[key], standin, allowed);
       if (record(rule[key])) {
-        errors.push(...selectorProblems(rule[key]));
         if (key === 'then') checkReviewMissing(rule[key], (message) => add('then: ' + message));
       }
       problems.push(...errors.map((problem) => ({ ...problem, text: key + ': ' + problem.text })));
+    }
+  }
+  if (rule.type === 'chain') {
+    const names = new Map();
+    const steps = childrenOf(rule);
+    if (steps.length < 2 || !steps.some((step) => step?.type === 'effect')) add('chain needs at least two steps including a service effect');
+    steps.forEach((step, index) => {
+      const prefix = `steps[${index}]`;
+      if (!record(step) || !['effect', 'reply', 'state'].includes(step.type)) { add(`${prefix} must be an effect, reply or state`); return; }
+      const { as, select, assert, after, ...base } = step;
+      if (base.type !== 'state' && base.record === undefined) add(`${prefix} must select a record`);
+      if (base.type === 'effect') {
+        if (base.count !== undefined || (select !== undefined && !['unique', 'first', 'last'].includes(select))) add(`${prefix} uses select unique, first or last instead of count`);
+        if (assert !== undefined) problems.push(...whereProblems(assert, 'ledger', base.path, names).map((p) => ({ ...p, text: `${prefix}.assert: ${p.text}` })));
+      } else if (select !== undefined || assert !== undefined) add(`${prefix} only an effect can have select or assert`);
+      if (after !== undefined && (base.type !== 'state' || base.record !== undefined || names.get(after)?.type !== 'effect'
+          || names.get(after).service !== base.service)) add(`${prefix}.after requires an earlier effect of the same service and no record`);
+      problems.push(...ruleProblems(base, standin, names).map((p) => ({ ...p, text: `${prefix}: ${p.text}` })));
+      if (as !== undefined) {
+        if (base.type === 'state' || typeof as !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(as) || names.has(as)) add(`${prefix} requires a unique event name on an effect or reply`);
+        else names.set(as, base);
+      }
+    });
+  }
+  if (rule.type === 'any' && ruleTree(rule).some((entry) => entry?.type === 'stable' && entry.across !== undefined)) add('stable across attempts must be required, outside any alternatives');
+  if (rule.type === 'stable') {
+    if (rule.across !== undefined && rule.across !== 'attempts') add('stable.across accepts only attempts');
+    const requestField = (key) => nonempty(key) && !key.split('.').includes('*') && !key.startsWith('response')
+      && !whereProblems({ [key]: { present: true } }, 'ledger', rule.path).length;
+    const parts = (key) => /^(headers|query)\./.test(key) ? [key.startsWith('headers.') ? key.toLowerCase() : key] : key.split('.');
+    const overlaps = (key) => {
+      const a = parts(key), b = parts(rule.field);
+      return a.slice(0, b.length).every((step, index) => step === b[index]);
+    };
+    if (!Array.isArray(rule.by) || !rule.by.length || !rule.by.every(requestField) || !requestField(rule.field)
+        || ['method', 'path'].includes(rule.field) || [...rule.by, ...Object.keys(rule.where ?? {})].some(overlaps)) {
+      add('stable requires by (snapshot request fields) and an independent, unfiltered request field');
     }
   }
   if (rule.type === 'read') {
@@ -4740,10 +4871,11 @@ function ruleProblems(rule, standin) {
   if (['read', 'state', 'unchanged'].includes(rule.type) && rule.service !== undefined) problems.push(...serviceProblems(rule.service, standin));
   if (rule.type === 'state') {
     if (rule.collection !== undefined && !nonempty(rule.collection)) add('collection names a collection of the stand-in');
-    if (rule.key !== undefined && !nonempty(rule.key) && !Number.isInteger(rule.key)) add('key is the key of the item, a string or a whole number');
+    if (isRef(rule.key)) referenceProblems(rule.key, bindings).forEach(add);
+    else if (rule.key !== undefined && !nonempty(rule.key) && !Number.isInteger(rule.key)) add('key is the key of the item, a string or a whole number');
     if (rule.key_field !== undefined && !nonempty(rule.key_field)) add('key_field names the field that holds the key; leave it out for id');
     if (rule.absent !== undefined && typeof rule.absent !== 'boolean') add('absent is true when the item must not exist, or false');
-    if (rule.where !== undefined) problems.push(...whereProblems(rule.where, 'state'));
+    if (rule.where !== undefined) problems.push(...whereProblems(rule.where, 'state', null, bindings));
     const known = nonempty(rule.service) ? standin(rule.service)?.fields : null;
     for (const field of known ? [...(record(rule.where) ? Object.keys(rule.where) : []), ...(nonempty(rule.key_field) ? [rule.key_field] : [])] : []) {
       if (!knownField(known, field)) problems.push(unknownField(field === rule.key_field ? `key_field ${field}` : `where.${field}`, rule.service));
@@ -4759,10 +4891,8 @@ function ruleProblems(rule, standin) {
     const problem = bindingProblem(rule);
     if (problem) add(problem);
   }
-  if (matcher || rule.type === 'reply' || rule.type === 'read') {
-    problems.push(...selectorProblems(rule));
-    if (rule.type === 'reply' && rule.where !== undefined) problems.push(...whereProblems(rule.where, 'reply'));
-  }
+  if (['reply', 'read', 'state'].includes(rule.type)) problems.push(...recordProblems(rule.record));
+  if (rule.type === 'reply' && rule.where !== undefined) problems.push(...whereProblems(rule.where, 'reply', null, bindings));
   if (['all', 'any'].includes(rule.type) && rule.rules !== undefined) {
     if (!Array.isArray(rule.rules) || !rule.rules.length) add(`rules lists the rules of the ${rule.type} rule, one or more`);
     else rule.rules.forEach((sub, at) => problems.push(...ruleProblems(sub, standin).map((problem) => ({ ...problem, text: `rules[${at}]: ${problem.text}` }))));
@@ -4776,7 +4906,7 @@ const ruleReads = (rule) => [...new Set(ruleTree(rule).flatMap((entry) => (!reco
   : (entry.type === 'order' ? [entry.first, entry.then] : [entry]).map((part) => (record(part) ? part.service : null)).filter(nonempty))))];
 
 function positiveServiceObservation(rule) {
-  return rule.type === 'read' || rule.type === 'order' || (rule.type === 'effect'
+  return ['read', 'order', 'stable'].includes(rule.type) || (rule.type === 'effect'
     && (rule.count === undefined || (Number.isInteger(rule.count) ? rule.count : rule.count?.min) > 0));
 }
 
@@ -4791,10 +4921,11 @@ function confirmsStep(rule) {
 // A conjunction needs each child; an alternative must require the observation on every passing path.
 export function requiresObservation(rule, leafTest) {
   if (!record(rule)) return false;
-  if (rule.type === 'all' || rule.type === 'any') {
-    if (!Array.isArray(rule.rules) || !rule.rules.length) return false;
+  if (['all', 'any', 'chain'].includes(rule.type)) {
+    const children = childrenOf(rule);
+    if (!children.length) return false;
     const carries = (child) => requiresObservation(child, leafTest);
-    return rule.type === 'all' ? rule.rules.some(carries) : rule.rules.every(carries);
+    return rule.type === 'any' ? children.every(carries) : children.some(carries);
   }
   return leafTest(rule);
 }
@@ -4830,6 +4961,20 @@ function replyFieldProblems(check, siblings = []) {
         && record(leaf.where?.[field]?.row) && canonical(leaf.where[field].row) === canonical(row)));
   const fields = new Set();
   for (const entry of ruleTree(check.rule)) {
+    if (entry?.type === 'chain') {
+      const replies = new Set();
+      const references = (value) => {
+        if (Array.isArray(value)) value.forEach(references);
+        else if (isRef(value) && typeof value.$ref === 'string') {
+          const [name, ...path] = value.$ref.split('.');
+          if (replies.has(name)) fields.add(path.join('.'));
+        } else if (record(value)) Object.values(value).forEach(references);
+      };
+      for (const step of childrenOf(entry)) {
+        references(step);
+        if (step?.type === 'reply' && step.as) replies.add(step.as);
+      }
+    }
     if (entry?.type === 'binding' && !bindingProblem(entry)) {
       for (const ref of [entry.left, entry.right]) {
         if (ref.row) {
@@ -4945,7 +5090,7 @@ function validateCase(context, item, fail, warn, issue) {
         const filename = SEEDS + '/' + service + '.json';
         try {
           const seed = JSON.parse(read(filename) ?? '{}');
-          if (canonical(seed) !== canonical(eventSeed(seed, events, service))) fail('Provider events differ from the bound case. Run eval sync.');
+          if ((events?.length || scheduledEventProblem(service, seed.events, seed.collections, checks.journey_case)) && canonical(seed) !== canonical(eventSeed(seed, events, service))) fail('Provider events differ from the bound case. Run eval sync.');
         } catch {
           if (events) fail('Unreadable provider seed for external events.');
         }
@@ -5146,6 +5291,10 @@ function validateCase(context, item, fail, warn, issue) {
   if (standless.length) warn(`${item.id}: ${standless.join(', ')} ${standless.length === 1 ? 'is' : 'are'} ${standless.length === 1 ? 'a simulated or frozen dependency' : 'simulated or frozen dependencies'} with no stand_in in tests/checks.json, so what replaces ${standless.length === 1 ? 'it' : 'them'} is not on record for the review.`);
   // Not part of the task digest: it is read from checks.json, which is.
   summary.live = isLive(checks.dependencies);
+  if (list(checks.checks).some(acrossAttempts)) {
+    if (!summary.sealed.value || summary.live || steps.length) fail('stable across attempts requires a sealed single-task package without live dependencies.');
+    else summary.stability_attempts = 2;
+  }
   const ids = new Set();
   // The helper calls each code test and judge needs in its test.sh.
   const calls = [];
@@ -5218,7 +5367,7 @@ function validateCase(context, item, fail, warn, issue) {
     if (check.absence === true && kind !== 'verifier') fail(`${label}: absence belongs to a verifier check; a ${kind} check cannot carry it.`);
     // A rule is judged by the shipped check library, which records a gating row.
     if (check.rule !== undefined && (kind !== 'verifier' || check.role !== 'gating')) fail(`${label}: rule belongs to a gating verifier check, whose result the shipped check library records.`);
-    else if (check.rule !== undefined) for (const problem of ruleProblems(check.rule, standin)) report(label, problem);
+    else if (check.rule !== undefined) for (const problem of [...ruleProblems(check.rule, standin), ...stabilityProblems(check, checks.checks)]) report(label, problem);
     // A recipe names an operation of a kit stand-in config, which `eval sync`
     // expands into the check's rule.
     if (check.recipe !== undefined && (kind !== 'verifier' || check.role !== 'gating')) fail(`${label}: recipe belongs to a gating verifier check, whose rule \`eval sync\` expands from it.`);
@@ -5583,6 +5732,7 @@ export function validateEval(repo, name) {
   if (draft) warnings.push(`The Spec is not exported: the packages are read against its draft (${short(draft.id)}), and a package bound to the draft can be validated and proved, never confirmed, baselined or run.`);
   const scenarios = scenariosOf(source.handoff);
   const items = readCases(root);
+  gaps.push(...runtimeGaps(repo, name, items));
   const evalsPath = `.genesis/edd/${name}/evals`;
   if (!items.length) {
     gaps.push(gapOf('cases_missing', 'package', 'agent', 'artifact', source.handoff.workflow

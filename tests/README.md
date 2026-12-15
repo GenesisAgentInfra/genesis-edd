@@ -1,5 +1,21 @@
 # Tests
 
+`runtime-agent.test.js` covers read-only inspection, host and managed proposals,
+repair limits, a loopback model stub, technical probes and Python/Dockerfile adapters.
+`prepare.test.js` covers offline runtime detection, declaration validation,
+portable metadata, the bundled mock catalog, service selection and revisions,
+HTTP and dependency declarations, handoff to both workers, package binding and stale runtimes.
+`runtime-verify.test.js` covers static kit generation, the pre-authoring gate,
+the Runner's temporary Harbor task, strict JSON verification, deferrals,
+service diagnostics, seed and binding drift, stale inputs and protection of
+custom launch files during refresh, HTTP receipts and provider wiring. It uses fake runtime tools.
+`intake.test.js` covers a local request without EDD initialization, permissions,
+probe and case isolation, input validation, and technical vs. business results.
+`evidence-chain.test.js` covers invocation windows, dynamic receipt binding,
+historical state, exact time comparisons, rich text and retry observations.
+Set `EDD_FIXTURE_TEST_IMAGE` to a locally available Debian-based Python image
+to also exercise the generated script and recorder in an offline Docker container.
+
 `continuation.test.js` covers preparation and implementation handoffs,
 review artifact delivery, recorded start consent, unfinished run recovery,
 budget stops and completion only after user acceptance. It uses the same fake

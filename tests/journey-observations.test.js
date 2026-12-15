@@ -454,12 +454,24 @@ test('the shared journey handoff runs the pinned proof once and preserves a refu
     "import { appendFileSync } from 'node:fs';",
     "const [, , , step] = process.argv; appendFileSync('commands', step + '\\n');",
     "const replies = {sync:{problems:[]},validate:{valid:true},review:{origin:'review',lines:1,answered:1,parallel:true},check:{passed:true,proved:['journey'],already_proved:[]},confirm:{error:'owner decision'}};",
+    "if (process.env.CONFLICT) replies.sync.merged = [{rule_problems:[{code:'stable_count_conflict',check:'c1'}]}];",
+    "if (process.env.BAD_CAPTURE) replies.sync.generated = [{unverified:'missing response.id'}];",
     "console.log(JSON.stringify(replies[step])); if (step === 'confirm') process.exitCode = 2;",
   ].join('\n'));
+  writeFileSync(path.join(project, 'check.out'), 'application data');
+  assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project],
+    { stdio: 'pipe', env: { ...process.env, BAD_CAPTURE: '1' } }), /missing response.id/);
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\n');
+  writeFileSync(path.join(project, 'commands'), '');
+  assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project],
+    { stdio: 'pipe', env: { ...process.env, CONFLICT: '1' } }), /stable_count_conflict/);
+  assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\n');
+  writeFileSync(path.join(project, 'commands'), '');
   assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' }), /owner decision/);
   assert.equal(readFileSync(path.join(project, 'commands'), 'utf8'), 'sync\nvalidate\ncheck\nreview\nconfirm\n');
-  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'check.out'))), { passed: true, proved: ['journey'], already_proved: [] });
-  assert.deepEqual(JSON.parse(readFileSync(path.join(project, 'confirm.out'))), { error: 'owner decision' });
+  assert.equal(readFileSync(path.join(project, 'check.out'), 'utf8'), 'application data');
+  assert.deepEqual(JSON.parse(readFileSync(path.join(folder, 'check.out'))), { passed: true, proved: ['journey'], already_proved: [] });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(folder, 'confirm.out'))), { error: 'owner decision' });
   const launcher = path.join(root, 'run.mjs');
   writeFileSync(launcher, readFileSync(launcher, 'utf8').replace('parallel:true', "parallel:false,next_run:{decision:'run_environment'}"));
   writeFileSync(path.join(project, 'commands'), '');
@@ -472,7 +484,7 @@ test('the shared journey handoff runs the pinned proof once and preserves a refu
   assert.throws(() => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' }), (error) => {
     assert.equal(error.status, 1);
     assert.deepEqual(JSON.parse(error.stderr), { status: 'needs_repair', proved: ['journey'], already_proved: [], reviewed: 1, confirmed: null,
-      report: '.genesis/edd/library/review.json', proof_report: 'check.out',
+      report: '.genesis/edd/library/review.json', proof_report: '.genesis/edd/library/check.out',
       repair: [{ verdict: 'vacuous', note: 'Missing second event' }] });
     return true;
   });
