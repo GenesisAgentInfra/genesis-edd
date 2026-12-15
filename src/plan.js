@@ -1,4 +1,4 @@
-import { eventProblem, eventSeed } from './external-events.js';
+import { eventProblem, eventSeed, protectedRoutes } from './external-events.js';
 // eval plan: what the lead hands on once the kit and the packages are laid
 // out. The kit gets the shipped stand-in config of each service the Spec's
 // EVIDENCE names; each package gets its Compose file from the kit's stand-in
@@ -226,6 +226,25 @@ function protocolDigest(name, config) {
   return `- ${name} records: ${collections.join('; ') || 'none'}.\n  Routes: ${[...new Set(routes)].join('; ') || 'none'}. See .genesis/edd/harness/standins/${name}.json for full recipes or custom projections.`;
 }
 
+// Count the kit rows before any package overrides, even when replanning a
+// synced journey. kitStandins already returns services in filename order.
+function kitDefaultsText(standins, shared) {
+  const bound = new Set(list(shared.services));
+  const rows = standins.filter(({ name }) => bound.has(name)).map(({ name, config }) => {
+    const collections = isRecord(config.collections) ? config.collections : {};
+    const counts = Object.keys(collections).sort().filter((key) => list(collections[key]).length)
+      .map((key) => `${key}=${collections[key].length}`);
+    return `- ${name}: ${counts.join(', ') || 'none'}`;
+  });
+  if (!rows.length) return '';
+  return `## Kit defaults (row counts for non-empty collections)
+${rows.join('\n')}
+
+Collections omitted from the package seed inherit their kit rows, even when the seed sets other collections in the same service. A supplied array replaces the whole collection. Use \`[]\` to clear a collection only when it must start empty. If only some rows conflict, keep the other required rows in the replacement array.
+Check inherited rows against the initial world and every GIVEN, including what must be absent. Report conflicts to the lead.
+`;
+}
+
 function standinText(standins, { directory, seeds, full, compact = false }) {
   const described = standins.map(({ name, config, url, token }) => {
     const merged = mergedConfig(config, readSeed(directory, name));
@@ -345,6 +364,20 @@ Keep this order even when stages share a caller record. Trace each USES value ba
 `;
 }
 
+function externalEventsText(events) {
+  if (!events?.length) return '';
+  return `
+### Frozen external events (\`journey_case.external_events\`)
+\`\`\`json
+${JSON.stringify(events, null, 2)}
+\`\`\`
+The simulator performs each \`action\` once after the first successful \`when\` match. Keep these events and their results out of caller input and initial records.
+The verifier requires a successful read after delivery. Its response at \`observe.at\` must contain the action receipt value selected by \`observe.equals\`, directly or in a list.
+Every attempt matching a \`before\` operation, including failed attempts, must follow that read. Each listed operation must succeed at least once.
+The gating check identified by \`check\` passes only if its business rule and all linked events pass. Review both together before flagging missing coverage.
+`;
+}
+
 function sharedCaseText(group) {
   const shared = group.item.checks.journey_case;
   if (!shared) return '';
@@ -363,7 +396,7 @@ ${shared.expected}
 ${shared.lookups?.length ? 'Public lookups (not caller input): ' + JSON.stringify(shared.lookups) + '\nCheck that each required source row survives these filters and projections. Use actual public request shapes, including expansions. Never change the business conditions to fit a filter.' : ''}
 
 Every group evaluates this same run. Reuse these identities and the application's public entry point. Put discoverable facts in the service the real program reads. Name an unexercised requirement in review.
-`;
+${externalEventsText(shared.external_events)}`;
 }
 
 function partRules({ group, checks, record }) {
@@ -418,6 +451,7 @@ ${contracts}`;
 Keep the assessment in a single part, with one rule per stated check and no extra caller actions. Save ${part} using an atomic replace, run ${CLI} eval lint-part ${name} --part ${group.n} --repo ${repo} once, fix any listed problems, and report. The lead runs the deterministic validation after both outputs exist. Do not wait for seeds or run sync on other authors' work.
 `;
   return `# Review group ${group.n}\n${common}
+${kitDefaultsText(standins, group.item.checks.journey_case)}
 While the author works, map each frozen requirement, GIVEN and WHEN to the necessary facts. Inspect the public contract only for missing details. Use python3 ${path.join(AUTHOR_SCRIPTS, 'authoring.py')} --review-part ${part} once. It waits for the actual assertions and initial world, then prints the evidence for review. Check the seed, caller inputs, joined identities and literal routes. Do not edit the world or the caller.
 Judge each final line in both directions. Could an incorrect program pass, or a correct one fail? Try an echo, the wrong subject, a forbidden extra action, an early change followed by a late unrelated write, and a missing prerequisite. For a required method, cite what proves it or name the missing witness. A successful submission does not prove receipt. Only a selected control with a verified handoff proves that binding. A manual observation supplies evidence for a person and has no pass gate.
 Use one targeted repair pass. Keep every sufficient rule intact. Reuse the authored objects and fix the smallest failing predicate. For an ordered update, bind both payload and response with order(trigger, update(...)), including any review_missing fallback. If the Spec forbids premature actions, use every_then=True to catch early actions repeated later. A target-only order can match an unrelated write. Preserve valid aliases and never add requirements. If a human must interpret the content, keep the observation with the exact question. Do not expand speculative encoding combinations. Leave an unresolved mismatch explicit with a concrete counterexample.
@@ -434,11 +468,12 @@ function worldBrief(repo, name, group, standins, scenarios) {
   ]);
   return `# Prepare the initial simulated world
 ${sharedCaseText(group)}
+${kitDefaultsText(standins, group.item.checks.journey_case)}
 ## Frozen prerequisites and triggers
 ${setup.join('\n')}
 
 Check each prerequisite against the actual input or service record that establishes it. Keep distinct roles separate when their conditions conflict. Preserve the kit's identifier formats and links. A later event belongs at its stated step. Report any contradiction to the lead before publication.
-Seed only declared initial collections. Omit empty output-only collections.
+Seed only declared collections. Omit empty output-only collections with no inherited rows.
 You own only ${folder}/parts/world.json.${standins.some((s) => s.name === 'web-replay') ? ' Use replay prepare with the approved origin and digest to build this world. Never invent pages or treat replay as live. Prepare any other service data first and pass it with --base.' : ''} It has the form {"seed":{"<service>":{"<collection>":[records]}}}. Use the kit's wire protocols and join keys below. Look up only missing nested sample fields or projections. The full configs may be large. For a required recent time, use the service clock. Use {"$now":"-2d"} for ISO, {"$now":"-2d","unit":"s"} for epoch seconds, or {"$now":"-2d","unit":"ms"} for epoch milliseconds. Never put the unit inside the offset. Put linked content and its destination in the correct simulated source. For browser work preserve the listing, working link and original detail from the same subject. Every required choice must be unambiguous using only the public inputs supplied by the caller. Avoid seeding incidental branches or extra choices that require an omitted user input. Leave outputs and actions to the actual program. Read the service configs needed for this starting world:
 ${standins.map(({ name, config }) => protocolDigest(name, config)).join('\n')}
 The public launch contract is runtime-contract.md when present. Write the seed in an atomic replace and check it with ${CLI} eval lint-part ${name} --part world --repo ${repo}. Report the sources and destinations prepared. In a short Python program, import with sys.path.insert(0, ${JSON.stringify(AUTHOR_SCRIPTS)}); from authoring import sample, save_part. sample(service, collection, *fields) reads only those named defaults from the kit example. Set the new identities, relationships and all case-specific fields explicitly. Reuse one constructor for similar records and save_part(path, {"seed":seed}). Other authors own the checks. Check the complete seed before publishing. After a successful lint, leave the world fixed and report any later conflict for a fresh review.
@@ -1878,7 +1913,7 @@ export function generateFixture(repo, name, directory) {
   const waiting = gating.filter((check) => check.rule === undefined && check.recipe === undefined).map((check) => check.id);
   // A human may judge the meaning of a required write. Keep its structured
   // observation in the positive sample without promoting it to a verdict.
-  const protectedWrites = list(checks.journey_case?.external_events).flatMap((event) => event.before);
+  const protectedWrites = list(checks.journey_case?.external_events).flatMap((event) => protectedRoutes(event.before));
   const requiredObservation = (rule) => isRecord(rule) && (
     (rule.type === 'effect' && protectedWrites.some((op) => op.service === rule.service &&
        op.method === rule.method && (op.path === rule.path || routePattern(rule.path).test(op.path)))) ||

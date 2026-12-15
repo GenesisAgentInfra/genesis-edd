@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT, readJSON } from './project.js';
-import { eventProblem } from './external-events.js';
+import { eventProblem, protectedRoutes } from './external-events.js';
 import { localCatalog, supportsBrowserRoute, supportsRoute } from './catalog.js';
 import { hostedCompatibility, hostedService, runnerTools } from './instabox.js';
 
@@ -527,7 +527,7 @@ function assessStages(kit, scenarios, journey, local, cloud, requireKit, pending
   if (eventError) gap(null, eventError);
   for (const event of eventError ? [] : list(journey.external_events)) {
     const { when, action, observe, before } = event;
-    for (const op of [when, action, observe, ...before]) {
+    for (const op of [when, action, observe, ...protectedRoutes(before)]) {
       const service = op.service;
       const route = op.method + ' ' + op.path.replace(/\{(?:response|body)\.[^/]+?\}/g, 'bound');
       const entry = own(local.services, service);

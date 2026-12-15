@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { main } from '../src/cli.js';
 import { MODEL_PROVIDER_ENV, modelAccess, readModelKey } from '../src/model-access.js';
 import { modelHints } from '../src/model-detect.js';
 
@@ -31,6 +32,23 @@ test('only an explicit provider and duration can request local storage', (t) => 
   assert.equal(fake.mock.callCount(), 0);
 });
 
+test('sharing requires a boolean flag and a saved duration before any helper access', (t) => {
+  const original = process.env;
+  process.env = { OPENAI_API_KEY: privateValue };
+  t.after(() => { process.env = original; });
+  const fake = t.mock.method(childProcess, 'spawnSync', () => assert.fail('unexpected helper access'));
+  for (const shared of [null, 0, 1, 'false', 'true', [true], {}]) {
+    for (const action of ['set', 'status', 'forget']) {
+      const options = action === 'set' ? { provider, shared, ttl: '1h' } : { provider, shared };
+      assert.throws(() => modelAccess(root, action, options), /--shared/);
+    }
+    assert.throws(() => readModelKey(root, provider, shared), /--shared/);
+  }
+  assert.throws(() => modelAccess(root, 'set', { provider, shared: true, ttl: 'run' }), /shared/i);
+  assert.throws(() => main(['model', 'status', '--provider', provider, '--shared=false']), /Invalid model command/);
+  assert.equal(fake.mock.callCount(), 0);
+});
+
 test('one run checks only the chosen environment variable and never invokes a keychain', () => {
   assert.deepEqual(MODEL_PROVIDER_ENV, { openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' });
   const program = `
@@ -51,11 +69,7 @@ test('one run checks only the chosen environment variable and never invokes a ke
   assert.match(ready.next, /--model-provider openai --model-source environment/);
 });
 
-test('saved keys are scoped by canonical project and provider, never reprinted or written locally', (t) => {
-  const repo = temp(t);
-  const other = temp(t);
-  const alias = path.join(other, 'alias');
-  symlinkSync(repo, alias);
+function fakeKeychain(t, ...inputs) {
   const records = new Map();
   const expires = Math.floor(Date.now() / 1000) + 3600;
   t.mock.method(childProcess, 'spawnSync', (command, args, opts) => {
@@ -76,7 +90,8 @@ test('saved keys are scoped by canonical project and provider, never reprinted o
       assert.equal(mode, 'stdin');
       assert.equal(opts.stdio[0], 'inherit');
       assert.equal(ttl, '1h');
-      records.set(id, privateValue);
+      assert.ok(inputs.length, 'unexpected keychain write');
+      records.set(id, inputs.shift());
     }
     if (action === 'read') return records.has(id) ? reply(records.get(id)) : reply(privateValue, 1);
     if (action === 'forget') {
@@ -85,6 +100,15 @@ test('saved keys are scoped by canonical project and provider, never reprinted o
     }
     return reply(records.has(id) ? `saved 1h ${expires}` : 'missing');
   });
+  return expires;
+}
+
+test('saved keys are scoped by canonical project and provider, never reprinted or written locally', (t) => {
+  const repo = temp(t);
+  const other = temp(t);
+  const alias = path.join(other, 'alias');
+  symlinkSync(repo, alias);
+  const expires = fakeKeychain(t, privateValue);
   const stored = modelAccess(repo, 'set', { provider, ttl: '1h', stdin: true });
   assert.equal(stored.status, 'saved');
   assert.equal(stored.expires_at, expires);
@@ -97,6 +121,43 @@ test('saved keys are scoped by canonical project and provider, never reprinted o
   assert.equal(modelAccess(repo, 'forget', { provider }).status, 'forgotten');
   assert.throws(() => readModelKey(repo, provider), /No usable saved model key/);
   assert.deepEqual(readdirSync(repo), []);
+});
+
+test('explicitly shared keys work across projects without fallback or cross-provider deletion', (t) => {
+  const repo = temp(t);
+  const other = temp(t);
+  const shared = 'PRIVATE-FAKE-SHARED';
+  const second = 'PRIVATE-FAKE-SECOND';
+  fakeKeychain(t, privateValue, shared, second);
+  const options = { provider, ttl: '1h', stdin: true };
+  const command = (directory, action, ...flags) => {
+    const result = main(['model', action, '--provider', provider, '--repo', directory, '--shared', ...flags]);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+    assert.equal(result.source, 'shared-keychain');
+    return result.status;
+  };
+
+  assert.equal(modelAccess(repo, 'set', options).source, 'keychain');
+  assert.equal(command(repo, 'status'), 'missing');
+  assert.throws(() => readModelKey(repo, provider, true), /No usable/);
+  assert.equal(command(repo, 'set', '--ttl', '1h', '--stdin'), 'saved');
+  assert.equal(command(other, 'status'), 'saved');
+  assert.deepEqual(readModelKey(other, provider, true), Buffer.from(shared));
+  assert.equal(modelAccess(other, 'status', { provider }).status, 'missing');
+  assert.throws(() => readModelKey(other, provider), /No usable/);
+  assert.equal(modelAccess(other, 'forget', { provider }).status, 'forgotten');
+  assert.deepEqual(readModelKey(repo, provider, true), Buffer.from(shared));
+  assert.deepEqual(readModelKey(repo, provider, false), Buffer.from(privateValue));
+
+  assert.equal(modelAccess(repo, 'status', { provider: 'anthropic', shared: true }).status, 'missing');
+  assert.throws(() => readModelKey(repo, 'anthropic', true), /No usable/);
+  modelAccess(other, 'set', { ...options, provider: 'anthropic', shared: true });
+  assert.equal(command(other, 'forget'), 'forgotten');
+  assert.equal(command(repo, 'status'), 'missing');
+  assert.throws(() => readModelKey(repo, provider, true), /No usable/);
+  assert.deepEqual(readModelKey(repo, provider), Buffer.from(privateValue));
+  assert.deepEqual(readModelKey(repo, 'anthropic', true), Buffer.from(second));
+  for (const directory of [repo, other]) assert.deepEqual(readdirSync(directory), []);
 });
 
 test('unavailable keychain, malformed replies and interrupted input fail closed', (t) => {

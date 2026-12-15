@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { checkStages } from '../src/capabilities.js';
 import { stageDaytonaTask } from '../src/daytona.js';
 import { eddDirectory, kitDirectory, mergeParts, newEval, syncEval, validateEval } from '../src/eval.js';
 import { eventProblem, eventSeed } from '../src/external-events.js';
@@ -110,6 +112,25 @@ The agent MUST file the report and wait for closure before posting a comment on 
   };
   return { repo, kit, task, instruction, bind };
 }
+
+test('the author and reviewer see the frozen event gate without adding it to caller input or initial records', (t) => {
+  const { repo, task, instruction, bind } = setup(t);
+  bind(event);
+  const plan = planEval(repo, CHANGE);
+  assert.deepEqual(plan.errors, []);
+  for (const role of ['case_author', 'reviewer', 'environment']) {
+    const { brief } = plan.agents.find((agent) => agent.role === role);
+    const text = readFileSync(path.join(repo, brief), 'utf8');
+    const contract = text.match(/journey_case\.external_events.*\n```json\n([\s\S]*?)\n```/);
+    assert.ok(contract, brief);
+    assert.deepEqual(JSON.parse(contract[1]), [event]);
+    assert.match(text, /observe\.at.*observe\.equals/);
+    assert.match(text, /before.*including failed attempts.*succeed at least once/);
+    assert.match(text, /business rule and all linked events pass/);
+  }
+  assert.equal(readFileSync(path.join(task, 'instruction.md'), 'utf8'), instruction + '\n');
+  assert.deepEqual(readJSON(path.join(task, 'environment/standins/github.json')), { events: [review] });
+});
 
 test('planning and sync prove an external GitHub update in one invocation without scripting the update', (t) => {
   const { repo, kit, task, instruction, bind } = setup(t);
@@ -236,4 +257,100 @@ test('planning a clean kit installs only the recorder requested by its launcher'
   writeFileSync(file, '# this recorder belongs to the project');
   assert.equal(planEval(repo, CHANGE).recorder_installed, undefined);
   assert.equal(readFileSync(file, 'utf8'), '# this recorder belongs to the project');
+});
+
+test('only protected operations can opt into distinct literal path aliases', () => {
+  const aliases = Array.from({ length: 8 }, (_, i) => '/alias/' + i);
+  const rule = (path_aliases, path = notify.path) => ({ ...event, before: [{ ...notify, path, path_aliases }] });
+  const problem = (entry) => eventProblem([entry], ['github']);
+  assert.equal(problem(rule(aliases)), undefined);
+  assert.deepEqual(eventSeed({}, [rule(aliases)], 'github'), { events: [review] });
+  for (const key of ['when', 'action', 'observe']) {
+    assert.ok(problem({ ...event, [key]: { ...event[key], path_aliases: aliases } }));
+  }
+  assert.ok(problem(rule(aliases, '/issues/{response.number}')));
+  for (const invalid of [null, 7, '/one', [], [false], [{}], [...aliases, '/ninth'], ['/one', '/one'],
+    [notify.path], [''], ['relative'], ['//host/a'], ['/a/../b'], ['/__standin/state'], ['/a/*'],
+    ['/a/{response.id}'], ['/a?key=1'], ['/a#frag'], ['/' + 'a'.repeat(257)], ['/a'.repeat(513)]]) {
+    assert.match(problem(rule(invalid)), /path_aliases/, JSON.stringify(invalid));
+  }
+});
+
+test('local and hosted preflight require support for every protected path spelling', (t) => {
+  const kit = useFakeTools(t).directory;
+  const alias = '/alternate/41/comments';
+  const op = { ...notify, path_aliases: [alias] };
+  const journey = { instruction: 'File a report', services: ['github'], external_events: [{ ...event, before: [op] }],
+    stages: [{ record: 1, covers: ['review'], needs: [{ service: 'github', route: 'POST ' + issues }] }] };
+  const service = (kind, supported) => ({ kind, interfaces: ['http'], events: ['after_request'],
+    routes_sha256: '1'.repeat(64), evidence: ['requests', 'external_events'],
+    routes: ['POST ' + issues, 'GET ' + issues + '/{id}', 'PATCH ' + issues + '/{id}', 'POST ' + notify.path,
+      ...(supported ? ['POST ' + alias] : [])] });
+  const inspect = (local, remote) => checkStages(kit, [{ case: 'review' }], journey,
+    { issues: [], services: { github: service('kit', local) } },
+    { status: 'available', services: { github: service('twin', remote) } });
+  assert.equal(inspect(true, true).cloud.status, 'checked');
+  assert.ok(inspect(false, true).gaps.some((gap) => gap.route === 'POST ' + alias));
+  const remote = inspect(true, false);
+  assert.equal(remote.local.status, 'checked');
+  assert.equal(remote.cloud.status, 'blocked');
+  assert.match(remote.cloud.gaps[0].reason, /external action/);
+});
+
+test('manual evidence on the alternate route supplies the required fixture operation', (t) => {
+  const { repo, task, bind } = setup(t);
+  bind({ ...event, before: [{ ...notify, path: issues + '/041/comments', path_aliases: [notify.path] }] });
+  assert.deepEqual(planEval(repo, CHANGE).errors, []);
+  const file = path.join(task, 'tests/checks.json');
+  const checks = readJSON(file);
+  checks.checks[0].rule = { type: 'effect', ...create, record: 1, where: { 'body.title': 'Report' } };
+  checks.journey[0].manual = [{ check: 'c2', then: 'Useful comment', reason: 'Check wording',
+    observation: { type: 'effect', ...notify, record: 1, where: { 'body.body': 'Reviewed' } } }];
+  json(file, checks);
+  json(path.join(task, 'environment/standins/github.json'),
+    { collections: { issues: [{ number: 41, title: 'Tracker' }] }, events: [review] });
+  assertVerified(generateFixture(repo, CHANGE, task));
+});
+
+test('one success suffices across aliases and every attempt must follow the verified read', () => {
+  const primary = '/pages/ab-cd', alias = '/pages/abcd';
+  const action = { service: 'notion', method: 'PATCH', path: primary, path_aliases: [alias],
+    query: { channel: { $ref: 'body.channel' } }, body: { field: 'stage' } };
+  const patch = { seq: 4, method: 'PATCH', path: alias, query: { channel: 'C7' }, body: { field: 'stage' }, status: 200 };
+  const cases = [];
+  function check(rows, result, seqs, op = action) {
+    cases.push({ op, rows, result, seqs });
+  }
+  const canonical = { ...patch, path: primary };
+  check([canonical], 'pass', [4]);
+  check([patch], 'pass', [4]);
+  check([patch], 'fail', [], { ...action, path_aliases: undefined });
+  check([patch], 'fail', [], { ...action, service: 'slack' });
+  check([{ ...patch, status: 500 }], 'fail', [4]);
+  check([{ ...patch, status: 500 }, { ...canonical, seq: 5 }], 'pass', [4, 5]);
+  for (const status of [200, 403]) {
+    check([{ ...patch, seq: 2, status }, canonical], 'fail', [2, 4]);
+    check([{ ...canonical, seq: 2, status }, patch], 'fail', [2, 4]);
+  }
+  for (const change of [{ path: '/pages/abce' }, { method: 'POST' }, { query: { channel: 'C8' } }, { body: { field: 'name' } }]) {
+    check([{ ...patch, ...change }], 'fail', []);
+  }
+  const results = JSON.parse(execFileSync('python3', ['-I', '-B', '-c', `
+import json, sys
+sys.path.insert(0, "tests")
+from test_external_event_evidence import RULE, checks, evidence
+def judge(case):
+    data = evidence()
+    slack = data["services"]["slack"]
+    slack["ledger"] = slack["ledger"][:2]
+    slack["ledger"][1]["seq"] = 3
+    data["services"] = {"slack": slack, "notion": {"ledger": case["rows"]}}
+    rule = dict(RULE, before=[case["op"]])
+    return checks.external_checks({"external_events": [rule]}, data)[0]
+print(json.dumps([judge(case) for case in json.load(sys.stdin)]))
+`], { cwd: ROOT, input: JSON.stringify(cases) }));
+  for (const [i, { result, seqs }] of cases.entries()) {
+    assert.equal(results[i].result, result, JSON.stringify(cases[i]));
+    assert.deepEqual(results[i].effect_seqs, seqs, JSON.stringify(cases[i]));
+  }
 });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { parse, stringify } from 'yaml';
 import { hostedCall, stageInstaBox } from '../src/instabox.js';
+import { modelAccess } from '../src/model-access.js';
 import { inspectModel, modelSelection, requireModelSource } from '../src/model-plan.js';
 import { ROOT } from '../src/project.js';
 
@@ -53,6 +54,7 @@ test('run start refuses implicit hosting, incomplete authorization and conflicti
     [[...hosted, ...access, '--unavailable', 'no-base'], /--unavailable/],
     [[...hosted, ...access, '--without-env', 'OPENAI_API_KEY'], /withhold/],
     [[...hosted, ...access, '--without-env', 'OTHER, OPENAI_API_KEY'], /withhold/],
+    [[...hosted, '--model-provider', 'openai', '--model-source', 'shared-keychain', '--without-env', 'OPENAI_API_KEY'], /withhold/],
   ]) {
     const refusal = cli(repo, ['run', 'start', 'books', '--trial', ...args], 1);
     assert.match(refusal.error, message);
@@ -80,6 +82,31 @@ test('an explicit local source must be ready and never falls back to another sou
   }
 });
 
+test('hosted readiness checks only the explicitly selected keychain scope', (t) => {
+  const repo = scratch(t);
+  const original = process.env;
+  process.env = { ...synthetic };
+  t.after(() => { process.env = original; });
+  const project = modelSelection(repo, { ...selected, modelSource: 'keychain' });
+  const shared = modelSelection(repo, { ...selected, modelSource: 'shared-keychain' });
+  assert.deepEqual(shared, { provider: 'openai', source: 'shared-keychain' });
+  let saved;
+  const fake = t.mock.method(childProcess, 'spawnSync', (_, args, options) => {
+    const [action, scope, provider] = args.slice(4);
+    assert.equal(provider, 'openai');
+    assert.doesNotMatch(JSON.stringify([args, options]), /SYNTHETIC/);
+    assert.ok(['status', 'set'].includes(action));
+    if (action === 'set') saved = scope;
+    return { status: 0, stdout: Buffer.from(scope === saved ? 'saved forever 0' : 'missing') };
+  });
+  for (const [chosen, other] of [[shared, project], [project, shared]]) {
+    modelAccess(repo, 'set', { provider: 'openai', ttl: 'forever', shared: chosen === shared, stdin: true });
+    assert.doesNotThrow(() => requireModelSource(repo, chosen));
+    assert.throws(() => requireModelSource(repo, other), /missing/);
+  }
+  assert.equal(fake.mock.callCount(), 6);
+});
+
 function compose(task, environment = {}, network_mode = 'none') {
   const file = path.join(task, 'environment', 'docker-compose.yaml');
   mkdirSync(path.dirname(file), { recursive: true });
@@ -95,6 +122,7 @@ test('staging uses the VM loopback, and local source selection stays out of the 
   t.after(() => { process.env = original; });
   for (const [provider, source, prefix, suffix] of [
     ['openai', 'environment', 'OPENAI', '/v1'], ['anthropic', 'keychain', 'ANTHROPIC', ''],
+    ['openai', 'shared-keychain', 'OPENAI', '/v1'],
   ]) {
     const read = compose(task, { KEEP: 'original' });
     const access = modelSelection(repo, { env: 'instabox', modelProvider: provider, modelSource: source });
@@ -112,6 +140,7 @@ test('staging uses the VM loopback, and local source selection stays out of the 
     assert.deepEqual(upload, { steps: 1, agent: 'app:Agent', desktop: false, services: {}, hosted_required: [], model_provider: provider });
     assert.deepEqual(local, { source, repo, node: process.execPath });
     assert.deepEqual(call.env, {});
+    assert.doesNotMatch(JSON.stringify({ ...call, command: call.command.slice(0, -1), task: read() }), /shared-keychain/);
     assert.doesNotMatch(JSON.stringify({ call, options, task: read() }), /SYNTHETIC/);
     assert.ok(!read().includes(repo));
   }
@@ -150,9 +179,9 @@ test('RSA-3072 wrapping binds the selected key to this job, archive digest and p
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 3072 });
   const encode = key => key.export({ format: 'der', type: 'spki' }).toString('base64');
   const input = { repo, source: 'environment', provider: 'openai', job: 'a'.repeat(32), digest: 'b'.repeat(64), public_key: encode(publicKey) };
-  function wrap(fields, env, status) {
+  function wrap(fields, env, status, args = []) {
     const request = JSON.stringify({ ...input, ...fields });
-    const argv = [path.join(ROOT, 'src/model-wrap.mjs')];
+    const argv = [...args, path.join(ROOT, 'src/model-wrap.mjs')];
     const result = spawnSync(process.execPath, argv, { cwd: '/', input: request, env, encoding: 'utf8' });
     assert.doesNotMatch(JSON.stringify([argv, request, result.stdout, result.stderr]), /SYNTHETIC/);
     assert.equal(result.status, status);
@@ -172,6 +201,27 @@ test('RSA-3072 wrapping binds the selected key to this job, archive digest and p
     for (const change of [{ job: 'c'.repeat(32) }, { digest: 'd'.repeat(64) }, { provider: provider === 'openai' ? 'anthropic' : 'openai' }]) {
       assert.throws(() => decrypt(cipher, { ...context, ...change }));
     }
+  }
+  // Exercise actual wrap selection with two isolated, in-memory OS items.
+  const stub = path.join(repo, 'mock-store.mjs');
+  writeFileSync(stub, `
+    import child from 'node:child_process';
+    import { createHash } from 'node:crypto';
+    import { realpathSync } from 'node:fs';
+    const id = s => createHash('sha256').update(s).digest('hex');
+    const project = id(realpathSync(${JSON.stringify(repo)}));
+    const shared = id('genesis-edd\\0user-model-key-v1');
+    child.spawnSync = (_, args) => {
+      const [action, scope, provider] = args.slice(4);
+      if (action !== 'read' || provider !== 'openai' || ![project, shared].includes(scope))
+        return { status: 1 };
+      return { status: 0, stdout: Buffer.from(scope === shared ? 'test-shared' : 'test-project') };
+    };
+  `);
+  for (const [source, value] of [['keychain', 'test-project'], ['shared-keychain', 'test-shared']]) {
+    const cipher = wrap({ source }, synthetic, 0, ['--import', stub]);
+    assert.equal(decrypt(cipher, input).toString(), value);
+    wrap({ source, provider: 'anthropic' }, synthetic, 1, ['--import', stub]);
   }
   const weak = generateKeyPairSync('rsa', { modulusLength: 2048 });
   for (const change of [{ provider: 'other' }, { provider: ['openai'] }, { source: 'automatic' }, { source: ['environment'] },

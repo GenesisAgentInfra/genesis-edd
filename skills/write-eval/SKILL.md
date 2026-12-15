@@ -40,6 +40,9 @@ reminder, so ask only once. Explain that only an approved cloud attempt receives
 temporary model access. Saving a key does not choose the backend or approve billing.
 
 Use the [local setup instructions](../run-eval/references/runs.md#model-access).
+Keep saved keys project-specific by default. For users who explicitly want
+local reuse across test projects, offer a separate shared keychain entry.
+Never migrate a project key or select a shared key based on project files.
 Have the user enter secrets in their own terminal or secret manager. Never ask
 for a raw key in chat. Keep keys out of fixtures, Compose, prompts, the kit and
 reviewer briefs. Carry only provider and source into the handoff. The hosted
