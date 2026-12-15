@@ -1,23 +1,30 @@
+import { acrossAttempts, compareAttempts } from './stability.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { parallelRunInputs } from './parallel.js';
+import { changeRuntime } from './prepare.js';
+import { runtimeBindings, unboundEnv } from './runtime-contract.js';
+import dockerignore from '@balena/dockerignore';
+import { checkHarness, runtimeHarness, runtimeAgent, runtimeProblem, writeHarness } from './runtime-harness.js';
+import { deferReasons, probeInput, recordVerification } from './runtime-receipt.js';
+import { composeText } from './compose.js';
+import { stageApplication, stageDaytonaTask } from './daytona.js';
 import { matchesDesktopMovie } from './desktop.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { modelSelection, requireModelSource } from './model-plan.js';
-import { stageDaytonaTask } from './daytona.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
-import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, localPath, readJSON, requireProject, writeJSON } from './project.js';
+import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, listFiles, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
   PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
-  browserNetworkDisabled, inspectStages, requireSpec, sealedOf, validateEval,
+  browserNetworkDisabled, inspectStages, requireSpec, sealedOf, taskToml, validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
 import { appendDecision, appendRunIndex, latestDecision, readRunIndex } from './records.js';
@@ -1281,9 +1288,10 @@ function overlayCurrent(repo, tree) {
 // verifier code: `eval sync` writes the same bytes again, so a clone gets
 // them back with the digests a confirmation recorded. Lines the user added to
 // the file stay; only the missing ones are added.
-export function ignoreRecords(repo) {
+export function ignoreRecords(repo, verification = false) {
   const file = localPath(repo, '.genesis/edd/.gitignore');
   const wanted = ['/*/runs/', '/*/checks/', '/*/loop.json', '/*/loop-start.patch', '/*/decisions.jsonl', '/*/evals/*/tests/genesis.sh', '/*/evals/*/tests/shared/', '__pycache__/'];
+  if (verification) wanted.push('/*/verification/');
   const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const present = new Set(text.split('\n').map((line) => line.trim()));
   const missing = wanted.filter((line) => !present.has(line));
@@ -1569,11 +1577,20 @@ export function undecidedLive(base, ready) {
   return plan && !plan.uniform && (plan.attempts ?? null) === null ? ready.filter(liveCase).map((item) => item.id) : [];
 }
 
+export function sealedSchedule(cases, model) {
+  return !model && cases.some((item) => item.stability_attempts === 2)
+    ? 'sealed stability comparisons run twice and other packages once' : 'every package runs once';
+}
+
 // The attempts one package makes in a run: the plan's number for a package
 // with a live dependency, or for every package of a plan written before run
 // plans, and one otherwise. A partial run makes one unless --attempts says,
-// and a screen run always makes one.
+// and a screen run normally makes one. An isolated comparison uses a pair
+// of trials as a single unit, including on a screen. Never repeat live calls.
 export function attemptsFor(item, plan, { partial = false, attempts, role = null } = {}) {
+  if (item.stability_attempts === 2 && item.sealed?.value && !liveCase(item) && !plan?.model) {
+    return partial ? attempts ?? 1 : 2;
+  }
   if (role === 'screen' || (partial && attempts === undefined)) return 1;
   const n = attempts ?? plan?.attempts ?? 1;
   return plan?.uniform || liveCase(item) ? n : 1;
@@ -2259,6 +2276,27 @@ function readCase(call, item, checks, result) {
     if (entry.status !== 'completed' && entry.desktop_recording) entry.desktop_recording_status = 'diagnostic';
     if (entry.desktop_recording_error) warnings.add(`${item.id} attempt ${entry.attempt}: ${entry.desktop_recording_error}`);
     if (entry.desktop_metadata?.black_display) warnings.add(`${item.id} attempt ${entry.attempt}: the recorded display stayed black. Verify that a headed application used DISPLAY.`);
+  }
+  // Compare independent trials in this one job. Never mix baselines, partial
+  // runs or prior logs. No new candidate invocation is scheduled here.
+  const cross = checks.filter(acrossAttempts);
+  if (cross.length) {
+    const complete = attempts >= 2 && entries.length === attempts && execution.status === 'completed'
+      && entries.every((entry) => entry.status === 'completed');
+    const reports = complete ? trials.map(({ directory }) => verifierResults(directory, layout, recordedNearMisses).results) : [];
+    for (const check of cross) {
+      const rows = recorded.map((results) => results.find((row) => row?.id === check.id));
+      const samples = reports.map((report) => report.find((row) => row.id === check.id));
+      const comparable = rows.every((row) => row?.result === 'unknown' && !row.blocked);
+      const verdict = compareAttempts(check, comparable ? samples : []);
+      for (const [i, row] of rows.entries()) {
+        if (!row || row.blocked || row.result === 'fail') continue;
+        if (verdict.result === 'unknown' && row.result === 'unknown' && !samples[i]?.stability) continue;
+        (entries[i].comparisons ??= {})[check.id] = { observed: row.result, result: verdict.result };
+        Object.assign(row, verdict);
+        entries[i].results[check.id] = verdict.result;
+      }
+    }
   }
   writeJSON(path.join(target, 'attempts.json'), { schema_version: '1.0', case: item.id, planned: attempts, attempts: entries });
   if (recorded.some((results) => results.length)) {
@@ -2960,6 +2998,7 @@ export function checkEval(repo, name, options = {}) {
       entry.tasks.push({ entry, name: fixture.name, open: () => (patchFixture(item, fixture)
         ? patchFixtureCall(repo, item, directory, checks, folder, fixture, run)
         : { call: harborCall(harborCommand(), { id: item.id, directory }, folder, {
+          attempts: item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1,
           agent: 'genesis_fixture:FixtureAgent', withheld: host.left_out, timeout: options.timeout ?? 30,
           harness: kit, repo, modules: [path.join(ROOT, 'src/harbor')],
           // A package with steps gives the fixture agent every step and the
@@ -3189,7 +3228,196 @@ export function verifyCandidateRecord(repo, name, run) {
   }
 }
 
+// Actionable diagnostics without echoing project logs or request/reply bytes.
+const verifyHints = {
+  context: 'Use a readable Git worktree with regular, project-local application files.',
+  install: 'Check the lockfile, package manager and registry access in the build.',
+  build: 'Check the build commands and files included in the Docker build context.',
+  start: 'Check the working directory, start command, runtime dependencies and exit status.',
+  reply: 'Return one JSON value on stdout or in the HTTP response.',
+  port: 'The configured local port cannot be bound.',
+  readiness: 'Check the listening port and GET readyPath (expected 2xx) before the readiness deadline.',
+  crash: 'The HTTP server exited. Check that the start command stays in the foreground.',
+  request: 'Check the HTTP method, local path, request format and response size.',
+  response: 'Expected a successful HTTP status and one JSON value.',
+  shape: 'Check the response schema and initialization against the public interface; do not weaken the probe.',
+  services: 'Check the local mock images, health checks, API routes and binding names.',
+  evidence: 'Harbor did not produce a consistent start, reply and reward record.',
+  timeout: 'Check request and process deadlines or increase --timeout in minutes.',
+  stale: 'The verification inputs changed during the probe. Prepare and verify the new inputs.',
+  incomplete: 'The probe did not finish. Check for an active run before retrying.',
+  harbor: 'Check Harbor, Docker Compose and access to the required base images.',
+};
+
+// One ephemeral, unscored task. Use the same Harbor invocation, isolation,
+// timeout and evidence reader as a formal run, before any package or join.
+function verifyRuntime(repo, name, { env, input, defer, timeout, allowEnv }) {
+  const spec = requireSpec(repo, name).id;
+  const prepared = changeRuntime(repo, name);
+  if (!prepared) throw runtimeProblem('runtime_missing', `Run prepare ${name} first.`);
+  const base = { mode: 'verify', change: name, spec, runtime_digest: prepared.digest };
+  if (defer !== undefined) {
+    if (env !== undefined || input !== undefined || timeout !== undefined || allowEnv !== undefined || !deferReasons.includes(defer)) {
+      throw runtimeProblem('runtime_defer_invalid', `Use --defer ${deferReasons.join('|')} without --env, --input or --timeout.`);
+    }
+    ignoreRecords(repo, true);
+    return recordVerification(repo, name, { ...base, status: 'deferred', reason: defer, execution_status: 'not_run' });
+  }
+  if (env !== 'docker') throw runtimeProblem('runtime_environment_required', 'Verify requires explicit local execution with --env docker. No upload or fallback.');
+  timeout ??= 10;
+  if (!(timeout > 0 && Number.isFinite(timeout))) throw runtimeProblem('runtime_timeout_invalid', 'Provide a positive timeout in minutes.');
+  const request = probeInput(repo, input);
+  changeRuntime(repo, name, { check: 'candidate' });
+  const candidate = codeSnapshot(repo).snapshot.digest;
+  if (!candidate) throw runtimeProblem('runtime_candidate_missing', 'Verify requires a Git worktree with a readable candidate.');
+  ignoreRecords(repo, true);
+  const receipt = { ...base, env, candidate, input_file: path.relative(repo, localPath(repo, input)), input_digest: digest(request) };
+  const save = (outcome) => recordVerification(repo, name, { ...receipt, ...outcome });
+  const result = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, probe: request, beforeRun: () => save(runtimeBlocked('incomplete')) });
+  if (result.status === 'blocked') return save(result);
+  if (codeSnapshot(repo).snapshot.digest !== candidate || changeRuntime(repo, name, { check: 'candidate' })?.digest !== prepared.digest
+    || requireSpec(repo, name).id !== spec || probeInput(repo, input) !== request) return save(runtimeBlocked('stale'));
+  const harness = runtimeHarness(repo, prepared);
+  if (result.harness_digest !== harness.digest) return save(runtimeBlocked('stale'));
+  writeHarness(repo, harness);
+  return save(result);
+}
+
+function runtimeBlocked(stage, gaps) {
+  return { status: 'blocked', execution_status: 'blocked', stage, hint: verifyHints[stage],
+    gaps: gaps ?? runtimeProblem(`runtime_${stage}`, `Runtime verification stopped at ${stage}. ${verifyHints[stage]}`).gaps };
+}
+
+// One staged application and launch kit for both kinds of caller. Each case
+// runs in a fresh sandbox. No project module is imported by Harbor on the host.
+export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, probe, cases = [], beforeRun, disposable = false, sourceDigest }) {
+  if (!(timeout > 0 && Number.isFinite(timeout))) throw runtimeProblem('runtime_timeout_invalid', 'Provide a positive timeout in minutes.');
+  if (prepared.runtime.interface.method === 'GET' && [probe, ...cases.map((item) => item.request)].some((text) => !text.trimStart().startsWith('{'))) {
+    throw runtimeProblem('runtime_input_invalid', 'GET requests need a JSON object of query parameters.');
+  }
+  const options = { allowEnv };
+  allowedNames(options);
+  const bindings = runtimeBindings(prepared.runtime);
+  const missing = unboundEnv(prepared.runtime);
+  if (missing.length) return runtimeBlocked('environment', runtimeProblem('runtime_env_unbound',
+    `No bindings for ${missing.join(', ')}. Declare services or named dependencies before verifying.`).gaps);
+  const needed = bindings.filter(({ kind }) => ['env', 'secret'].includes(kind)).map(({ env }) => env);
+  const unavailable = needed.filter((key) => !options.allowEnv?.includes(key) || !process.env[key]);
+  if (unavailable.length) return runtimeBlocked('environment', runtimeProblem('runtime_env_unbound',
+    `Missing or not explicitly allowed: ${unavailable.join(', ')}. Use --allow-env only with permission.`).gaps);
+  let harness;
+  try { harness = runtimeHarness(repo, prepared, { disposable }); } catch (error) {
+    if (error.code === 'dockerignore_missing') return runtimeBlocked('context', error.gaps);
+    throw error;
+  }
+  if (!disposable) checkHarness(repo, harness, { allowMissing: true });
+  const tools = runTools('docker');
+  if (tools.gaps.length) return runtimeBlocked('tools', tools.gaps);
+  const facts = { harbor: tools.harbor, harness_digest: harness.digest, ...(needed.length ? { host_env: needed } : {}) };
+  const scratch = mkdtempSync(path.join(os.tmpdir(), 'edd-verify-'));
+  try {
+    const tree = path.join(scratch, 'source');
+    mkdirSync(tree);
+    try {
+      stageApplication(repo, tree, [dockerignore().add(harness.files['environment/Dockerfile.dockerignore'])]);
+    } catch { return runtimeBlocked('context'); }
+    // A standalone request has no EDD candidate receipt. Identify the exact
+    // staged files, not ignored or private files in the caller's checkout.
+    if (disposable) facts.source_digest = digest(JSON.stringify(listFiles(tree).sort().map((file) => [
+      path.relative(tree, file).split(path.sep).join('/'), statSync(file).mode & 0o111, digest(readFileSync(file)),
+    ])));
+    if (sourceDigest && facts.source_digest !== sourceDigest) return runtimeBlocked('stale');
+    const kit = writeHarness(tree, harness);
+    const run = (id, request, expect) => runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, runtime: prepared.runtime, options, timeout });
+    beforeRun?.();
+    const verified = run('runtime-probe', probe);
+    if (verified.status === 'blocked' || !cases.length) return { ...facts, ...verified };
+    const results = [];
+    for (const [i, item] of cases.entries()) {
+      const outcome = run(`runtime-case-${i + 1}`, item.request, item.expect);
+      if (outcome.status === 'blocked') return { ...facts, ...outcome, blocked_case: item.id, cases: results };
+      results.push({ id: item.id, result: outcome.result, ...(outcome.services ? { services: outcome.services } : {}) });
+    }
+    return { ...facts, status: 'completed', execution_status: 'completed', verification: verified, cases: results,
+      verdict: results.every(({ result }) => result === 'pass') ? 'pass' : 'fail' };
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
+function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, runtime, options, timeout }) {
+  const business = expect !== undefined;
+  const receipt = {};
+  const stop = (stage, gaps) => ({ ...receipt, ...runtimeBlocked(stage, gaps) });
+  const directory = path.join(scratch, id);
+  const item = { id, directory };
+  const services = harness.standins.map(({ name }) => name);
+  const probeChecks = business ? undefined : runtime.probeChecks;
+  const checks = ['start', 'reply', ...(probeChecks ? ['shape'] : []), ...(business ? ['expect'] : []), ...services.map((id) => `service-${id}`)].map((key) => ({ id: key, role: 'gating' }));
+  mkdirSync(path.join(directory, 'environment'), { recursive: true });
+  writeFileSync(path.join(directory, 'task.toml'), taskToml(name, id, business ? 'Evaluate a JSON reply' : 'Verify application startup and one JSON exchange'));
+  writeFileSync(path.join(directory, 'instruction.md'), request);
+  writeFileSync(path.join(directory, 'environment/docker-compose.yaml'), composeText(harness.standins, harness.launch.standin_image, true, false, runtime));
+  for (const id of services) writeJSON(path.join(directory, `environment/standins/${id}.json`), {});
+  writeJSON(path.join(directory, 'tests/checks.json'), { checks, services, cwd: harness.launch.cwd, start: harness.launch.start, input: digest(request).slice(7), http: harness.launch.http, probeChecks, expect });
+  copyFileSync(path.join(ROOT, 'src/harbor/verify_runtime.py'), path.join(directory, 'tests/verify_runtime.py'));
+  writeFileSync(path.join(directory, 'tests/test.sh'), '#!/bin/sh\nexec python3 -I "$(dirname "$0")/verify_runtime.py"\n', { mode: 0o755 });
+  const host = hostEnvironment(tree, [item], options);
+  const gaps = hostGaps(host, 'Local runtime task');
+  if (gaps.length) return stop('environment', gaps);
+  const call = harborCall(harborCommand(), item, path.join(scratch, `result-${id}`), { backend: 'docker', repo: tree, harness: kit, agent: runtimeAgent, timeout,
+    withheld: [...host.left_out, 'GENESIS_EDD_RUNTIME_AGENT_KEY'] });
+  const [ended] = runCalls([call], 1, 'verify');
+  if (ended.timed_out) return stop('timeout');
+  const result = readCase(call, item, checks, ended);
+  const [attempt] = result.attempts;
+  if (ended.status !== 0 || result.execution.status !== 'completed' || result.attempts.length !== 1) {
+    const reason = result.execution.reason ?? '';
+    if (reason.includes('runtime: program or recorder could not start')) return stop('start');
+    const http = reason.match(/runtime: http (port|start|crash|readiness|request|timeout|evidence)\b/);
+    if (http) return stop(http[1]);
+    if ((services.length || runtime.dependencies?.length) && /unhealthy|dependency failed to start/i.test(reason)) return stop('services');
+    const stage = /(?:ERROR\s+)?\[[^\]\n]*runtime-(install|build)\s+\d+\/\d+\]\s+RUN\b/ig;
+    const failed = [...reason.matchAll(stage)].at(-1)?.[1]?.toLowerCase();
+    return stop(failed ?? 'harbor');
+  }
+  if (services.length) {
+    // Keep only the verifier's closed vocabulary. Neither provider ledgers
+    // nor arbitrary Harbor evidence belong in a verification receipt.
+    receipt.services = {};
+    const gaps = [];
+    for (const id of services) {
+      const row = result.results.find((r) => r.id === `service-${id}`);
+      const ok = row?.result === 'pass' && ['ready', 'observed'].includes(row.evidence);
+      const failure = row?.result === 'fail' && ['auth', 'route', 'provider'].includes(row.evidence) ? row.evidence : 'evidence';
+      receipt.services[id] = ok ? row.evidence : failure;
+      if (!ok) gaps.push(...runtimeProblem(`runtime_service_${failure}`, `${id}: ${failure}. ${verifyHints.services}`).gaps);
+    }
+    if (gaps.length) return stop('services', gaps);
+  }
+  if (attempt.results.start === 'fail') return stop('start');
+  if (attempt.results.reply === 'fail') return stop(harness.launch.http ? 'response' : 'reply');
+  if (attempt.results.start !== 'pass' || attempt.results.reply !== 'pass') return stop('evidence');
+  if (probeChecks) {
+    if (attempt.results.shape === 'fail') {
+      const evidence = result.results.find((r) => r.id === 'shape')?.evidence;
+      const failure = /^(missing|type|present|not_ready):([0-9]{1,2})$/.exec(evidence);
+      if (failure) receipt.diagnostic = { rule: failure[1], index: Number(failure[2]) };
+      return stop('shape');
+    }
+    if (attempt.results.shape !== 'pass') return stop('evidence');
+    const unused = probeChecks.observed?.filter((id) => receipt.services?.[id] !== 'observed');
+    if (unused?.length) return stop('services', runtimeProblem('runtime_service_unused', `No probe traffic for ${unused.join(', ')}. Check the bindings and request.`).gaps);
+  }
+  if (business) {
+    const result = attempt.results.expect;
+    if (!['pass', 'fail'].includes(result) || attempt.reward !== Number(result === 'pass')) return stop('evidence');
+    return { ...receipt, result };
+  }
+  if (attempt.reward !== 1) return stop('evidence');
+  return { ...receipt, status: 'verified', execution_status: 'completed' };
+}
+
 export function startRun(repo, name, options = {}) {
+  if (options.mode === 'verify') return verifyRuntime(repo, name, options);
   const held = [];
   let lock;
   try {
@@ -3400,6 +3628,8 @@ function recordRun(repo, name, options, held, joined = null) {
       message: `This change is held to the light tier, where a line the change fixes is proved able to fail by its real failure before the change, so an existing project records a baseline that runs, not --unavailable ${options.unavailable}. An unavailable baseline is allowed in the full tier, which the user can confirm with \`eval confirm --tier full\`.` }]);
   }
   const spec = { id: name, sha256: evals.spec };
+  const prepared = changeRuntime(repo, name, { check: options.atStart || options.unavailable ? null : 'candidate' });
+  if (joined && joined.runtime !== prepared?.digest) throw new Error('The joined runtime changed before the run started.');
   const all = readRuns(runs);
   const earlier = all.filter((run) => run.spec_snapshot?.sha256 === spec.sha256);
   const usable = earlier.filter(usableRun);
@@ -3486,7 +3716,7 @@ function recordRun(repo, name, options, held, joined = null) {
         plan: { attempts: fixed.attempts ?? null, agent: planAgent, model: fixed.model ?? null, tier },
         message: `A loop runs for this Spec export, and its run plan is fixed by its checks confirmation: ${confirmedPlan(fixed)}${tier === 'light' ? ', light tier' : ''}. This run gives ${differs.map((entry) => `${entry.key} ${entry.given}`).join(', ')}. Another plan is the user's decision, recorded with \`eval confirm\`, and a confirmation of another plan ends the loop.` }]);
     }
-    if (options.attempts !== undefined && tier === 'light') planWarnings.push(`In the light tier every package runs once, so --attempts ${options.attempts} changes nothing.`);
+    if (options.attempts !== undefined && tier === 'light') planWarnings.push(`In the light tier ${sealedSchedule(evals.cases)}, so --attempts ${options.attempts} changes nothing.`);
   }
   // A head run or a trial of a loop that ended, that a stop holds for, or
   // whose budget is used up is refused before any folder, Docker or Harbor.
@@ -3758,7 +3988,8 @@ function recordRun(repo, name, options, held, joined = null) {
       planWarnings.push(`This baseline takes ${and(taken.map((entry) => entry.text))} from ${from}. The user's checks confirmation does not cover the packages as they are, so the baseline records them as its own.`);
     }
     if (options.attempts !== undefined && !needs.live.length) {
-      planWarnings.push(`No package declares a live dependency, so every package runs once. The baseline keeps --attempts ${options.attempts} for a package that declares one later.`);
+      const fixed = sealedSchedule(ready, model);
+      planWarnings.push(`No package declares a live dependency, so ${fixed}. The baseline keeps --attempts ${options.attempts} for a package that declares one later.`);
     }
     if (needs.undeclared.length) {
       planWarnings.push(`${declare(needs.undeclared)} no live dependency although the agent runs with model ${model}, so ${they(needs.undeclared)} ${needs.undeclared.length === 1 ? 'runs' : 'run'} once.`);
@@ -3910,6 +4141,7 @@ function recordRun(repo, name, options, held, joined = null) {
     }
   }
   const rebuilt = options.atStart ? rebuildStart(repo, name, pin, held) : null;
+  if (rebuilt && prepared) changeRuntime(repo, name, { check: 'candidate', source: rebuilt.tree });
   // A package builds from the rebuilt code with the kit as it is now.
   if (rebuilt) overlayCurrent(repo, rebuilt.tree);
   // The code this run executes: the rebuilt start code, whose snapshot is the
@@ -4387,6 +4619,7 @@ function recordRun(repo, name, options, held, joined = null) {
     started_at: started.toISOString(), finished_at: finished.toISOString(),
     execution_status: status, verdict: null,
     code_version: code.version, spec_snapshot: spec,
+    ...(prepared ? { runtime_digest: prepared.digest } : {}),
     code_changed_during_run: moved,
     // The packages after whose run the code differed from the run's start.
     ...(moved ? { code_changed_during: codeMoves } : {}),
@@ -4620,6 +4853,7 @@ function recordRun(repo, name, options, held, joined = null) {
   };
   return {
     ...(parallel ? { parallel, disposition: parallelDisposition(record) } : {}),
+    ...(prepared ? { runtime_digest: prepared.digest } : {}),
     run_id: runId, directory, side, ...(cloud ? { backend } : {}), scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
     // A run of the affected packages says in one fixed sentence how much of
     // the change it ran: of every package of the change, those it left out

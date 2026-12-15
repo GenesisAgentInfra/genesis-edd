@@ -8,12 +8,16 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertOutsideRepo, initProject, projectRoot } from './project.js';
 import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
+import { prepareProject } from './prepare.js';
+import { hostProposal, inspectProject } from './runtime-host.js';
+import { intake } from './intake.js';
+import { mockCatalog } from './mock-catalog.js';
 import { localCatalog } from './catalog.js';
 import { cloudCatalog } from './capabilities.js';
 import { inspectEnvironment } from './eval-environment.js';
 import { auditJourney } from './journey-audit.js';
 import { inspectObservedSubject } from './observed-subject.js';
-import { designJourney, kitDirectory, lintPart, newEval, rebindEval, syncEval, syncPart, validateEval } from './eval.js';
+import { designJourney, kitDirectory, lintPart, newEval, rebindEval, requireSpec, syncEval, syncPart, validateEval } from './eval.js';
 import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
 import { combineReview, planEval } from './plan.js';
 import { confirmEval, reviewEval } from './confirm.js';
@@ -59,6 +63,26 @@ Project
       told yet. Whatever becomes of that, init itself is done.
   The CLI refuses to work on a project that holds its own installation
   (runtime_inside_project): install it outside the project it judges.
+  catalog [SERVICE]
+      Show offline mock capabilities and default binding names. Extend the
+      bundled catalog with GENESIS_EDD_CATALOG_DIR (absolute directory).
+  intake FILE [--mode prepare|verify|eval] [--env docker] [--timeout MINUTES] [--allow-env NAME[,NAME]]
+      [--agent managed [--share FILE]...]
+      Read a local request without an EDD project. Default: prepare only.
+      Verify and eval require explicit Docker execution. No cloud fallback.
+      Only --agent managed sends the index and selected file excerpts to a
+      configured model endpoint. It cannot be combined with --allow-env.
+  inspect [NAME]
+      Read the local Runtime Agent brief and evidence index. No scripts or uploads.
+  prepare [NAME] [--runtime FILE | --proposal FILE] [--node-version VERSION] [--service ID]...
+          [--interface stdin-json] [--harness | --refresh] [--dry-run]
+      Resolve a local runtime contract from Node/Python metadata and/or a JSON
+      declaration. No scripts, installs or remote calls. With NAME, also
+      attach a snapshot to the exported change. --harness also renders the
+      CLI or HTTP JSON kit. --refresh updates unchanged generated files.
+      --dry-run previews the changes without writing anything. --proposal
+      always previews; only run verify NAME --proposal FILE can save it.
+      needs_input prints missing fields and conflicts and exits 1.
 
 Spec
   spec new NAME [--mode new|existing] [--map PATH] [--adopt]
@@ -121,10 +145,11 @@ Spec
 
 Parallel eval path for new projects
   parallel start NAME
-      Returns two independent host dispatches against the same frozen Spec.
+      Returns two dispatches with the same frozen Spec and prepared runtime.
+      Use each dispatch's submit arguments, including --runtime when present.
       Start the implementation and eval author in separate workspaces together.
-  parallel candidate NAME --spec SHA [--replaces SHA]
-  parallel seal NAME --spec SHA [--replaces SHA]
+  parallel candidate NAME --spec SHA [--runtime SHA] [--replaces SHA]
+  parallel seal NAME --spec SHA [--runtime SHA] [--replaces SHA]
       Publish the candidate or reviewed native eval package from either branch.
       When both receipts are current, the coordinator offers local and hosted execution and waits for the selected backend.
   run start NAME --retry-after RUN --approved-by NAME --ref REF
@@ -200,6 +225,9 @@ Eval packages
       Binds packages to the current export when their requirement and
       scenario read the same, and lists the stale ones. Exits 1 when one is
       stale.
+  eval rebind NAME --runtime SHA
+      Bind packages to a reviewed runtime without rewriting their environments.
+      The changed packages need fresh proofs.
   eval lint-part NAME --part N|world
       Read-only validation of a shared journey author’s part before merge.
   eval sync NAME [--case ID]... [--part N]
@@ -217,14 +245,16 @@ Eval packages
       when the package has no author fixture. Running it again changes
       nothing. Exits 1 when a part or a recipe has a problem (problems):
       that part is left out of the merge, and the others merge, unless the
-      problem belongs to no one part. --part N prints instead what it found
+      problem belongs to no one part. Also exits 1 for an unverified generated
+      fixture or a stable_count_conflict in the merged rules. --part N prints
+      instead what it found
       of parts/N.json alone: ok, its problems, the rule_problems of its rules,
       its checks under unsatisfied or waiting, package_unsatisfied and
       other_parts_with_problems; it exits 1 when that part is not ok.
   eval plan NAME [--group-size N]
-      Copies the shipped stand-in config of each service the Spec's EVIDENCE
-      names into the kit's standins/ when the kit has none (kit_copied; one
-      the library lacks too is kit_missing). Then, unless a service is
+      Uses the prepared services and bindings. For a legacy kit, copies
+      missing stand-in configs named by the Spec's EVIDENCE into standins/
+      (kit_copied; one the library lacks too is kit_missing). Unless a service is
       missing or two kit configs share an address variable (errors, exit 1),
       writes each package's environment/docker-compose.yaml from the kit's
       stand-in configs and harness.json standin_image (one it did not write
@@ -328,6 +358,11 @@ Confirmation
       rest of the result; --full echoes the whole record (confirmation).
 
 Runs
+  run verify NAME --env docker --input FILE [--timeout MINUTES] [--allow-env NAME[,NAME]]
+  run verify NAME --env docker --proposal FILE [--refresh] [--timeout MINUTES] [--allow-env NAME[,NAME]]
+  run verify NAME --defer needs-standins|no-safe-input|custom-runtime
+      Check one safe synthetic request against the prepared CLI or HTTP app
+      and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
   run start NAME [--env docker|instabox|daytona]
                  [--model-provider openai|anthropic --model-source environment|keychain|shared-keychain] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
@@ -579,8 +614,8 @@ Genesis Map is a separate tool, installed beside Genesis EDD and optional.
 const OPTIONS = {
   parallel: {
     start: {}, status: {},
-    candidate: { spec: { type: 'string' }, replaces: { type: 'string' } },
-    seal: { spec: { type: 'string' }, replaces: { type: 'string' } },
+    candidate: { spec: { type: 'string' }, runtime: { type: 'string' }, replaces: { type: 'string' } },
+    seal: { spec: { type: 'string' }, runtime: { type: 'string' }, replaces: { type: 'string' } },
   },
   spec: {
     new: { mode: { type: 'string' }, map: { type: 'string' }, adopt: { type: 'boolean' }, base: { type: 'string' }, 'base-by': { type: 'string' }, 'base-ref': { type: 'string' } },
@@ -596,7 +631,7 @@ const OPTIONS = {
     environment: { draft: { type: 'boolean' }, env: { type: 'string' }, replay: { type: 'string' },
       origin: { type: 'string' }, cache: { type: 'string' } },
     new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' }, 'case-file': { type: 'string' }, 'case-brief': { type: 'boolean' }, preflight: { type: 'boolean' }, cloud: { type: 'boolean' } },
-    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: {},
+    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: { runtime: { type: 'string' } },
     'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
     plan: { 'group-size': { type: 'string' } },
@@ -610,6 +645,7 @@ const OPTIONS = {
     },
   },
   run: {
+    verify: { env: { type: 'string' }, proposal: { type: 'string' }, refresh: { type: 'boolean' }, input: { type: 'string' }, timeout: { type: 'string' }, defer: { type: 'string' }, 'allow-env': { type: 'string' } },
     start: {
       env: { type: 'string' }, 'browser-origin': { type: 'string' },
       'model-provider': { type: 'string' }, 'model-source': { type: 'string' },
@@ -781,7 +817,7 @@ export function main(given) {
     : given[0]?.startsWith('--repo=') ? [...given.slice(1), given[0]] : given;
   const result = dispatch(argv);
   const [command] = argv;
-  if (command === 'map' || command === 'init' || command === '--version' || process.exitCode) return result;
+  if (['map', 'init', 'prepare', 'inspect', 'catalog', 'intake', '--version'].includes(command) || process.exitCode) return result;
   if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
   if (result.must_show !== undefined && (result.must_show === null || typeof result.must_show !== 'object' || Array.isArray(result.must_show))) return result;
   const notice = takeMapNotice();
@@ -869,7 +905,49 @@ function dispatch(argv) {
     if (!action || action.startsWith('-')) throw new Error(`${command} NAME reads the workflow status of a change, and takes its name.`);
     return status(argv.slice(2), command, action);
   }
-  if (command === 'prepare') throw new Error('prepare is planned and not implemented.');
+  if (command === 'catalog') {
+    const { positionals } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: { repo: { type: 'string' } } });
+    if (positionals.length > 1) throw new Error('catalog takes at most one service id.');
+    return mockCatalog(positionals.length ? positionals : undefined);
+  }
+  if (command === 'inspect') {
+    const { values, positionals } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: { repo: { type: 'string' } } });
+    if (positionals.length > 1) throw new Error('inspect takes at most one change name.');
+    return inspectProject(projectOf(values.repo), positionals[0]);
+  }
+  if (command === 'intake') {
+    const { values, positionals } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: {
+      agent: { type: 'string' }, share: { type: 'string', multiple: true }, repo: { type: 'string' }, mode: { type: 'string' }, env: { type: 'string' }, timeout: { type: 'string' }, 'allow-env': { type: 'string' },
+    } });
+    if (positionals.length !== 1) throw new Error('intake requires one request file relative to --repo.');
+    const result = intake(projectRoot(values.repo ?? '.'), positionals[0], { mode: values.mode, env: values.env,
+      timeout: number(values.timeout), allowEnv: values['allow-env'], agent: values.agent, share: values.share });
+    const finish = (outcome) => {
+      if (['needs_input', 'blocked'].includes(outcome.status) || outcome.verdict === 'fail') process.exitCode = 1;
+      return outcome;
+    };
+    return values.agent ? result.then(finish) : finish(result);
+  }
+  if (command === 'prepare') {
+    const { values, positionals } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: {
+      repo: { type: 'string' }, runtime: { type: 'string' }, proposal: { type: 'string' }, 'node-version': { type: 'string' },
+      interface: { type: 'string' }, service: { type: 'string', multiple: true }, harness: { type: 'boolean' }, refresh: { type: 'boolean' }, 'dry-run': { type: 'boolean' },
+    } });
+    if (positionals.length > 1) throw new Error('prepare takes at most one change name.');
+    const repo = projectOf(values.repo);
+    const [change] = positionals;
+    if (values.proposal !== undefined) {
+      if (!change || ['runtime', 'node-version', 'interface', 'service'].some((key) => key in values)) throw new Error('Use prepare NAME --proposal FILE without runtime overrides.');
+      const result = hostProposal(repo, change, values.proposal, { harness: values.harness, refresh: values.refresh });
+      if (result.status === 'needs_input') process.exitCode = 1;
+      return result;
+    }
+    const result = prepareProject(repo, { name: change, handoff: change === undefined ? null : requireSpec(repo, change),
+      runtime: values.runtime, nodeVersion: values['node-version'], protocol: values.interface,
+      services: values.service, harness: values.harness, refresh: values.refresh, dryRun: values['dry-run'] });
+    if (result.status === 'needs_input') process.exitCode = 1;
+    return result;
+  }
   const init = command === 'init';
   const group = OPTIONS[command];
   if (!init && (!group || !Object.hasOwn(group, action ?? '') || !name || name.startsWith('-'))) {
@@ -967,7 +1045,7 @@ function dispatch(argv) {
       return { ...(values.full ? result : shortConfirm(result)), next_run: runEnvironmentChoice() };
     }
     if (action === 'rebind') {
-      const result = rebindEval(repo, name);
+      const result = rebindEval(repo, name, values.runtime);
       if (result.stale?.length) process.exitCode = 1;
       return result;
     }
@@ -979,7 +1057,8 @@ function dispatch(argv) {
     if (action === 'sync') {
       const result = syncEval(repo, name, { cases: values.case });
       if (values.part === undefined) {
-        if (result.problems.length) process.exitCode = 1;
+        if (result.problems.length || result.generated.some((fixture) => fixture.unverified)
+            || result.merged.some((item) => item.rule_problems.some((problem) => problem.code === 'stable_count_conflict'))) process.exitCode = 1;
         return result;
       }
       const part = syncPart(repo, name, result, values.part);
@@ -1003,6 +1082,18 @@ function dispatch(argv) {
   }
 
   if (command === 'run') {
+    if (action === 'verify') {
+      if (values.proposal !== undefined) {
+        if ('input' in values || 'defer' in values) throw new Error('Use --proposal instead of --input or --defer.');
+        const result = hostProposal(repo, name, values.proposal, { verify: true, env: values.env, refresh: values.refresh, timeout, allowEnv: values['allow-env'] });
+        if (result.status !== 'verified') process.exitCode = 1;
+        return result;
+      }
+      if (values.refresh) throw new Error('--refresh requires --proposal.');
+      const result = startRun(repo, name, { mode: 'verify', env: values.env, input: values.input, defer: values.defer, timeout, allowEnv: values['allow-env'] });
+      if (result.status === 'blocked') process.exitCode = 1;
+      return result;
+    }
     if (action === 'list') return listRuns(repo, name, { side: values.side });
     if (action === 'show') return showRun(repo, name, { run: values.run });
     if (action === 'compare') return compareRuns(repo, name, { run: values.run, against: values.against });

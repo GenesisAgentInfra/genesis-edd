@@ -15,6 +15,8 @@ import { HEAD_RUN_SITUATIONS, baselinePackagesDiffer, baselinePlanDiffers, loopI
 import { readDecisions } from './records.js';
 import { directFacts } from './direct.js';
 import { parallelActive, parallelStatus, previouslyParallel } from './parallel.js';
+import { changeRuntime, needsPreparation, requiresPreparation } from './prepare.js';
+import { deferReasons, verificationStatus } from './runtime-receipt.js';
 import { mapFacts as mapToolFacts } from './maptool.js';
 import { continuationSuggestion, workflowContinuation } from './continuation.js';
 
@@ -241,6 +243,15 @@ export function workflowStatus(repo, name, backend = 'docker') {
     }
   }
   const cases = evals?.cases ?? [];
+  let prepared, verification;
+  if (handoff && records && !directRunning && !directDone) {
+    try {
+      prepared = changeRuntime(repo, name);
+      verification = verificationStatus(repo, name, handoff.id, prepared, code.digest);
+    } catch (error) { packageGaps.push(...thrown(error, 'kit')); }
+  }
+  const needsVerify = !cases.length && prepared?.verifyBeforeAuthoring && !['verified', 'deferred'].includes(verification?.status);
+  const verify = cmd('run', 'verify', '--env', 'docker', '--input', '<safe-request.json>');
   const caseGaps = (code) => (evals?.gaps ?? []).filter((gap) => gap.code === code).map((gap) => gap.case).filter(Boolean);
   if (evals) packageGaps.push(...evals.gaps.filter((gap) => gap.layer !== 'spec' || gap.case).map(clean));
   const unnamed = exists && evals ? unnamedPackages(repo, name) : [];
@@ -369,7 +380,8 @@ export function workflowStatus(repo, name, backend = 'docker') {
   }
   if (exists && evals) {
     if (handoff && unpackaged.length) {
-      action(author, { satisfies: [], effect: ordered ? null : editingEndsLoop ? 'ends_loop' : null, scenarios: unpackaged.length });
+      action(author, { satisfies: [], effect: ordered ? null : editingEndsLoop ? 'ends_loop' : null, scenarios: unpackaged.length,
+        blocked_by: needsVerify ? ['runtime_verification_required'] : !cases.length && requiresPreparation(repo, name) ? ['runtime_missing'] : [] });
     }
     if (!handoff && draft?.valid && (!ordered || draft.ready_for_export)) action([...author, '--draft'], { satisfies: [], note: 'packages bound to a draft can be validated and proved, not confirmed, baselined or run' });
     if (handoff && (packages.stale.length || packages.draft_bound.length)) {
@@ -556,7 +568,16 @@ export function workflowStatus(repo, name, backend = 'docker') {
     && !runs.some((run) => run.spec_snapshot?.sha256 === handoff.id) && previouslyParallel(repo, name, handoff.id);
   if (redispatch) action(cmd('parallel', 'start'), { note: 'Dispatch both roles again using the updated Spec.' });
   const pathOpen = Boolean(handoff) && !redispatch && !parallel && !running && !directRunning && !latest && !cases.length;
+  const needsRuntime = pathOpen && needsPreparation(repo, name);
   if (pathOpen) {
+    if (needsRuntime) {
+      action(cmd('inspect'), { note: 'Use the prepare skill to review the entry point and propose a runtime before authoring evals.', needed: false });
+      action(cmd('prepare'), { note: 'Preview the reviewed proposal with --proposal FILE --dry-run, or supply an explicit declaration.', needed: false });
+    }
+    if (needsVerify) {
+      action(verify, { by: 'user', needs: ['approval for local Docker execution and a safe synthetic request'], needed: false });
+      action(cmd('run', 'verify', '--defer', `<${deferReasons.join('|')}>`), { note: 'Record why the runtime remains unverified. Runs nothing.', needed: false });
+    }
     if (parallelEligible) action(cmd('parallel', 'start'), { note: 'Dispatch implementation and write-eval against this Spec concurrently.' });
     action([...cmd('loop', 'start'), '--direct', '--by', '<user>', '--ref', '<where they said so>', '--runner', '<name>=["program", "arg", "{report}"]'], {
       by: 'user', satisfies: ['direct_tests_by_cli', 'direct_seen_failing', 'user_accepts'],
@@ -637,7 +658,8 @@ export function workflowStatus(repo, name, backend = 'docker') {
     why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in the selected environment).',
     options: [
       { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
-      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: parallelEligible ? cmd('parallel', 'start') : author }] : []),
+      ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: needsRuntime ? cmd(parallelEligible ? 'prepare' : 'inspect') : parallelEligible ? cmd('parallel', 'start') : needsVerify ? verify : author,
+        ...(needsVerify ? { needs: 'separate local execution approval and safe JSON input, or an explicit deferral' } : {}) }] : []),
     ],
   } : null;
   const directSuggestion = directRunning ? (direct.budget.left === 0
@@ -651,6 +673,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
         ...(preferred.host_env ? { host_env: preferred.host_env } : {}) });
 
   const layers = { spec, packages, confirmation, baseline, loop, ledger, direct, machine };
+  if (verification) layers.runtime = { digest: prepared.digest, verification };
   const seen = new Set();
   const gaps = [...specGaps, ...packageGaps, ...confirmationGaps, ...baselineGaps, ...loopGaps, ...ledgerGaps, ...machineGaps].map(clean).filter((gap) => {
     const key = `${gap?.code}\n${gap?.case ?? ''}\n${gap?.message ?? ''}`;
@@ -663,12 +686,15 @@ export function workflowStatus(repo, name, backend = 'docker') {
     if (!running && !lock && !directRunning && !directDone) {
       const branches = [];
       const propose = (command, why) => branches.push({ command, why });
-      if (parallel.state === 'authoring') {
+      if (parallel.state === 'runtime_changed') {
+        propose(cmd('parallel', 'start'), 'The runtime changed. Dispatch both roles with the updated launch contract.');
+      } else if (parallel.state === 'authoring') {
         for (const [branch, submit] of [['candidate', 'candidate'], ['eval', 'seal']]) {
           const receipt = parallel[branch];
           if (receipt.state === 'ready') continue;
           const change = receipt.state === 'changed' ? ['--replaces', receipt.digest] : [];
-          propose([...cmd('parallel', submit), '--spec', parallel.spec, ...change], `Role ${receipt.role} publishes the ${branch} when ready.`);
+          const runtime = parallel.runtime_digest ? ['--runtime', parallel.runtime_digest] : [];
+          propose([...cmd('parallel', submit), '--spec', parallel.spec, ...runtime, ...change], `Role ${receipt.role} publishes the ${branch} when ready.`);
         }
       } else if (parallel.state === 'ready_to_run' || parallel.state === 'blocked') {
         propose(cmd('run', 'start'), parallel.state === 'blocked' ? 'Restore the blocked dependency before retrying.' : 'Both branches are ready. B runs the sealed eval on the candidate.');
@@ -713,7 +739,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
     if (parallelEligible) {
       // The coordinator still starts both workers. Only B gets design guidance.
       design.evaluator = { role: 'B', command, note };
-    } else {
+    } else if (!needsVerify && !requiresPreparation(repo, name)) {
       evalOption.command = command;
       const authoring = actions.find((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new');
       authoring.command = command;
