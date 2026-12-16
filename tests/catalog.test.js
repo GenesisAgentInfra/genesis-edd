@@ -75,6 +75,8 @@ test('library services are discoverable without a project and carry no synthetic
   assert.ok(services.slack.operations.includes('post_message'));
   assert.ok(services.slack.routes.includes('POST /chat.postMessage'));
   assert.ok(services.notion.operations.includes('set_option'));
+  assert.ok(services.resend.operations.includes('send_email'));
+  assert.ok(services.resend.routes.includes('POST /emails'));
   assert.deepEqual(services.slack.events, []);
   assert.deepEqual(services.slack.evidence, ['requests', 'state']);
   assert.deepEqual(services.notion.compatible_client_routes_sha256, []);
