@@ -16,4 +16,4 @@ test -s "$destination/services/runner/journey_audit.py"
 # install. Keep the CLI at the same depth so its own imports still resolve.
 mv "$destination/bin" "$destination/cli"
 find "$destination" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.json' -o -name '*.md' \) \
-  -exec perl -pi -e 's{\bbin/genesis-edd\.js\b}{cli/genesis-edd.js}g' {} +
+  -exec perl -pi -e 's{\bbin/(genesis-edd(?:-evaluate|-twin)?\.js)\b}{cli/$1}g' {} +

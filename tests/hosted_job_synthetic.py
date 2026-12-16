@@ -1,0 +1,474 @@
+"""Offline synthetic Cloud client tests; these are not real cloud acceptance."""
+import base64
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('hosted_client', ROOT/'src/hosted_client.py')
+client = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(client)
+VECTOR = json.loads((ROOT/'tests/fixtures/cloud-job-protocol-v1.json').read_text())
+PAYLOAD = base64.b64decode(VECTOR['request']['body_base64'])
+BINDINGS = json.loads(VECTOR['request']['headers']['X-Genesis-Service-Bindings'])
+JOB = '1'*32
+RUNNER = ('https://synthetic.invalid', 'synthetic-ticket-never-uploaded')
+
+
+def options(mode='eval'):
+    return dict(mode=mode, source='cloud', runtime='instabox', service_bindings=copy.deepcopy(BINDINGS), upload_authorized=True)
+
+
+def status(mode='eval', **changes):
+    row = dict(job=JOB, mode=mode, source='cloud', runtime='instabox', input_sha256=hashlib.sha256(PAYLOAD).hexdigest(),
+               service_bindings=copy.deepcopy(BINDINGS), stage='complete', error=None, audit={})
+    row.update(changes)
+    return row
+
+
+def vm_receipt(mode='eval', **changes):
+    value = {k: status(mode)[k] for k in ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings')}
+    value.update(runtime_ready=mode == 'check', eval_count=0 if mode == 'check' else 1)
+    if mode == 'check':
+        value['check_steps'] = copy.deepcopy(VECTOR['vm_receipt_example']['check_steps'])
+    else:
+        value['harbor_exit'] = 0
+    value.update(changes)
+    return seal(value)
+
+
+def payload_digest(files):
+    manifest = [dict(path=name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                for name, data in sorted(files.items())]
+    raw = json.dumps(manifest, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def seal(value, files=None):
+    value = {k:v for k,v in value.items() if k != 'result_sha256'}
+    return dict(value, result_sha256=payload_digest(files or {}))
+
+
+def artifact(receipt, files=None, name='instabox.json', duplicate=False, raw_receipt=None):
+    files = files or {}
+    output = io.BytesIO()
+    receipt_raw = json.dumps(receipt, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode() if raw_receipt is None else raw_receipt
+    with client.tarfile.open(fileobj=output, mode='w:gz') as tar:
+        entries = [(name, receipt_raw)]
+        if duplicate:
+            entries += entries
+        entries += list(files.items())
+        for entry_name, entry_data in entries:
+            member = client.tarfile.TarInfo(entry_name)
+            member.size = len(entry_data)
+            tar.addfile(member, io.BytesIO(entry_data))
+    data = output.getvalue()
+    audit = dict(result_sha256=hashlib.sha256(data).hexdigest(), vm_receipt_sha256=hashlib.sha256(receipt_raw).hexdigest(),
+                 receipt_path='instabox.json', machine_deleted=True, cleanup_verified=True, eval_count=receipt.get('eval_count'),
+                 runtime_ready=receipt.get('runtime_ready'))
+    if 'check_steps' in receipt:
+        audit['check_steps'] = receipt['check_steps']
+    return data, status(receipt.get('mode', 'eval'), audit=audit)
+
+
+class ClientTests(unittest.TestCase):
+    def test_distinct_harbor_job_roots_for_isolated_attempts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            for n in (1, 2, 2):
+                staged = logs/'staged'
+                trial = staged/('trial-'+str(n))
+                trial.mkdir(parents=True)
+                (trial/'result.json').write_text('trial '+str(n))
+                (staged/'result.json').write_text('job '+str(n))
+                target = logs/('attempt-'+str(n))
+                client.publish_cloud_attempt(staged, logs, target, 2)
+                self.assertEqual((target/'harbor-job/result.json').read_text(), 'job '+str(n))
+            self.assertEqual(sorted(p.name for p in (logs/'harbor').iterdir()), ['trial-1','trial-2'])
+            (staged/'result.json').write_text('different')
+            with self.assertRaises(client.CloudJobBlocked):
+                client.publish_cloud_attempt(staged, logs, target, 2)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.target = Path(self.temp.name)/'attempt'
+
+    def run_job(self, send, opts=None, payload=PAYLOAD, runner=RUNNER):
+        return client.cloud_job(payload, opts or options(), self.target, services=['gitlab'], runner=runner, send=send, pause=lambda _: None)
+
+    def test_fixture_and_all_modes_use_the_same_bound_headers(self):
+        self.assertEqual(hashlib.sha256(PAYLOAD).hexdigest(), VECTOR['request']['input_sha256'])
+        for mode in ('verify', 'check', 'eval'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                self.target = Path(folder)
+                calls = []
+                def send(method, route, body=None, **kwargs):
+                    calls.append((method, route, body, kwargs))
+                    return {'job': JOB} if method == 'POST' else status(mode)
+                self.assertEqual(self.run_job(send, options(mode))['mode'], mode)
+                self.assertEqual([x[:2] for x in calls], [('POST', '/v1/jobs'), ('GET', '/v1/jobs/'+JOB)])
+                headers = calls[0][3]['metadata']
+                self.assertEqual(headers['X-Genesis-Mode'], mode)
+                self.assertEqual(headers['X-Genesis-Source'], 'cloud')
+                self.assertEqual(headers['X-Genesis-Runtime'], 'instabox')
+                self.assertEqual(json.loads(headers['X-Genesis-Service-Bindings']), BINDINGS)
+                self.assertEqual(calls[0][2], PAYLOAD)
+
+    def test_lost_post_reply_persists_unknown_and_cannot_post_again(self):
+        calls = []
+        def send(*args, **kwargs):
+            calls.append(args[:2])
+            raise TimeoutError('private provider diagnostics')
+        for _ in range(2):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown'):
+                self.run_job(send)
+        self.assertEqual(calls, [('POST', '/v1/jobs')])
+        raw = (self.target/'job.json').read_text()
+        self.assertEqual(json.loads(raw)['state'], 'outcome_unknown')
+        self.assertNotIn(RUNNER[1], raw)
+        self.assertNotIn('private provider diagnostics', raw)
+        self.assertNotIn(VECTOR['request']['body_base64'], raw)
+
+    def test_crash_before_post_stays_unknown(self):
+        original = client.save_cloud_state
+        def crash(file, row):
+            original(file, row)
+            raise KeyboardInterrupt()
+        with patch.object(client, 'save_cloud_state', side_effect=crash), self.assertRaises(KeyboardInterrupt):
+            self.run_job(lambda *a, **k: self.fail('no POST before durable state'))
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown'):
+            self.run_job(lambda *a, **k: self.fail('no POST after uncertain crash'))
+
+    def test_known_id_after_disconnect_resumes_only_get_even_after_complete(self):
+        calls = []
+        def first(method, route, *args, **kwargs):
+            calls.append((method, route))
+            if method == 'POST':
+                return {'job': JOB}
+            raise ConnectionResetError()
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'status_unavailable'):
+            self.run_job(first)
+        def resume(method, route, *args, **kwargs):
+            calls.append((method, route))
+            return status()
+        self.run_job(resume)
+        self.run_job(resume)
+        self.assertEqual([x[0] for x in calls], ['POST', 'GET', 'GET', 'GET'])
+        self.assertEqual(json.loads((self.target/'job.json').read_text())['job'], JOB)
+
+    def test_payload_free_resume_requires_known_job_and_exact_input_identity(self):
+        opts = dict(options(), input_sha256=hashlib.sha256(PAYLOAD).hexdigest())
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'known_job_required'):
+            client.cloud_job(None, opts, self.target, runner=RUNNER, send=lambda *a, **k: self.fail('resume never posts'))
+        self.run_job(lambda method, *a, **k: {'job': JOB} if method == 'POST' else status())
+        calls = []
+        def send(method, route, *a, **k):
+            calls.append((method, route))
+            return status()
+        client.cloud_job(None, opts, self.target, runner=RUNNER, send=send)
+        self.assertEqual(calls, [('GET', '/v1/jobs/'+JOB)])
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'job_binding_mismatch'):
+            client.cloud_job(None, dict(opts, input_sha256='f'*64), self.target, runner=RUNNER, send=send)
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'job_binding_mismatch'):
+            client.cloud_job(None, dict(opts, job='f'*32), self.target, runner=RUNNER, send=send)
+
+    def test_all_modes_reject_missing_and_drifted_receipt_bindings(self):
+        for mode in ('verify', 'check', 'eval'):
+            for key in ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings'):
+                with self.subTest(mode=mode, key=key), tempfile.TemporaryDirectory() as folder:
+                    self.target = Path(folder)
+                    row = status(mode)
+                    row[key] = {} if key == 'service_bindings' else 'wrong'
+                    calls = []
+                    def send(method, route, *args, **kwargs):
+                        calls.append(method)
+                        return {'job': JOB} if method == 'POST' else row
+                    with self.assertRaisesRegex(client.CloudJobBlocked, 'receipt_binding_mismatch'):
+                        self.run_job(send, options(mode))
+                    self.assertEqual(calls, ['POST', 'GET'])
+
+        for key, wrong in [('mode', 'trial'), ('source', 'local'), ('runtime', 'docker'),
+                           ('input_sha256', 'invalid'), ('job', 'invalid'), ('service_bindings', {'gitlab': {'kind': 'custom'}})]:
+            # Even matching unsupported identities are not an acceptable proof.
+            expected = {k:status()[k] for k in ('job','mode','source','runtime','input_sha256','service_bindings')}
+            expected[key] = wrong
+            with self.subTest(matching_unsupported=key), self.assertRaises(client.CloudJobBlocked):
+                client.cloud_receipt(dict(expected, stage='complete'), expected)
+
+    def test_input_mode_binding_origin_or_ticket_change_does_not_submit(self):
+        self.run_job(lambda method, *a, **k: {'job': JOB} if method == 'POST' else status())
+        variants = [dict(payload=b'different'), dict(opts=options('verify')),
+                    dict(runner=('https://other.invalid', RUNNER[1])), dict(runner=(RUNNER[0], 'rotated-synthetic-ticket'))]
+        drift = options()
+        drift['service_bindings']['gitlab']['capability_sha256'] = 'b'*64
+        variants.append(dict(opts=drift))
+        for kwargs in variants:
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'job_binding_mismatch'):
+                self.run_job(lambda *a, **k: self.fail('changed identity must not send'), **kwargs)
+
+    def test_denied_upload_is_blocked_before_reading_access_or_creating_state(self):
+        denied = options()
+        denied['upload_authorized'] = False
+        with patch.object(client, 'access', side_effect=AssertionError('access read')):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'upload_not_authorized'):
+                client.cloud_job(PAYLOAD, denied, self.target, services=['gitlab'])
+        self.assertFalse(self.target.exists())
+
+    def test_unknown_or_incomplete_metadata_and_custom_official_binding_block(self):
+        for changes in [dict(mode='trial'), dict(source='local'), dict(runtime='docker'), dict(service_bindings={}),
+                        dict(service_bindings={'gitlab': {'kind': 'custom'}})]:
+            with self.subTest(changes=changes), self.assertRaises(client.CloudJobBlocked):
+                self.run_job(lambda *a, **k: self.fail('invalid metadata must not send'), {**options(), **changes})
+
+    def test_null_modern_configuration_never_falls_back_to_legacy(self):
+        argv = ['client', 'task', 'kit', self.temp.name, '1', '{"cloud":null}']
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', side_effect=AssertionError('no credential access')), patch.object(client, 'request', side_effect=AssertionError('no legacy POST')):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'metadata_invalid'):
+                client.main()
+
+    def test_running_client_has_a_single_submit_lock(self):
+        def send(method, *a, **k):
+            if method == 'POST':
+                with self.assertRaisesRegex(client.CloudJobBlocked, 'job_busy'):
+                    self.run_job(lambda *a, **k: self.fail('second client must not send'))
+                return {'job': JOB}
+            return status()
+        self.run_job(send)
+
+    def test_read_only_resume_of_remote_blocked_status(self):
+        calls = []
+        def send(method, *a, **k):
+            calls.append(method)
+            return {'job': JOB} if method == 'POST' else status(stage='blocked', error='job_interrupted')
+        self.assertEqual(self.run_job(send)['stage'], 'blocked')
+        self.assertEqual(self.run_job(send)['error'], 'job_interrupted')
+        self.assertEqual(calls, ['POST', 'GET', 'GET'])
+
+    def test_packed_job_modes_validate_artifacts_and_recover_with_one_post(self):
+        for mode in ('verify', 'check', 'eval'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                target = Path(folder)
+                (target/'input.tgz').write_bytes(PAYLOAD)
+                manifest = {**options(mode), 'input_sha256': hashlib.sha256(PAYLOAD).hexdigest()}
+                if mode == 'verify':
+                    data, row = None, status(mode, audit=dict(execution='archive_verify_only', runtime_ready=False, eval_count=0))
+                else:
+                    data, row = artifact(vm_receipt(mode))
+                calls = []
+                def send(method, route, *args, **kwargs):
+                    calls.append((method, route))
+                    if method == 'POST':
+                        self.assertEqual(args[0], PAYLOAD)
+                        return {'job': JOB}
+                    return data if route.endswith('/result') else row
+                with patch.object(client, 'request', side_effect=send):
+                    result = client.packed_job(target, manifest, runner=RUNNER)
+                    self.assertEqual(result, client.packed_job(target, manifest, runner=RUNNER, resume=True))
+                self.assertEqual(result['runtime_ready'], mode == 'check')
+                self.assertEqual(result['eval_eligible'], mode == 'eval')
+                self.assertIsNone(result['verdict'])
+                self.assertEqual(sum(method == 'POST' for method, _ in calls), 1)
+                self.assertEqual(sum(route.endswith('/result') for _, route in calls), int(mode != 'verify'))
+
+    def test_main_verify_never_fetches_result_or_deletes_or_claims_runtime_ready(self):
+        for mode in ('verify',):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                calls = []
+                def send(method, route, *a, **k):
+                    calls.append((method, route))
+                    return {'job': JOB} if method == 'POST' else status(mode, audit=dict(eval_count=0, runtime_ready=False))
+                output = io.StringIO()
+                argv = ['client', 'task', 'kit', folder, '1', json.dumps(dict(cloud=options(mode), services={'gitlab': '127.0.0.2'}))]
+                with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'bundle', return_value=PAYLOAD), patch.object(client, 'request', side_effect=send), patch.object(sys, 'stdout', output):
+                    client.main()
+                    client.main()
+                self.assertEqual([x[0] for x in calls], ['POST', 'GET', 'GET'])
+                for line in output.getvalue().splitlines():
+                    self.assertEqual(json.loads(line), dict(mode=mode, status='complete', runtime_ready=False, eval_eligible=False))
+
+    def test_main_check_downloads_bound_proof_once_and_recovers_without_post_or_eval(self):
+        data, row = artifact(vm_receipt('check'))
+        calls = []
+        def send(method, route, *a, **k):
+            calls.append((method, route))
+            return {'job': JOB} if method == 'POST' else data if route.endswith('/result') else row
+        output = io.StringIO()
+        argv = ['client', 'task', 'kit', self.temp.name, '1', json.dumps(dict(cloud=options('check'), services={'gitlab':'127.0.0.2'}))]
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'bundle', return_value=PAYLOAD), patch.object(client, 'request', side_effect=send), patch.object(sys, 'stdout', output):
+            client.main()
+            client.main()
+        self.assertEqual(calls, [('POST', '/v1/jobs'), ('GET', '/v1/jobs/'+JOB), ('GET', '/v1/jobs/'+JOB+'/result'), ('GET', '/v1/jobs/'+JOB)])
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],
+                         [dict(mode='check', status='complete', runtime_ready=True, eval_eligible=False)]*2)
+
+    def test_check_static_status_is_blocked_and_resumes_only_get(self):
+        calls = []
+        def send(method, route, *a, **k):
+            calls.append((method, route))
+            return {'job': JOB} if method == 'POST' else status('check', audit=dict(eval_count=0, runtime_ready=True))
+        argv = ['client', 'task', 'kit', self.temp.name, '1', json.dumps(dict(cloud=options('check'), services={'gitlab':'127.0.0.2'}))]
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'bundle', return_value=PAYLOAD), patch.object(client, 'request', side_effect=send):
+            for _ in range(2):
+                with self.assertRaisesRegex(client.CloudJobBlocked, 'result_receipt_missing'):
+                    client.main()
+        self.assertEqual([method for method, _ in calls], ['POST', 'GET', 'GET'])
+
+    def test_interrupted_result_download_is_query_only_and_leaves_no_partial_cache(self):
+        data, row = artifact(vm_receipt('check'))
+        expected = {k:row[k] for k in ('job','mode','source','runtime','input_sha256','service_bindings')}
+        self.target.mkdir()
+        with patch.object(client, 'request', side_effect=ConnectionResetError()):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'result_unavailable'):
+                client.cloud_download(row, expected, self.target, RUNNER)
+        self.assertFalse((self.target/'result.tgz').exists())
+        calls = []
+        with patch.object(client, 'request', side_effect=lambda method, route, **kwargs: calls.append((method, route)) or data):
+            client.cloud_download(row, expected, self.target, RUNNER)
+            client.cloud_download(row, expected, self.target, RUNNER)
+        self.assertEqual(calls, [('GET', '/v1/jobs/'+JOB+'/result')])
+        self.assertEqual((self.target/'result.tgz').read_bytes(), data)
+
+    def test_eval_resume_keeps_failed_business_result_and_never_posts_or_downloads_twice(self):
+        files = {'harbor/trial/result.json': b'{"verifier_result":{"rewards":{"reward":0}}}',
+                 'harbor/trial/verifier/check-results.json': b'{"results":[{"id":"business","result":"fail"}]}'}
+        data, row = artifact(seal(vm_receipt(), files), files)
+        calls = []
+        def send(method, route, *a, **k):
+            calls.append((method, route))
+            if method == 'POST':
+                return {'job': JOB}
+            return data if route.endswith('/result') else row
+        argv = ['client', 'task', 'kit', self.temp.name, '1', json.dumps(dict(cloud=options(), services={'gitlab': '127.0.0.2'}))]
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'bundle', return_value=PAYLOAD), patch.object(client, 'request', side_effect=send):
+            client.main()
+            client.main()
+        self.assertEqual(calls, [('POST', '/v1/jobs'), ('GET', '/v1/jobs/'+JOB), ('GET', '/v1/jobs/'+JOB+'/result'), ('GET', '/v1/jobs/'+JOB)])
+        self.assertEqual((Path(self.temp.name)/'harbor/trial/verifier/check-results.json').read_bytes(), files['harbor/trial/verifier/check-results.json'])
+
+    def test_terminal_eval_without_result_hash_blocks_before_download(self):
+        calls = []
+        def send(method, route, *a, **k):
+            calls.append((method, route))
+            return {'job': JOB} if method == 'POST' else status(audit=dict(machine_deleted=True))
+        argv = ['client', 'task', 'kit', self.temp.name, '1', json.dumps(dict(cloud=options(), services={'gitlab': '127.0.0.2'}))]
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'bundle', return_value=PAYLOAD), patch.object(client, 'request', side_effect=send):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'result_receipt_missing'):
+                client.main()
+        self.assertEqual(calls, [('POST', '/v1/jobs'), ('GET', '/v1/jobs/'+JOB)])
+
+    def test_transport_never_retries_a_post_even_with_idempotency_key(self):
+        with patch.object(client, 'build_opener') as opener:
+            opener.return_value.open.side_effect = TimeoutError('private')
+            with self.assertRaises(client.RunnerTransportError):
+                client.request('POST', '/v1/jobs', PAYLOAD, runner=RUNNER, metadata={'Idempotency-Key': 'synthetic'})
+            self.assertEqual(opener.return_value.open.call_count, 1)
+
+    def test_result_requires_independent_vm_binding_and_exact_result_bytes(self):
+        expected = {k: status()[k] for k in ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings')}
+        for key in expected:
+            row = vm_receipt()
+            del row[key]
+            data, outer = artifact(row)
+            with self.subTest(key=key), self.assertRaisesRegex(client.CloudJobBlocked, 'vm_receipt_binding_mismatch'):
+                client.cloud_result(data, outer, expected)
+        vm = vm_receipt()
+        valid, outer = artifact(vm)
+        self.assertEqual(client.cloud_result(valid, outer, expected), vm)
+        changed, changed_outer = artifact(vm, files={'vm.log': b'changed payload'})
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'vm_receipt_digest_mismatch'):
+            client.cloud_result(changed, changed_outer, expected)
+        for exit_code in (False, 1, '0'):
+            changed, changed_outer = artifact(vm_receipt(harbor_exit=exit_code))
+            with self.subTest(exit_code=exit_code), self.assertRaisesRegex(client.CloudJobBlocked, 'eval_execution_incomplete'):
+                client.cloud_result(changed, changed_outer, expected)
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'result_digest_mismatch'):
+            client.cloud_result(valid+b'changed', outer, expected)
+        for kwargs in [dict(name='../instabox.json'), dict(duplicate=True),
+                       dict(files={'./instabox.json':b'{}'}), dict(raw_receipt=b'{"job":1,"job":2}')]:
+            data, outer = artifact(vm, **kwargs)
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'invalid_job_result'):
+                client.cloud_result(data, outer, expected)
+
+    def test_check_rejects_every_missing_reordered_failed_or_drifted_step(self):
+        expected = {k:status('check')[k] for k in ('job','mode','source','runtime','input_sha256','service_bindings')}
+        valid = vm_receipt('check')
+        mutations = []
+        for index in range(5):
+            missing = copy.deepcopy(valid)
+            missing['check_steps'].pop(index)
+            mutations.append(missing)
+            failed = copy.deepcopy(valid)
+            failed['check_steps'][index]['status'] = 'failed'
+            mutations.append(failed)
+        reordered = copy.deepcopy(valid)
+        reordered['check_steps'].reverse()
+        mutations.append(reordered)
+        for index, key, value in [(1,'harbor_version','unrecognized'), (3,'services',[]), (4,'services',[])]:
+            changed = copy.deepcopy(valid)
+            changed['check_steps'][index][key] = value
+            mutations.append(changed)
+        for row in mutations:
+            data, outer = artifact(row)
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'runtime_check_incomplete'):
+                client.cloud_result(data, outer, expected)
+        for changes in [dict(eval_count=1), dict(eval_count=False), dict(runtime_ready=False), dict(error='synthetic')]:
+            data, outer = artifact(vm_receipt('check', **changes))
+            with self.assertRaises(client.CloudJobBlocked):
+                client.cloud_result(data, outer, expected)
+
+    def test_bound_receipt_hash_cleanup_and_outer_audit_cannot_be_skipped(self):
+        vm = vm_receipt('check')
+        expected = {k:vm[k] for k in ('job','mode','source','runtime','input_sha256','service_bindings')}
+        data, outer = artifact(vm)
+        for key, wrong in [('cleanup_verified', False), ('machine_deleted', False), ('vm_receipt_sha256', 'f'*64),
+                           ('receipt_path', 'logs/instabox.json'), ('check_steps', []),
+                           ('runtime_ready',False), ('eval_count',1), ('mode','eval')]:
+            altered = copy.deepcopy(outer)
+            altered['audit'][key] = wrong
+            with self.subTest(key=key), self.assertRaises(client.CloudJobBlocked):
+                client.cloud_result(data, altered, expected)
+        broken = dict(vm, result_sha256='f'*64)
+        broken_raw = json.dumps(broken, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+        data, outer = artifact(broken, raw_receipt=broken_raw)
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'vm_receipt_digest_mismatch'):
+            client.cloud_result(data, outer, expected)
+
+    def test_symlinked_or_other_owned_state_is_not_authority_to_resume(self):
+        self.target.mkdir()
+        outside = Path(self.temp.name)/'outside.json'
+        outside.write_text('{}')
+        (self.target/'job.json').symlink_to(outside)
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'job_state_invalid'):
+            self.run_job(lambda *a, **k: self.fail('invalid state must not send'))
+
+    def test_bundle_is_deterministic_and_needs_no_local_runtime_or_credentials(self):
+        task = Path(self.temp.name)/'task'
+        kit = Path(self.temp.name)/'kit'
+        task.mkdir()
+        kit.mkdir()
+        (task/'task.toml').write_text('version = "1.0"\n')
+        (kit/'adapter.py').write_text('print("synthetic")\n')
+        (kit/'private.txt').write_text('excluded kit data')
+        opts = dict(cloud=options('verify'), services={'gitlab': '127.0.0.2'})
+        with patch.object(client, 'access', side_effect=AssertionError('no credential access')), patch.object(client.subprocess, 'run', side_effect=AssertionError('no runtime execution')):
+            first = client.bundle(task, kit, opts)
+            os.utime(task/'task.toml', (2_000_000_000, 2_000_000_000))
+            self.assertEqual(first, client.bundle(task, kit, opts))
+        with client.tarfile.open(fileobj=io.BytesIO(first), mode='r:gz') as archive:
+            self.assertEqual(archive.getnames(), ['task/task.toml', 'kit/adapter.py', 'options.json'])
+            public = json.load(archive.extractfile('options.json'))['cloud']
+            self.assertEqual(public, client.cloud_options(options('verify'), ['gitlab']))
+            self.assertNotIn('upload_authorized', public)
+
+
+if __name__ == '__main__':
+    unittest.main()

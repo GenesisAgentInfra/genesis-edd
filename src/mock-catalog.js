@@ -19,14 +19,14 @@ const native = new Set(readJSON(path.join(assets, 'native.json')));
 // implementations while consuming the same pinned service semantics.
 export function serviceExecution(id) {
   return {
-    local: { provider: 'standin' },
-    cloud: { provider: native.has(id) ? 'native' : hosted.has(id) ? 'twins' : 'standin' },
+    local: { provider: id === 'gitlab' ? null : 'standin' },
+    cloud: { provider: id === 'gitlab' ? 'twins' : native.has(id) ? 'native' : hosted.has(id) ? 'twins' : 'standin' },
   };
 }
 export const usesHostedProvider = (id) => serviceExecution(id).cloud.provider !== 'standin';
 
 const fileName = /^[a-z][a-z0-9-]*\.json$/;
-const sources = new Map(readdirSync(library).filter((file) => fileName.test(file)).sort()
+const sources = new Map(readdirSync(library).filter((file) => fileName.test(file) && file !== 'gitlab.json').sort()
   .map((file) => [file.slice(0, -5), path.join(library, file)]));
 export const mockSource = (id) => sources.get(id);
 let engine;
@@ -94,7 +94,7 @@ export function catalogProvider() {
       const source = path.join(dir, file);
       if (!fileName.test(file)) throw new Error();
       current = file;
-      if (entries.has(id) || id.startsWith('edd-') || !lstatSync(source).isFile()) throw new Error();
+      if (id === 'gitlab' || entries.has(id) || id.startsWith('edd-') || !lstatSync(source).isFile()) throw new Error();
       entries.set(id, describe(id, readFileSync(source, 'utf8')));
       current = undefined;
     }
@@ -111,6 +111,7 @@ export function catalogProvider() {
 export function mockCatalog(ids, provider = catalogProvider()) {
   const selected = ids ?? provider.ids();
   return { schemaVersion: 2, source: { provider: provider.id, mode: provider.mode }, services: Object.fromEntries(selected.map((id) => {
+    if (id === 'gitlab') throw Object.assign(new Error('GitLab is available only from the Cloud catalog.'), { code: 'runtime_cloud_only' });
     const info = provider.get(id);
     if (!info) throw Object.assign(new Error(`No mock catalog entry for ${id}. See catalog for available services.`), { code: 'mock_unknown' });
     return [id, info];
@@ -120,7 +121,12 @@ export function mockCatalog(ids, provider = catalogProvider()) {
 // This is the same model composeText takes for legacy project configs. Only
 // binding names vary by application. Scenario data stays in package seeds.
 export function runtimeStandins(services = [], provider = catalogProvider()) {
-  return services.map(({ id, revision, version, capabilityDigest, bindings: { baseUrl: url, token } }) => {
+  return services.map((service) => {
+    const { id, revision, version, capabilityDigest } = service;
+    if (id === 'gitlab' || service.service_version || service.capability_sha256) {
+      throw Object.assign(new Error(`The ${id} service is bound to Cloud metadata and has no local artifact. Select Cloud explicitly.`), { code: 'runtime_cloud_only' });
+    }
+    const { baseUrl: url, token } = service.bindings;
     const catalog = provider.get(id);
     const artifact = provider.artifact?.(id, revision);
     let entry;

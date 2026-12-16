@@ -1,0 +1,549 @@
+{
+  "protocol_version": 1,
+  "status": "provisional_for_coordinator_review",
+  "description": "Synthetic Cloud job protocol vector. No provider, cloud VM, credential, or real run evidence.",
+  "provisional_assumptions": {
+    "source": "cloud",
+    "runtime": "instabox",
+    "principal_scope": "SHA-256 of the exact signed run ticket; the current ticket has no separate stable subject claim, each request revalidates the signed ticket, and recovery does not span ticket rotation",
+    "binding_validation": "copy kind/service_version/capability_sha256/routes_sha256 from the current authorized Cloud catalog; never enrich old cached bindings; missing or drifted required fields block",
+    "mode_execution": {
+      "verify": "authenticate every request; validate supported mode/source/runtime, exact gzip digest, archive members/limits/options and exact requested service-id set; compare every frozen service binding with the live authorized Cloud catalog; no VM, agent, or provider execution; audit execution=archive_verify_only, eval_count=0, runtime_ready=false",
+      "check": "perform all verify validations, create an ephemeral VM, extract package/options, install pinned Harbor 0.27.0, check/start Docker and run docker info readiness, then invoke prepare() for exactly the bound requested synthetic services. prepare() checks the live Session catalog, validates and loads seeds, prepares requested sandboxes and begins the synthetic Session; exit before agent launch or Harbor eval. Audit execution=instabox_check, eval_count=0. Check establishes environment readiness only; it does not verify application behavior and makes no external vendor delivery.",
+      "eval": "perform the same validations and isolated VM runtime setup, then execute the existing Harbor agent job; audit execution=isolated_vm_job and eval_count=1"
+    },
+    "persistence": "bounded local job ledger; terminal result/status are recoverable; after restart, active nonterminal jobs become blocked with job_interrupted and are never re-executed; job retention is 24 hours, each result is limited to 128 MiB and total result storage to 512 MiB; hash-only idempotency tombstones remain until 30 days after the original job creation",
+    "cleanup": "authorized DELETE removes the job and its stored result; expired rows are pruned; no implicit retry or new POST during recovery",
+    "check_scope": {
+      "checks": [
+        "authenticated job handoff and VM creation",
+        "package extraction and options parsing",
+        "pinned Harbor 0.27.0 runtime installation",
+        "Docker daemon readiness via docker info",
+        "requested service catalog validation, seed loading, sandbox preparation and synthetic Session begin"
+      ],
+      "excluded": [
+        "agent launch",
+        "Harbor eval",
+        "external vendor delivery"
+      ],
+      "runtime_ready_evidence": "only a completed check-mode VM receipt with matching result_sha256 and job/mode/source/runtime/input_sha256/service_bindings, plus the exact five completed check_steps below, sets runtime_ready=true; a missing, reordered, failed, or mismatched step blocks"
+    }
+  },
+  "catalog": {
+    "version": 1,
+    "revision": "4492eab7337a9b00c79a56c9352ff46a93a9a5f54ce403f7f2b973d9dfd03b25",
+    "services": {
+      "gitlab": {
+        "kind": "twin",
+        "interfaces": [
+          "http",
+          "mcp"
+        ],
+        "routes": [
+          "GET /api/v4/projects",
+          "POST /api/v4/projects/{id}/issues"
+        ],
+        "operations": [
+          "create_issue",
+          "list_projects"
+        ],
+        "collections": [
+          "issues",
+          "projects"
+        ],
+        "events": [
+          "after_request"
+        ],
+        "evidence": [
+          "external_events",
+          "requests",
+          "state"
+        ],
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "compatible_client_routes_sha256": [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        ],
+        "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2"
+      }
+    }
+  },
+  "request": {
+    "headers": {
+      "Content-Type": "application/gzip",
+      "X-Genesis-Mode": "eval",
+      "X-Genesis-Source": "cloud",
+      "X-Genesis-Runtime": "instabox",
+      "X-Genesis-Service-Bindings": "{\"gitlab\":{\"capability_sha256\":\"0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2\",\"kind\":\"twin\",\"routes_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"service_version\":\"cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2\"}}",
+      "Idempotency-Key": "synthetic-key-001"
+    },
+    "body_base64": "H4sIAAAAAAAC/+3T3U6DMBQHcB7FcL0thQ3KuPM5jFn6xVbHWqQFNcve3cMWp8ZLoxf6/3HR9jQ9pz0JvovWu7B4CN4lP4SRkrHzyL6OjK/y6/wcz9gyL5MblvyCIUTRU/nkfzqmYmtcTOvLWN+eV7NUtX7QaX1MD14b2jWjaCncDy7awxSwjhon/TMFg+lHq8xGWqet24bp2NbGVshppkQnpG1tfNmEnciLkg4zpQtTqEaVRVVJZpiWuSnzdZMVK60lL0XDm5LJtRK84jIrGi4rI5frleCNFjkV3VMxyhSfrJvu5YdownsB8U0fXjWaPtAvQknpJfMxm3/78qcTZfdDr6Y+XhpNEW3CPvourRvRBjNLdz5Eoze9eRxsb+itd29Nvb9e7lOr0yznC0ZfPqWjwx1tZ6cEAAAAAAAAAAAAAAAAAAAAAAD+qFcp0OeUACgAAA==",
+    "input_sha256": "31d11cbe90e644545a4390572594bb65bc3abc2a1385c032e5da767a57340f28",
+    "options_cloud": {
+      "mode": "eval",
+      "source": "cloud",
+      "runtime": "instabox",
+      "service_bindings": {
+        "gitlab": {
+          "kind": "twin",
+          "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+          "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+          "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    "method": "POST",
+    "path": "/v1/jobs",
+    "body_encoding": "gzip-compressed tar archive; exact bytes are the input identity"
+  },
+  "modes": {
+    "verify": {
+      "request_headers": {
+        "X-Genesis-Mode": "verify"
+      },
+      "expected": {
+        "accepted_status": 202,
+        "mode": "verify",
+        "stage": "complete",
+        "execution": "archive_verify_only",
+        "eval_count": 0,
+        "runtime_ready": false,
+        "input_sha256": "4f9773ae2f9cb932bba1965ad08999ce8cd82926ec61d5ce156dfcabf88d790c"
+      }
+    },
+    "check": {
+      "request_headers": {
+        "X-Genesis-Mode": "check"
+      },
+      "expected": {
+        "accepted_status": 202,
+        "mode": "check",
+        "stage": "complete",
+        "execution": "instabox_check",
+        "eval_count": 0,
+        "runtime_ready": true,
+        "check_steps": [
+          "package_extracted",
+          "pinned_harbor_runtime_installed",
+          "docker_daemon_ready",
+          "requested_services_prepared",
+          "requested_services_seeded"
+        ],
+        "input_sha256": "057f2b204139fa77cd81975642a83dea390d48fe1f1834e4e3ba1d8df1a76e10"
+      }
+    },
+    "eval": {
+      "request_headers": {
+        "X-Genesis-Mode": "eval"
+      },
+      "expected": {
+        "accepted_status": 202,
+        "mode": "eval",
+        "stage": "complete",
+        "execution": "isolated_vm_job",
+        "eval_count": 1,
+        "input_sha256": "31d11cbe90e644545a4390572594bb65bc3abc2a1385c032e5da767a57340f28"
+      }
+    }
+  },
+  "legacy": {
+    "request_headers": {
+      "Content-Type": "application/gzip"
+    },
+    "mode_default": "eval",
+    "body_protocol": "existing gzip POST /v1/jobs remains accepted",
+    "missing_incremental_binding_fields": "never infer service_version/capability_sha256 from a legacy catalog or fabricate a binding; empty bindings are valid only when the package requests no services; otherwise persist blocked and do not launch a VM",
+    "status_binding": {
+      "job": "same opaque id returned by POST",
+      "mode": "eval",
+      "source": "legacy when source header is absent",
+      "runtime": "instabox when runtime header is absent",
+      "input_sha256": "SHA-256 of exact gzip request bytes",
+      "service_bindings": {}
+    },
+    "options_cloud": "Modern options.json contains exactly cloud={mode,source,runtime,service_bindings}; source=cloud and runtime=instabox. Client-only upload_authorized is stripped and never uploaded. Modern options and headers must match exactly. Legacy archive with no cloud object remains eval-only."
+  },
+  "blocked_cases": [
+    {
+      "case": "unknown_source",
+      "example": "X-Genesis-Source: local",
+      "expected": {
+        "stage": "blocked",
+        "error": "unsupported_source",
+        "execution_count": 0
+      }
+    },
+    {
+      "case": "unknown_runtime",
+      "example": "X-Genesis-Runtime: docker",
+      "expected": {
+        "stage": "blocked",
+        "error": "unsupported_runtime",
+        "execution_count": 0
+      }
+    },
+    {
+      "case": "legacy_binding_missing_fields",
+      "example": {
+        "gitlab": {
+          "kind": "twin",
+          "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "expected": {
+        "stage": "blocked",
+        "error": "binding_incomplete",
+        "execution_count": 0
+      }
+    },
+    {
+      "case": "binding_drift",
+      "example": "any required frozen binding field differs from the current live catalog",
+      "expected": {
+        "stage": "blocked",
+        "error": "binding_mismatch",
+        "execution_count": 0
+      }
+    },
+    {
+      "case": "outcome_unknown_before_job_id",
+      "example": "server accepted POST but response with job id did not reach client",
+      "expected": {
+        "client_state": "outcome_unknown_blocked",
+        "automatic_post_retry": false,
+        "server_same_key_explicit_retry": "returns the original job id/state without a second execution"
+      }
+    },
+    {
+      "case": "unknown_mode",
+      "example": "X-Genesis-Mode: trial",
+      "expected": {
+        "stage": "blocked",
+        "error": "unsupported_mode",
+        "execution_count": 0
+      }
+    },
+    {
+      "case": "mode_header_package_mismatch",
+      "example": "header says eval while options.json.cloud.mode says check",
+      "expected": {
+        "stage": "blocked",
+        "error": "metadata_mismatch",
+        "execution_count": 0
+      }
+    },
+    {
+      "case": "modern_options_legacy_service_binding",
+      "example": "options.json.cloud binds an archive service but omits service_version or capability_sha256",
+      "expected": {
+        "stage": "blocked",
+        "error": "binding_incomplete",
+        "execution_count": 0
+      }
+    }
+  ],
+  "idempotency": {
+    "key_scope": "(authorized-principal digest, Idempotency-Key)",
+    "content_fingerprint_fields": [
+      "mode",
+      "source",
+      "runtime",
+      "input_sha256",
+      "canonical service_bindings"
+    ],
+    "same_key_same_principal_same_fingerprint": "return original job id and current state; never start a second execution",
+    "same_key_same_principal_different_fingerprint": {
+      "http_status": 409,
+      "error": "idempotency_conflict",
+      "execution_count": 0
+    },
+    "same_key_different_principal": "independent job namespace; does not return or reveal the other principal job",
+    "after_delete_or_expiry": "DELETE or 24-hour job expiry removes status/result and retains only a hash-only tombstone until 30 days after original job creation. During that window, same key plus same fingerprint returns 410 idempotency_expired; same key plus different content returns 409 idempotency_conflict. After tombstone expiry, a new job is possible only from a fresh explicit POST; recovery never automatically POSTs."
+  },
+  "recovery": {
+    "response_lost_after_post": "client persists submitting before POST; if it receives the job id, reconnect with GET only; if no id arrives, persist outcome_unknown_blocked and never automatically repost. An explicit identical POST is server-idempotent and maps to the original job without a second execution.",
+    "process_restart_while_active": {
+      "stage": "blocked",
+      "error": "job_interrupted",
+      "execution_count_after_restart": 0
+    },
+    "process_restart_after_complete": "restore status and result receipt without re-execution",
+    "receipt_fields": [
+      "job",
+      "mode",
+      "source",
+      "runtime",
+      "input_sha256",
+      "service_bindings",
+      "result_sha256"
+    ],
+    "response_lost_before_job_id": {
+      "client_persistence": "persist submitting before POST; if no job id arrives, persist outcome_unknown_blocked; never auto-POST",
+      "server_persistence": "reserve idempotency row before worker launch; explicit identical POST maps to original id/state without another execution; there is no read-by-key route",
+      "lookup": "no read-by-key route; only a known job id is recovered with GET"
+    },
+    "artifact_path": "GET /v1/jobs/{job_id}/result returns the gzip tar archive; VM receipt is instabox.json at the archive root."
+  },
+  "cleanup": {
+    "delete": "authorized DELETE removes job status/result but retains only a hash-only idempotency tombstone until 30 days after original job creation; job expiry at 24 hours removes status/result and creates the same bounded tombstone",
+    "retention_hours": 24,
+    "max_result_bytes": 134217728,
+    "store_byte_limit": 536870912,
+    "same_key_after_delete": {
+      "http_status": 410,
+      "error": "idempotency_expired",
+      "execution_count": 0
+    },
+    "idempotency_tombstone_days": 30,
+    "same_key_after_job_expiry": {
+      "http_status": 410,
+      "error": "idempotency_expired",
+      "execution_count": 0
+    },
+    "after_tombstone_expiry": "only a fresh explicit POST can create a new job; no recovery path automatically posts"
+  },
+  "vm_receipt_example": {
+    "job": "0123456789abcdef0123456789abcdef",
+    "mode": "check",
+    "source": "cloud",
+    "runtime": "instabox",
+    "input_sha256": "057f2b204139fa77cd81975642a83dea390d48fe1f1834e4e3ba1d8df1a76e10",
+    "service_bindings": {
+      "gitlab": {
+        "kind": "twin",
+        "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "eval_count": 0,
+    "runtime_ready": true,
+    "check_steps": [
+      {
+        "name": "package_extracted",
+        "status": "complete"
+      },
+      {
+        "name": "pinned_harbor_runtime_installed",
+        "status": "complete",
+        "harbor_version": "0.27.0"
+      },
+      {
+        "name": "docker_daemon_ready",
+        "status": "complete"
+      },
+      {
+        "name": "requested_services_prepared",
+        "status": "complete",
+        "services": [
+          "gitlab"
+        ]
+      },
+      {
+        "name": "requested_services_seeded",
+        "status": "complete",
+        "services": [
+          "gitlab"
+        ]
+      }
+    ],
+    "result_sha256": "20f503f2777e29ef7151ea20aaee7f5a79b8a9681cce0f5bf78f72f634622fc7"
+  },
+  "outer_audit_example": {
+    "job": "0123456789abcdef0123456789abcdef",
+    "mode": "check",
+    "source": "cloud",
+    "runtime": "instabox",
+    "input_sha256": "057f2b204139fa77cd81975642a83dea390d48fe1f1834e4e3ba1d8df1a76e10",
+    "service_bindings": {
+      "gitlab": {
+        "kind": "twin",
+        "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "execution": "instabox_check",
+    "check_steps": [
+      {
+        "name": "package_extracted",
+        "status": "complete"
+      },
+      {
+        "name": "pinned_harbor_runtime_installed",
+        "status": "complete",
+        "harbor_version": "0.27.0"
+      },
+      {
+        "name": "docker_daemon_ready",
+        "status": "complete"
+      },
+      {
+        "name": "requested_services_prepared",
+        "status": "complete",
+        "services": [
+          "gitlab"
+        ]
+      },
+      {
+        "name": "requested_services_seeded",
+        "status": "complete",
+        "services": [
+          "gitlab"
+        ]
+      }
+    ],
+    "eval_count": 0,
+    "runtime_ready": true,
+    "cleanup_verified": true,
+    "machine_deleted": true,
+    "result_sha256": "8105a11af4051f97fa4e7ce72f663456630efc23c79c8762fb0e8227a1ef3a59",
+    "vm_receipt_sha256": "80739b98769fec0def581587823749fcc35130c7f20ded81577258fc5170bcec",
+    "receipt_path": "instabox.json"
+  },
+  "vm_receipt_artifact_path": "GET /v1/jobs/{job_id}/result -> gzip tar root entry instabox.json",
+  "mode_request_vectors": {
+    "verify": {
+      "headers": {
+        "Content-Type": "application/gzip",
+        "X-Genesis-Mode": "verify",
+        "X-Genesis-Source": "cloud",
+        "X-Genesis-Runtime": "instabox",
+        "X-Genesis-Service-Bindings": "{\"gitlab\":{\"capability_sha256\":\"0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2\",\"kind\":\"twin\",\"routes_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"service_version\":\"cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2\"}}",
+        "Idempotency-Key": "synthetic-key-001"
+      },
+      "body_base64": "H4sIAAAAAAAC/+3T3U7CMBQH8D2K2TWQbmwr7M7nMIb0a1AZ7Vw7lBDe3TOIqPGS6IX+f7vodpqe03OS+S5a78LsKXiX/BBGKsbOK/u+Ml4U1/dzPGPzOUvuWPILhhBFT+WT/+mYirVxMa0va31//pqkqvWDTutjuvPa0O7e9LY50EY/uGh3Y8g6Gp30rxQMpt9bZVbSOm3dOowH1za2Qo5vSnRC2tbGwypsRF5WdJgpXZpSNaoqFwvJDNMyN1W+bLKy0FrySjS8qZhcKsEXXGZlw+XCyPmyELzRIqeiWypGmeKLdeO9/BBN+CggbvSpK+o90E9CSamT6T6b3nz504my+6FX4xwvo6aINmEbfZfWjWiDmaQbH6LRq948D7Y31OvD+1Afr5f7Muo0y/mM0ZOP6ehwR9vZKQEAAAAAAAAAAAAAAAAAAAAAgD/pDY9ub6IAKAAA",
+      "input_sha256": "4f9773ae2f9cb932bba1965ad08999ce8cd82926ec61d5ce156dfcabf88d790c",
+      "options_cloud": {
+        "mode": "verify",
+        "source": "cloud",
+        "runtime": "instabox",
+        "service_bindings": {
+          "gitlab": {
+            "kind": "twin",
+            "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+            "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+            "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    },
+    "check": {
+      "headers": {
+        "Content-Type": "application/gzip",
+        "X-Genesis-Mode": "check",
+        "X-Genesis-Source": "cloud",
+        "X-Genesis-Runtime": "instabox",
+        "X-Genesis-Service-Bindings": "{\"gitlab\":{\"capability_sha256\":\"0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2\",\"kind\":\"twin\",\"routes_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"service_version\":\"cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2\"}}",
+        "Idempotency-Key": "synthetic-key-001"
+      },
+      "body_base64": "H4sIAAAAAAAC/+3T3U6DMBQHcB7F9HpbChuUcedzGLP0i62OUaRlapa9uweMU+Plohf6/3HR9jSnpz0JvovOt2HxEHyb/BBOCs6nkX8fuVgtL/MpnvJlJpIbnvyCIUTZU/nkfzoxubVtZNXbWN1OqxnTjR8Mq07s4I2lXb2zek/xfmijO4wR11LnlH+mYLD90Wm7Ua41rt2GMW/rYiPVONOyk8o1Lr5swk5meUHJXJvc5rrWRV6WiltuVGaLbF2n+coYJQpZi7rgaq2lKIVK81qo0qrleiVFbWRGRfdUjE6KT64d7+WHaMNHAXmlT6862j7QPzI2QXbzYzq/+vLnM53uh15PnZ06TRFjwz76jlW1bIKdsZ0P0ZpNbx8H11t66917U+8vl/vSapZmYsHpy8bjKLmj7fScAAAAAAAAAAAAAAAAAAAAAADA3/QK+afYFQAoAAA=",
+      "input_sha256": "057f2b204139fa77cd81975642a83dea390d48fe1f1834e4e3ba1d8df1a76e10",
+      "options_cloud": {
+        "mode": "check",
+        "source": "cloud",
+        "runtime": "instabox",
+        "service_bindings": {
+          "gitlab": {
+            "kind": "twin",
+            "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+            "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+            "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    }
+  },
+  "receipt_digest_semantics": "VM receipt result_sha256 is lowercase SHA-256 of compact sorted-key UTF-8 JSON for the sorted manifest of every regular tar member except instabox.json; each manifest item is {path,bytes,sha256}. vm_receipt_sha256 in outer audit is SHA-256 of the exact instabox.json bytes. outer audit result_sha256 is SHA-256 of the whole downloaded gzip tar bytes.",
+  "outer_audit_fields": [
+    "job",
+    "mode",
+    "source",
+    "runtime",
+    "input_sha256",
+    "service_bindings",
+    "execution",
+    "check_steps",
+    "eval_count",
+    "runtime_ready",
+    "cleanup_verified",
+    "machine_deleted",
+    "receipt_path",
+    "vm_receipt_sha256",
+    "result_sha256"
+  ],
+  "vm_receipt_example_sha256": "80739b98769fec0def581587823749fcc35130c7f20ded81577258fc5170bcec",
+  "vm_receipt_payload_example": {
+    "vm.log": "synthetic check only; no provider calls\n"
+  },
+  "status_response_example": {
+    "job": "0123456789abcdef0123456789abcdef",
+    "mode": "check",
+    "source": "cloud",
+    "runtime": "instabox",
+    "input_sha256": "057f2b204139fa77cd81975642a83dea390d48fe1f1834e4e3ba1d8df1a76e10",
+    "service_bindings": {
+      "gitlab": {
+        "kind": "twin",
+        "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "stage": "complete",
+    "error": null,
+    "audit": {
+      "job": "0123456789abcdef0123456789abcdef",
+      "mode": "check",
+      "source": "cloud",
+      "runtime": "instabox",
+      "input_sha256": "057f2b204139fa77cd81975642a83dea390d48fe1f1834e4e3ba1d8df1a76e10",
+      "service_bindings": {
+        "gitlab": {
+          "kind": "twin",
+          "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+          "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+          "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "execution": "instabox_check",
+      "check_steps": [
+        {
+          "name": "package_extracted",
+          "status": "complete"
+        },
+        {
+          "name": "pinned_harbor_runtime_installed",
+          "status": "complete",
+          "harbor_version": "0.27.0"
+        },
+        {
+          "name": "docker_daemon_ready",
+          "status": "complete"
+        },
+        {
+          "name": "requested_services_prepared",
+          "status": "complete",
+          "services": [
+            "gitlab"
+          ]
+        },
+        {
+          "name": "requested_services_seeded",
+          "status": "complete",
+          "services": [
+            "gitlab"
+          ]
+        }
+      ],
+      "eval_count": 0,
+      "runtime_ready": true,
+      "cleanup_verified": true,
+      "machine_deleted": true,
+      "result_sha256": "8105a11af4051f97fa4e7ce72f663456630efc23c79c8762fb0e8227a1ef3a59",
+      "vm_receipt_sha256": "80739b98769fec0def581587823749fcc35130c7f20ded81577258fc5170bcec",
+      "receipt_path": "instabox.json"
+    }
+  }
+}

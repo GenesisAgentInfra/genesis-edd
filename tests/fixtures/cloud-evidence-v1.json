@@ -1,0 +1,197 @@
+[
+  {
+    "id": "successful-eval",
+    "run": {
+      "mode": "eval",
+      "side": "head",
+      "verdict": "pass",
+      "environment_ref": {
+        "mode": "eval",
+        "attempts_by_case": {
+          "notify": 2
+        }
+      },
+      "execution_status": "completed",
+      "confidence": {
+        "status": "passed",
+        "score": 0.96
+      }
+    },
+    "checks": [
+      {
+        "case": "notify",
+        "check": "notify-once",
+        "role": "gating",
+        "after_counts": {
+          "pass": 2,
+          "fail": 0,
+          "unknown": 0
+        },
+        "blocked": false
+      }
+    ],
+    "expected_status": "passed"
+  },
+  {
+    "id": "business-failure-high-confidence",
+    "run": {
+      "mode": "eval",
+      "side": "head",
+      "verdict": "fail",
+      "environment_ref": {
+        "mode": "eval",
+        "attempts_by_case": {
+          "notify": 2
+        }
+      },
+      "execution_status": "completed",
+      "confidence": {
+        "status": "passed",
+        "score": 0.99
+      }
+    },
+    "checks": [
+      {
+        "case": "notify",
+        "check": "notify-once",
+        "role": "gating",
+        "after_counts": {
+          "pass": 1,
+          "fail": 1,
+          "unknown": 0
+        },
+        "blocked": false
+      }
+    ],
+    "counterexample": "duplicate-effect",
+    "expected_status": "failed"
+  },
+  {
+    "id": "missing-evidence",
+    "run": {
+      "mode": "eval",
+      "side": "head",
+      "verdict": "pass",
+      "environment_ref": {
+        "mode": "eval",
+        "attempts_by_case": {
+          "notify": 2
+        }
+      },
+      "execution_status": "completed",
+      "confidence": {
+        "status": "blocked",
+        "score": 0.22
+      }
+    },
+    "checks": [
+      {
+        "case": "notify",
+        "check": "notify-once",
+        "role": "gating",
+        "after_counts": null,
+        "blocked": true,
+        "blocked_reason": "evidence_missing"
+      }
+    ],
+    "expected_status": "blocked"
+  },
+  {
+    "id": "environment-blocked",
+    "run": {
+      "mode": "eval",
+      "side": "head",
+      "verdict": "blocked",
+      "environment_ref": {
+        "mode": "eval",
+        "attempts_by_case": {
+          "notify": 0
+        }
+      },
+      "execution_status": "blocked",
+      "confidence": {
+        "status": "blocked",
+        "score": 0
+      }
+    },
+    "checks": [],
+    "blocked_reason": "runtime_unavailable",
+    "expected_status": "blocked"
+  },
+  {
+    "id": "trial-cannot-accept",
+    "run": {
+      "mode": "eval",
+      "side": "trial",
+      "trial": true,
+      "verdict": "pass",
+      "environment_ref": {
+        "mode": "eval",
+        "attempts_by_case": {
+          "notify": 1
+        }
+      },
+      "execution_status": "completed",
+      "confidence": {
+        "status": "passed",
+        "score": 1
+      }
+    },
+    "checks": [
+      {
+        "case": "notify",
+        "check": "notify-once",
+        "role": "gating",
+        "after_counts": {
+          "pass": 1,
+          "fail": 0,
+          "unknown": 0
+        },
+        "blocked": false
+      }
+    ],
+    "expected_status": "blocked"
+  },
+  {
+    "id": "verify-cannot-accept",
+    "run": {
+      "mode": "verify",
+      "side": "head",
+      "verdict": "pass",
+      "environment_ref": {
+        "mode": "verify",
+        "attempts_by_case": {
+          "notify": 1
+        }
+      },
+      "execution_status": "completed",
+      "confidence": {
+        "status": "passed",
+        "score": 1
+      }
+    },
+    "checks": [],
+    "expected_status": "blocked"
+  },
+  {
+    "id": "check-cannot-accept",
+    "run": {
+      "mode": "check",
+      "side": "head",
+      "verdict": "pass",
+      "environment_ref": {
+        "mode": "check",
+        "attempts_by_case": {
+          "notify": 1
+        }
+      },
+      "execution_status": "completed",
+      "confidence": {
+        "status": "passed",
+        "score": 1
+      }
+    },
+    "checks": [],
+    "expected_status": "blocked"
+  }
+]

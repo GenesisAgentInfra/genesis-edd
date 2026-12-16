@@ -7,6 +7,7 @@ import { ROOT, readJSON } from './project.js';
 import { eventProblem, protectedRoutes } from './external-events.js';
 import { localCatalog, supportsBrowserRoute, supportsRoute } from './catalog.js';
 import { hostedCompatibility, hostedService, runnerTools } from './instabox.js';
+import { bindingDrift, frozenServiceBindings, readCatalogMetadata, resolveCatalog } from './catalog-resolver.js';
 
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => Array.isArray(v) ? v : [];
@@ -20,38 +21,35 @@ const matches = (pattern, v) => typeof v === 'string' && pattern.test(v);
 // Project only the published v1 fields, including on a newer server. In
 // particular never echo an upstream error page or a run ticket in a brief.
 export function readCloudCatalog(data) {
-  const services = {};
-  const invalid = { status: 'invalid' };
-  if (data?.version !== 1 || !record(data.services) || !Object.keys(data.services).length) return invalid;
-  for (const [key, v] of Object.entries(data.services)) {
-    if (!matches(name, key) || !record(v) || !['twin','native'].includes(v.kind) || !matches(sha, v.routes_sha256)) return invalid;
-    const entry = { kind: v.kind, routes_sha256: v.routes_sha256 };
-    for (const [field, re] of Object.entries({
-      routes: signatures, interfaces: /^(http|mcp|browser)$/, collections: label, operations: label,
-      evidence: /^(requests|state|external_events)$/, events: label, compatible_client_routes_sha256: sha,
-    })) {
-      if (!Array.isArray(v[field]) || !v[field].every((value) => matches(re, value))) return invalid;
-      entry[field] = v[field];
-    }
-    if (!entry.routes.length || !entry.interfaces.includes('http')) return invalid;
-    if (entry.interfaces.includes('browser')) {
-      const pages = list(v.browser_routes);
-      if (!pages.length || !pages.every((route) => matches(signatures, route) &&
-          route.startsWith('GET ') && entry.routes.includes(route))) return invalid;
-      entry.browser_routes = pages;
-    }
-    services[key] = entry;
-  }
-  return { version: 1, status: 'available', services };
+  const result = readCatalogMetadata(data);
+  if (result.status !== 'available') return result;
+  // The public reader intentionally omits source-only implementation fields.
+  return result;
 }
 
-export function cloudCatalog() {
+// The exact four-field binding sent to the hosted job protocol. A missing
+// entry is represented by null so callers can fail closed without inventing a
+// service version from an old cached record.
+export const serviceBindings = frozenServiceBindings;
+export const checkServiceBindings = bindingDrift;
+
+function fetchCloudCatalog() {
   if (runnerTools().gaps.length) return { status: 'unconfigured' };
   const r = spawnSync('python3', ['-I', '-B', path.join(ROOT,'src/hosted_client.py'), '--catalog'], {
     encoding: 'utf8', timeout: 4000, maxBuffer: 1 << 20, stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (r.status !== 0) return { status: 'unavailable' };
   try { return readCloudCatalog(JSON.parse(r.stdout)); } catch { return { status: 'invalid' }; }
+}
+
+// The plain CLI call needs the same authoritative source as scoped callers.
+// Raw metadata is not an authority until it passes the shared resolver.
+export function cloudCatalog(options = {}) {
+  // A caller-scoped cache needs a transport bound to that same endpoint and
+  // scope. The legacy credential-separated subprocess does not expose them.
+  if (!options.offline && (options.endpoint !== undefined || options.authorizationScope !== undefined) &&
+      typeof options.fetchCatalog !== 'function') return { status: 'blocked', reason: 'catalog_scope_unverified' };
+  return resolveCatalog({ ...options, fetchCatalog: options.fetchCatalog ?? (() => fetchCloudCatalog()) });
 }
 
 export function catalogBrief(local, cloud) {
@@ -61,13 +59,17 @@ export function catalogBrief(local, cloud) {
       operations: entry.operations.length, events: entry.events, evidence: entry.evidence }]));
   return {
     version: 1, local: summary(local), issues: local.issues,
-    cloud: cloud?.status === 'available' ? { status: cloud.status, services: summary(cloud) } : { status: cloud?.status ?? 'not_requested' },
+    cloud: ['available', 'cached'].includes(cloud?.status) ? { status: cloud.status, services: summary(cloud),
+      ...(cloud.revision !== undefined ? { revision: cloud.revision } : {}),
+      ...(cloud.status === 'cached' || cloud.design_only ? { design_only: true, authorization: 'unverified' } : {}) }
+      : { status: cloud?.status ?? 'not_requested' },
   };
 }
 
 // This mirrors the VM's resolution order. A non-hosted service that the
 // runner does not claim uses the sealed VM's copy of the local definition.
 export function cloudPlan(local, cloud, services, kit) {
+  if (cloud.status === 'cached' || cloud.design_only || ['cache', 'frozen'].includes(cloud.source?.mode) || cloud.source?.provider === 'custom') return { status: 'blocked', gaps: [{ service: '*', reason: 'A current Cloud catalog is required. Cached or custom metadata cannot authorize execution.' }] };
   if (cloud.status !== 'available') return { status: cloud.status, gaps: [] };
   const resolved = {};
   const gaps = [];
@@ -77,7 +79,9 @@ export function cloudPlan(local, cloud, services, kit) {
   for (const key of services) {
     const remote = own(cloud.services, key);
     const config = own(local.services, key);
-    if (!config) {
+    if (remote?.service_version && (!config || config.kind === 'library')) {
+      resolved[key] = remote;
+    } else if (!config) {
       issue(key, 'missing client definition');
     } else if (!remote) {
       if (hostedService(key)) issue(key, 'required provider missing from live catalog');
@@ -92,7 +96,9 @@ export function cloudPlan(local, cloud, services, kit) {
       issue(key, 'client requires MCP but provider lacks it');
     } else resolved[key] = remote;
   }
-  return { status: gaps.length ? 'blocked' : 'checked', services: resolved, gaps };
+  const bindings = frozenServiceBindings({ services: resolved }, services);
+  return { status: gaps.length ? 'blocked' : 'checked', services: resolved, gaps,
+    ...(bindings ? { service_bindings: bindings } : {}) };
 }
 
 function missing(entry, need) {

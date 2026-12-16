@@ -7,6 +7,9 @@ import { prepareProject, runtimeMetadata } from './prepare.js';
 import { mockCatalog } from './mock-catalog.js';
 import { pythonFiles, runtimeDigest } from './runtime-contract.js';
 import { kit, runtimeAgent, runtimeProblem } from './runtime-harness.js';
+import { bindingDrift, frozenServiceBindings, runtimeCatalog } from './catalog-resolver.js';
+
+export { bindingDrift, frozenServiceBindings };
 
 const excluded = new Set(['openspec', 'node_modules', 'venv', 'dist', 'build', 'vendor', 'target', '__pycache__', 'coverage']);
 const candidate = /^(?:readme(?:\.\w+)*|makefile|procfile|dockerfile(?:\.[\w.-]+)?|compose\.ya?ml|package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|go\.mod|cargo\.toml|.*\.(?:[cm]?[jt]sx?|py|rs|go|java|sh))$/i;
@@ -91,12 +94,14 @@ function excerpts(repo, files, share) {
   });
 }
 
-export function inspectRuntime(repo, { name, handoff, project = false, share = [], fixed = [], fixedProbe = false } = {}) {
+export function inspectRuntime(repo, { name, handoff, project = false, share = [], fixed = [], fixedProbe = false, catalog } = {}) {
   const facts = index(repo);
-  const services = Object.values(mockCatalog().services).map(({ id, bindings, operations, routes, loopback }) =>
-    ({ id, bindings, loopback, operations: operations.slice(0, 8), routes: routes.slice(0, 8) }));
+  const selected = catalog ? runtimeCatalog(catalog) : mockCatalog();
+  const services = Object.values(selected.services).map(({ id, bindings, operations, routes, loopback, kind, service_version, capability_sha256, routes_sha256 }) =>
+    ({ id, bindings, loopback, ...(service_version ? { kind, service_version, capability_sha256, routes_sha256 } : {}), operations: operations.slice(0, 8), routes: routes.slice(0, 8) }));
   const context = { schemaVersion: 1, ...facts, manifests: manifests(repo, facts.files), services,
-    excerpts: excerpts(repo, facts.files, share), fixed, fixedProbe };
+    excerpts: excerpts(repo, facts.files, share), fixed, fixedProbe,
+    ...(catalog ? { catalog: { source: selected.source, status: catalog.status ?? 'available', authorization: 'unverified', design_only: catalog.status === 'cached' || catalog.design_only === true } } : {}) };
   // Never read an EDD handoff, kit or previous commands for a standalone client.
   if (project || name) {
     if (name) context.spec = handoff.id;
@@ -105,7 +110,7 @@ export function inspectRuntime(repo, { name, handoff, project = false, share = [
     context.local = { previous: existsSync(localPath(repo, '.genesis/edd/runtime.json')) };
     // A stale project default may be the reason for asking an agent to
     // inspect a new entry. Keep the index usable without accepting the old kit.
-    try { context.local.detected = prepareProject(repo, { name, handoff, dryRun: true }); }
+    try { context.local.detected = prepareProject(repo, { name, handoff, dryRun: true, catalog }); }
     catch (error) {
       if (!['runtime_invalid', 'runtime_dockerfile_missing', 'runtime_stale', 'runtime_unsupported'].includes(error.code)) throw error;
       context.local.detected = { status: 'needs_input', code: error.code };

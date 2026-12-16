@@ -32,6 +32,9 @@ import {
 } from './direct.js';
 import { shortAccept, shortCheck, shortConfirm, shortLoopStatus, shortReview, shortStatus, writeTemplate } from './output.js';
 import { AUTOMATIC_BUDGET, MAP_AGENTS, MAP_COMMIT, MAP_REPOSITORY, installMap, mapNoticeDue, mapStatus, markMapAnnounced, takeMapNotice } from './maptool.js';
+import { twinOnlyMain } from './twin-only-cli.js';
+import { cloudMain } from './cloud-cli.js';
+import { evaluateOnlyMain } from './evaluate-only.js';
 
 // The version is read from package.json, so the CLI and the plugin manifests
 // that carry the same number cannot drift apart.
@@ -51,6 +54,16 @@ Results state facts and carry at most one suggestion; which command comes
 next is the caller's choice. Decisions that are the user's take --by NAME and
 --ref REF, which record who decided and where they said so.
 
+Cloud runner for a reviewed portable Harbor task
+  cloud pack --mode verify|check|eval --task DIR --kit DIR [--request FILE] [--twin-sidecar] [--agent NAME] [--model NAME]
+      Pack offline and show the input SHA-256 and private state directory.
+  cloud submit --state DIR --approve-sha256 SHA256
+      Submit the exact approved bytes. Verify inspects the archive, Check sets
+      up the environment and Eval runs the evaluation. Check and Eval verify
+      the downloaded evidence and cleanup before reporting completion.
+  cloud resume --state DIR
+      Recover a known job using GET only, without any upload or resubmission.
+
 Project
   init --mode new|existing [--agent codex|claude|both|none] [--no-map]
       Installs the OpenSpec project files, the Spec schema and the skills
@@ -63,6 +76,12 @@ Project
       told yet. Whatever becomes of that, init itself is done.
   The CLI refuses to work on a project that holds its own installation
   (runtime_inside_project): install it outside the project it judges.
+  evaluate-only NAME [--env cloud|docker] [--authorize-upload]
+      Read the evaluation stages for an existing application. Cloud is the default.
+  twin inspect|configure --repo PATH --task PATH [--request FILE] [--write]
+      Inspect or incrementally bind an existing Harbor task to official
+      Genesis Twin Cloud services. Configure previews by default and writes
+      only with --write. Cloud upload authorization is explicit.
   catalog [SERVICE]
       Show offline mock capabilities and default binding names. Extend the
       bundled catalog with GENESIS_EDD_CATALOG_DIR (absolute directory).
@@ -829,6 +848,23 @@ function dispatch(argv) {
   if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.1.0' };
   const [command, action, name] = argv;
   if (command === 'map') return mapTool(action, argv.slice(2));
+  if (command === 'evaluate' || command === 'evaluate-only') {
+    return Promise.resolve(evaluateOnlyMain(argv.slice(1))).then((result) => {
+      if (result?.status === 'blocked') process.exitCode = 1;
+      return result;
+    });
+  }
+  if (command === 'cloud') {
+    const result = cloudMain(argv.slice(1));
+    if (result.status === 'blocked') process.exitCode = 1;
+    return result;
+  }
+  if (command === 'twin' || command === 'twin-only') {
+    return twinOnlyMain(argv.slice(1)).then((result) => {
+      if (result?.status === 'blocked') process.exitCode = 1;
+      return result;
+    });
+  }
   if (command === 'replay') {
     const { values } = parseArgs({ args: argv.slice(2), strict: true, allowPositionals: false, options: {
       repo: { type: 'string' }, origin: { type: 'string' }, approved: { type: 'boolean' },

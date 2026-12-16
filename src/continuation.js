@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 // Read-only guidance for the coding agent's ongoing task. This neither runs
 // commands nor grants consent. A missing suggestion says nothing about
 // completion; authoring and review often have no executable CLI command.
@@ -84,6 +86,9 @@ export function workflowContinuation({ layers, gaps = [], actions = [], suggesti
   const base = actions.find((entry) => entry.command[0] === 'run' && entry.command.includes('--baseline')
     && !entry.command.includes('--unavailable') && entry.allowed && entry.needed !== false);
   if (base) {
+    if (baseline?.recorded && !baseline.start_code && baseline.recorded.on_code_now === false) {
+      return result('blocked', 'baseline_candidate_moved', 'The baseline needs replacing, but the working directory contains candidate edits. Preserve them and restore the original comparison code separately before recording a new baseline.');
+    }
     if (!baseline?.expectations_file) return work('baseline_expectations', 'Write expected baseline results from the change before observing a baseline run.');
     if (base.needs.length) return decision('baseline_consent', 'Use existing approval for this run if it covers the plan and access; otherwise obtain the missing approval before running.');
     return work('baseline', 'Record the baseline on the start code with the declared expectations and authorized access.');
@@ -117,6 +122,7 @@ export function continuationSuggestion(continuation, actions, candidate) {
   let selected;
   switch (continuation.reason) {
     case 'eval_authoring': selected = find('eval', ['new', 'rebind', 'sync']); break;
+    case 'baseline_candidate_moved': return null; // Never rebaseline the candidate.
     case 'baseline_expectations':
     case 'eval_repair': return null; // File authoring has no CLI command.
     case 'eval_review':
@@ -127,4 +133,196 @@ export function continuationSuggestion(continuation, actions, candidate) {
   }
   return selected ? { command: selected.command, why: continuation.message,
     ...(selected.host_env ? { host_env: selected.host_env } : {}) } : null;
+}
+
+// The entry skill uses the request to choose a lane, while this route table
+// identifies which existing workflow owns its records. The route never grants
+// permission and it does not infer a request from the project's files.
+const INTENT_ROUTES = Object.freeze({
+  develop: Object.freeze({ lane: 'development', entry_skill: 'agent-spec', skills: ['agent-spec', 'write-eval', 'run-eval', 'loop-and-implement'], status_source: 'workflow' }),
+  evaluate: Object.freeze({ lane: 'evaluation', entry_skill: 'write-eval', skills: ['write-eval', 'run-eval'], status_source: 'workflow' }),
+  twin: Object.freeze({ lane: 'twin', entry_skill: 'twin-only', skills: ['twin-only'], status_source: 'twin' }),
+});
+
+const intentKey = (intent) => typeof intent === 'string' ? intent.trim().toLowerCase() : '';
+const knownStates = new Set(['continue', 'inspect', 'decision', 'blocked', 'stopped', 'complete']);
+const diagnosticList = (value) => Array.isArray(value) ? value : value == null ? [] : [value];
+const uniqueValues = (values) => {
+  const seen = new Set();
+  return values.filter((value) => {
+    let key;
+    try { key = JSON.stringify(value); } catch { key = String(value); }
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+export function routeWorkflowIntent(intent) {
+  const key = intentKey(intent);
+  const route = INTENT_ROUTES[key];
+  return route ? { schema: 'genesis-edd.intent-route/1', intent: key, ...route, skills: [...route.skills] } : null;
+}
+
+// Interpret a saved execution without conflating setup, application evidence
+// and evaluation. This adapter has no side effects: recover a known job by
+// GET only, and never retry a submission. Supply the owning receipt validator's
+// result; this adapter does not validate downloaded artifacts or grant consent.
+export function executionStatusContinuation(status, { expectedIdentity } = {}) {
+  const error = status?.error;
+  const errorCode = typeof error === 'string' ? error : error?.code;
+  const errorMessage = typeof error === 'string' ? error : error?.message;
+  const blocked = (reason, message = status?.message ?? errorMessage ?? 'The saved execution status is blocked. Inspect its owning records before further work.') =>
+    ({ state: 'blocked', reason, message });
+  if (!status || typeof status !== 'object' || Array.isArray(status)) return blocked('status_unavailable');
+  if (expectedIdentity !== undefined && (!expectedIdentity || typeof expectedIdentity !== 'object' || Array.isArray(expectedIdentity))) {
+    return blocked('execution_identity_invalid');
+  }
+  if (expectedIdentity && typeof expectedIdentity === 'object') {
+    const fields = ['job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings'];
+    const mismatches = fields.filter((key) => !Object.hasOwn(expectedIdentity, key) || !Object.hasOwn(status, key)
+      || !isDeepStrictEqual(status[key], expectedIdentity[key]));
+    if (mismatches.length) return blocked('execution_identity_mismatch', `Saved execution evidence does not match: ${mismatches.join(', ')}.`);
+  }
+  const stage = status.execution_status ?? status.stage ?? status.status;
+  if (status.error || (Array.isArray(status.errors) && status.errors.length)
+    || status.status === 'blocked' || status.stage === 'blocked' || stage === 'blocked' || status.blocked === true || stage === 'outcome_unknown_blocked') {
+    return blocked(errorCode ?? 'execution_blocked');
+  }
+  if ([status.status, status.stage, stage].includes('failed')) return blocked('execution_failed', 'The execution failed before eligible business evidence was available. Inspect the failure; do not submit again automatically.');
+  if (!['verify', 'check', 'eval'].includes(status.mode)) return blocked('unsupported_mode', 'The saved execution has no supported mode. Do not infer a default mode during recovery.');
+  if (status.source !== undefined && status.source !== 'cloud') return blocked('unsupported_source');
+  if (status.runtime !== undefined && status.runtime !== 'instabox') return blocked('unsupported_runtime');
+  if (['queued', 'submitting', 'running', 'pending', 'validate', 'provision', 'boot', 'upload', 'run', 'retrieve', 'download', 'cleanup'].includes(stage)) {
+    if (typeof status.job !== 'string' || !status.job) return blocked('execution_job_unknown', 'No job ID is recorded. Inspect the original submission outcome; do not automatically submit it again.');
+    return { state: 'inspect', reason: 'execution_in_progress', message: 'Recover the known execution by reading its current status with GET. Do not submit another job.' };
+  }
+  if (stage !== 'complete') {
+    return blocked(errorCode ?? 'execution_status_unsupported', 'The saved execution status is missing or unsupported. Keep the work blocked until its owning status provider can read it.');
+  }
+  if (status.mode === 'verify') {
+    if (status.runtime_ready === true || status.application_verified === true || status.eval_eligible === true) {
+      return blocked('verification_evidence_mismatch', 'Static Verify cannot report runtime readiness, application verification or evaluation eligibility.');
+    }
+    return { state: 'continue', reason: 'verification_complete', message: 'Static verification completed. It does not prove application behavior or count as an evaluation.' };
+  }
+  if (status.mode === 'check') {
+    if (status.status !== 'checked' || status.runtime_ready !== true || status.application_verified !== false || status.eval_eligible !== false) {
+      return blocked('check_evidence_incomplete', 'Check did not provide a complete runtime-ready receipt. It cannot count as application verification or evaluation.');
+    }
+    return { state: 'continue', reason: 'runtime_check_complete', message: 'Runtime and requested service setup completed. This does not prove application behavior or count as an evaluation.' };
+  }
+  if (status.mode === 'eval') {
+    if (status.eval_eligible !== true) return blocked('eval_evidence_ineligible', 'Eval did not produce eligible evaluation evidence. Do not report it as a business result.');
+    return { state: 'continue', reason: 'evaluation_evidence_ready', message: 'Eligible evaluation evidence is available. Read its business results and the owning workflow before deciding whether work is complete.' };
+  }
+  return blocked('unsupported_mode', 'The saved execution has no supported mode. Do not infer a default mode during recovery.');
+}
+
+function statusFindings(status) {
+  const warnings = [...diagnosticList(status?.warnings), ...diagnosticList(status?.warning)];
+  const errors = [...diagnosticList(status?.errors), ...diagnosticList(status?.error)];
+  const gaps = [...diagnosticList(status?.gaps)];
+  const blockedBy = [];
+  for (const layer of Object.values(status?.layers ?? {})) {
+    warnings.push(...diagnosticList(layer?.warnings));
+    errors.push(...diagnosticList(layer?.errors));
+    gaps.push(...diagnosticList(layer?.gaps));
+  }
+  for (const action of status?.actions ?? []) blockedBy.push(...diagnosticList(action?.blocked_by));
+  return {
+    warnings: uniqueValues(warnings),
+    errors: uniqueValues(errors),
+    gaps: uniqueValues(gaps),
+    blocked_by: uniqueValues(blockedBy),
+  };
+}
+
+const nextContinuation = (statuses, findings) => {
+  const continuations = statuses.map((entry) => {
+    const status = entry?.status;
+    if (status && (status.mode !== undefined || status.stage !== undefined || status.execution_status !== undefined)) {
+      return executionStatusContinuation(status, { expectedIdentity: entry.expectedIdentity });
+    }
+    return status?.continuation;
+  }).filter((entry) => entry && knownStates.has(entry.state));
+  if (!continuations.length) return { state: 'blocked', reason: 'status_unavailable', message: 'Read the owning workflow records before reporting progress or taking an action.' };
+  const states = continuations.map((entry) => entry.state);
+  // A user stop or a refusal remains authoritative across composed sources.
+  if (states.includes('blocked')) return continuations.find((entry) => entry.state === 'blocked');
+  if (states.includes('stopped')) return continuations.find((entry) => entry.state === 'stopped');
+  if (states.includes('inspect')) return continuations.find((entry) => entry.state === 'inspect');
+  if (findings.errors.length) return { state: 'blocked', reason: 'status_errors', message: 'The recorded status contains errors. Resolve them before treating the work as complete or taking a dependent action.' };
+  if (states.includes('decision')) return continuations.find((entry) => entry.state === 'decision');
+  if (states.includes('continue')) return continuations.find((entry) => entry.state === 'continue');
+  return continuations.find((entry) => entry.state === 'complete');
+};
+
+// Compose status sources without flattening errors into warnings. The source
+// records remain attached verbatim, and the most restrictive recorded state
+// wins so a successful auxiliary check cannot hide an interrupted or blocked
+// run. `source` names the lane that owns the authoritative task records.
+export function mergeIntentStatuses(intent, sources, { source } = {}) {
+  const route = routeWorkflowIntent(intent);
+  const requested = Array.isArray(sources) ? sources : [];
+  const entries = requested.filter((entry) => entry && entry.status && typeof entry.status === 'object')
+    .map((entry) => ({ source: String(entry.source ?? 'workflow'), status: entry.status, expectedIdentity: entry.expectedIdentity }));
+  const owner = source ?? route?.status_source;
+  const primary = entries.find((entry) => entry.source === owner) ?? entries[0] ?? null;
+  const findings = statusFindings({
+    warnings: entries.flatMap(({ status }) => statusFindings(status).warnings),
+    errors: entries.flatMap(({ status }) => statusFindings(status).errors),
+    gaps: entries.flatMap(({ status }) => statusFindings(status).gaps),
+    actions: entries.flatMap(({ status }) => status.actions ?? []),
+  });
+  let continuation = route ? nextContinuation(entries, findings)
+    : { state: 'blocked', reason: 'intent_unknown', message: 'Choose Develop, Evaluate or Twin explicitly.' };
+  if (route?.intent === 'evaluate' && ['implementation', 'direct_implementation', 'parallel_dispatch', 'parallel_authoring', 'parallel_repair', 'start_loop', 'loop_start'].includes(continuation.reason)) {
+    continuation = { state: 'decision', reason: 'intent_scope', message: 'The recorded development workflow requires implementation or a new loop. The Evaluate request does not authorize that work; preserve the records and ask only if the user wants to expand the scope.' };
+  }
+  const actions = entries.flatMap(({ source: actionSource, status }) => (status.actions ?? []).map((action) => ({
+    ...action, source: actionSource,
+  })));
+  return {
+    schema: 'genesis-edd.intent-status/1',
+    intent: route?.intent ?? null,
+    route,
+    continuation,
+    authorization: { intent_grants_consent: false, actions },
+    findings,
+    sources: entries.map(({ source: sourceName, status }) => ({ source: sourceName, status })),
+    status: primary?.status ?? null,
+  };
+}
+
+// Shared adapter for EDD and Twin status providers. Develop and Evaluate read
+// workflowStatus records; Twin reads its own task ledger and never probes the
+// EDD project's local Harbor or Docker setup.
+export function intentStatus(intent, { workflow, twin, additional = [] } = {}) {
+  const route = routeWorkflowIntent(intent);
+  if (!route) {
+    const input = typeof intent === 'string' ? intent.trim() : '';
+    return {
+      schema: 'genesis-edd.intent-status/1', intent: null, route: null,
+      continuation: { state: 'blocked', reason: 'intent_unknown', message: 'Choose Develop, Evaluate or Twin explicitly.' },
+      authorization: { intent_grants_consent: false, actions: [] },
+      findings: { warnings: [], errors: [], gaps: [{ code: 'intent_unknown', kind: 'technical', owner: 'user', layer: 'machine', message: `Unsupported workflow intent: ${input || '(empty)'}.` }], blocked_by: [] },
+      sources: [], status: null,
+    };
+  }
+  const selected = route.status_source === 'twin' ? twin : workflow;
+  if (!selected) {
+    return {
+      schema: 'genesis-edd.intent-status/1', intent: route.intent, route,
+      continuation: { state: 'blocked', reason: 'status_unavailable', message: `Read the ${route.status_source} task records before reporting progress or taking an action.` },
+      authorization: { intent_grants_consent: false, actions: [] },
+      findings: { warnings: [], errors: [], gaps: [{ code: 'intent_status_unavailable', kind: 'technical', owner: 'agent', layer: 'machine', message: `No ${route.status_source} status was supplied for the ${route.intent} intent.` }], blocked_by: [] },
+      sources: [], status: null,
+    };
+  }
+  const sources = [
+    { source: route.status_source, status: selected },
+    ...additional,
+  ];
+  return mergeIntentStatuses(intent, sources, { source: route.status_source });
 }

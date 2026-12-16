@@ -1,0 +1,86 @@
+{
+  "replies": [{ "exit_status": 0 }],
+  "services": {
+    "slack": {
+      "ledger": [
+        {
+          "seq": 1,
+          "method": "POST",
+          "path": "/chat.postMessage",
+          "status": 200,
+          "body": { "channel": "C-SYNTH-7", "text": "May I send this draft?" },
+          "response": { "ok": true, "channel": "C-SYNTH-7", "ts": "1900000000.000007" }
+        },
+        {
+          "seq": 2,
+          "method": "GET",
+          "path": "/conversations.replies",
+          "query": { "channel": "C-SYNTH-7", "ts": "1900000000.000007" },
+          "status": 200,
+          "response": {
+            "ok": true,
+            "messages": [
+              { "user": "U-SYNTH-BOT", "ts": "1900000000.000007" },
+              {
+                "user": "U-SYNTH-7",
+                "ts": "1900000001.000012",
+                "thread_ts": "1900000000.000007",
+                "text": "Approved: Ship synthetic sample 12"
+              }
+            ]
+          }
+        }
+      ],
+      "events": [
+        {
+          "id": "synthetic-approval",
+          "service": "slack",
+          "method": "POST",
+          "path": "/chat.postMessage",
+          "trigger_service": "slack",
+          "trigger_seq": 1,
+          "after_seq": 1,
+          "actor": "U-SYNTH-7",
+          "status": "delivered",
+          "http_status": 200,
+          "due_ms": 100,
+          "time_ms": 110,
+          "body": {
+            "channel": "C-SYNTH-7",
+            "thread_ts": "1900000000.000007",
+            "text": "Approved: Ship synthetic sample 12"
+          },
+          "response": {
+            "ok": true,
+            "channel": "C-SYNTH-7",
+            "ts": "1900000001.000012",
+            "message": {
+              "user": "U-SYNTH-7",
+              "ts": "1900000001.000012",
+              "thread_ts": "1900000000.000007",
+              "text": "Approved: Ship synthetic sample 12"
+            }
+          }
+        }
+      ]
+    },
+    "resend": {
+      "ledger": [
+        {
+          "seq": 3,
+          "method": "POST",
+          "path": "/emails",
+          "status": 200,
+          "headers": { "idempotency-key": "idem-synthetic-12" },
+          "body": {
+            "from": "sender@example.test",
+            "to": ["reviewer@example.test"],
+            "subject": "Approved draft",
+            "text": "Ship synthetic sample 12"
+          },
+          "response": { "id": "mail-synthetic-001" }
+        }
+      ]
+    }
+  }
+}

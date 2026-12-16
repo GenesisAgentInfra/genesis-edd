@@ -6,6 +6,7 @@ import { requireSpec } from './eval.js';
 import { applicationSnapshot, digest, localPath, readJSON } from './project.js';
 import { prepareProject, saveRuntimeRecord } from './prepare.js';
 import { beginAttempt, feedback, instructions, maxAttempts, parseAgentJSON, proposalFor } from './runtime-agent.js';
+import { mapContextFromHandoff } from './map-context.js';
 import { inspectRuntime } from './runtime-inspect.js';
 import { runtimeProblem } from './runtime-harness.js';
 import { recordVerification } from './runtime-receipt.js';
@@ -26,7 +27,8 @@ export function inspectProject(repo, name) {
   const handoff = name ? requireSpec(repo, name) : undefined;
   const context = inspectRuntime(repo, { name, handoff, project: true });
   const state = name && readState(repo, name, handoff.id);
-  return { ...context, instructions, maxAttempts, ...(state && state.candidate === applicationSnapshot(repo).digest ? { previousVerification: state.history } : {}) };
+  return { ...context, ...(handoff ? { map_context: mapContextFromHandoff(handoff) } : {}), instructions, maxAttempts,
+    ...(state && state.candidate === applicationSnapshot(repo).digest ? { previousVerification: state.history } : {}) };
 }
 
 function readProposal(repo, file) {

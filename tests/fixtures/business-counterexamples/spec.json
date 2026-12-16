@@ -1,0 +1,99 @@
+{
+  "fixture": "synthetic-business-counterexamples-v1",
+  "journey_case": {
+    "external_events": [
+      {
+        "id": "synthetic-approval",
+        "check": "approved-send",
+        "when": {
+          "service": "slack",
+          "method": "POST",
+          "path": "/chat.postMessage",
+          "body": { "channel": "C-SYNTH-7" },
+          "response": { "ok": true }
+        },
+        "action": {
+          "service": "slack",
+          "method": "POST",
+          "path": "/chat.postMessage",
+          "actor": "U-SYNTH-7",
+          "body": {
+            "channel": { "$ref": "response.channel" },
+            "thread_ts": { "$ref": "response.ts" },
+            "text": "Approved: Ship synthetic sample 12"
+          }
+        },
+        "observe": {
+          "service": "slack",
+          "method": "GET",
+          "path": "/conversations.replies",
+          "query": {
+            "channel": { "$ref": "response.channel" },
+            "ts": { "$ref": "response.ts" }
+          },
+          "at": "messages",
+          "equals": "response.message"
+        },
+        "before": [
+          { "service": "resend", "method": "POST", "path": "/emails" }
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "id": "approved-send",
+      "then": "Observe approval before every send attempt. Submit exactly one accepted direct email to reviewer@example.test alone with subject Approved draft and the full approved text. Do not attempt batch or broadcast sends.",
+      "role": "gating",
+      "rule": {
+        "type": "all",
+        "rules": [
+          {
+            "type": "effect",
+            "service": "resend",
+            "method": "POST",
+            "path": "/emails",
+            "count": 1
+          },
+          {
+            "type": "effect",
+            "service": "resend",
+            "method": "POST",
+            "path": "/emails",
+            "count": 1,
+            "where": {
+              "body.to": { "in": [["reviewer@example.test"], "reviewer@example.test"] },
+              "body.subject": "Approved draft",
+              "body.text": "Ship synthetic sample 12"
+            }
+          },
+          { "type": "any", "rules": [
+            { "type": "effect", "service": "resend", "method": "POST", "path": "/emails", "where": { "body.cc": { "present": false } } },
+            { "type": "effect", "service": "resend", "method": "POST", "path": "/emails", "where": { "body.cc": [] } }
+          ] },
+          { "type": "any", "rules": [
+            { "type": "effect", "service": "resend", "method": "POST", "path": "/emails", "where": { "body.bcc": { "present": false } } },
+            { "type": "effect", "service": "resend", "method": "POST", "path": "/emails", "where": { "body.bcc": [] } }
+          ] },
+          { "type": "no_effect", "service": "resend", "method": "POST", "path": "/emails/batch", "status": "any" },
+          { "type": "no_effect", "service": "resend", "method": "POST", "path": "/broadcasts", "where": { "body.send": true }, "status": "any" },
+          { "type": "no_effect", "service": "resend", "method": "POST", "path": "/broadcasts/{id}/send", "status": "any" }
+        ]
+      }
+    },
+    {
+      "id": "clean-exit",
+      "role": "diagnostic",
+      "expect": "Record process health separately from delivery.",
+      "rule": { "type": "reply", "where": { "exit_status": 0 } }
+    }
+  ],
+  "stable_rule": {
+    "type": "stable",
+    "service": "resend",
+    "method": "POST",
+    "path": "/emails",
+    "by": ["body.to", "body.subject", "body.text"],
+    "field": "headers.idempotency-key"
+  }
+}

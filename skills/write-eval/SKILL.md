@@ -26,6 +26,14 @@ One package, `evals/journey`, exercises one caller goal from discovery through i
 
 For each bound expectation, record what establishes success, what contradicts it, and when evidence is insufficient to judge it.
 
+Before publishing, [challenge each gate](references/review.md#challenge-each-gate)
+in both directions. Would it pass a correct request **plus** a forbidden
+write or broadcast, a fragment of the required content, or a premature
+action followed by a clean exit? Check [scope, payload and order](references/checks.md#scoped-writes)
+on independent receipts. Would it reject a permitted variant? Trace each
+condition to this THEN/AND or an incorporated requirement. Keep optional
+observations diagnostic; never fold another line's obligation into this one.
+
 ## Before writing the eval
 
 Run `edd model inspect --repo <app>` before `eval design`. Check the selected

@@ -216,10 +216,16 @@ test('--at-start needs a pinned start code: before any loop, and once the user a
 });
 
 test('a first loop does not start when the code its baseline ran on cannot be rebuilt', (t) => {
-  const { repo, runs } = readyProject(t);
+  const project = readyProject(t);
+  const { repo, runs } = project;
   writeFileSync(path.join(repo, 'app/handler.txt'), 'the code before the change\n');
   const base = startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
   rmSync(path.join(runs, base.run_id, 'code.patch'));
+  const confirmed = confirmChecks(project, { reason: 'Recheck the original start code.' });
+  assert.equal(confirmed.baseline.on_code_now, true);
+  assert.equal(confirmed.baseline.kept, false);
+  assert.equal(confirmed.new_loop_needs.baseline, true);
+  assert.ok(confirmed.warnings.some((warning) => warning.includes('cannot be rebuilt')));
   assert.throws(() => startLoop(repo, CHANGE), (error) => {
     const gap = assertGapShape(gapOf(error, 'start_code_unrecoverable'), { owner: 'agent', layer: 'baseline', run: base.run_id, path: `.genesis/edd/${CHANGE}/runs/${base.run_id}/code.patch` });
     assert.match(gap.message, /cannot be rebuilt/);

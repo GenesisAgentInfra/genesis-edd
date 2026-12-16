@@ -17,7 +17,7 @@ import { endLoop, startLoop as startLoopBare } from '../src/loop.js';
 import { readDecisions } from '../src/records.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
-  AGENT, BEFORE, CHANGE, REF, SPECS, USER, actionOf, assertGapShape, assertNoRoutes, cli, commit, confirmChecks, connect, dropCheck, editChecks, git, harborWhile,
+  AFTER, AGENT, BEFORE, CHANGE, REF, SPECS, USER, actionOf, assertGapShape, assertNoRoutes, cli, commit, confirmChecks, connect, dropCheck, editChecks, git, harborWhile,
   readyProject, reviewFixtures, setResults, startLoop, toLegacy, useFakeTools, writeExpectations, writeFixtureScripts, writeSpec,
 } from './helpers/edd.js';
 
@@ -465,6 +465,41 @@ test('a judge check stays diagnostic unless the user makes its line gating at co
   assert.deepEqual(workflowStatus(repo, CHANGE).layers.confirmation.latest.judge_gating, [judged]);
   review = reviewEval(repo, CHANGE);
   assert.equal(decided(review, 'judge_check')[0].gating, true);
+});
+
+test('confirming after candidate edits keeps the recoverable baseline and honors only the recorded consent', (t) => {
+  const project = readyProject(t, { proof: 'baseline', confirm: false });
+  const { repo, base } = project;
+  setResults(repo, AFTER);
+  const first = confirmChecks(project);
+  assert.equal(first.baseline.kept, true);
+  assert.deepEqual(first.new_loop_needs, { baseline: false, user_consent: true });
+  assert.equal(actionOf(workflowStatus(repo, CHANGE), 'loop', 'start').consent_recorded, false);
+  const confirmed = confirmChecks(project, { startLoop: true, reason: 'The user also authorized this loop.' });
+  assert.deepEqual([confirmed.baseline.recorded, confirmed.baseline.kept, confirmed.baseline.on_code_now], [base.run_id, true, false]);
+  assert.deepEqual(confirmed.new_loop_needs, { baseline: false, user_consent: false });
+  const flow = workflowStatus(repo, CHANGE);
+  assert.equal(flow.continuation.reason, 'start_loop');
+  assert.deepEqual(confirmed.suggestion.command, actionOf(flow, 'loop', 'start').command);
+  const started = startLoopBare(repo, CHANGE);
+  assert.equal(started.loop.baseline, base.run_id);
+  assert.equal(started.worktree_moved, true);
+  assert.equal(started.consent.via, 'confirmation');
+});
+
+test('a changed plan cannot rebaseline candidate edits or start the loop despite consent', (t) => {
+  const project = readyProject(t, { confirm: false });
+  const { repo } = project;
+  confirmChecks(project, { tier: 'full', model: 'synthetic/a', attempts: 1 });
+  startRun(repo, CHANGE, { baseline: true, expect: writeExpectations(repo, EXPECT) });
+  setResults(repo, AFTER);
+  const revised = confirmChecks(project, { tier: 'full', model: 'synthetic/b', attempts: 1, startLoop: true });
+  assert.equal(revised.baseline.kept, false);
+  assert.equal(revised.suggestion, null);
+  const flow = workflowStatus(repo, CHANGE);
+  assert.equal(flow.continuation.reason, 'baseline_candidate_moved');
+  assert.equal(flow.suggestion, null);
+  assert.ok(actionOf(flow, 'loop', 'start').blocked_by.includes('baseline_plan_differs'));
 });
 
 test('eval confirm --start-loop records that the user\'s words also start a loop: the next loop start needs no --by or --ref, and the one after it does', (t) => {

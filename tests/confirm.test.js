@@ -117,6 +117,7 @@ test('eval review lists every THEN line with its checks, counterexamples and pro
   // (each package's input, the environment and the adapter) and the author's
   // pass fixtures, not the verifier.
   const brief = review.reviewer_brief;
+  assert.match(brief.evidence_review, /compliant variant/);
   const at = (id, file) => `.genesis/edd/${CHANGE}/evals/${id}/${file}`;
   assert.ok(brief.give.includes(`openspec/changes/${CHANGE}/specs`));
   for (const file of ['tests/checks.json', 'tests/fixtures/pass.sh', 'instruction.md', 'task.toml']) assert.ok(brief.give.includes(at(FAILURE, file)), `${file}: ${JSON.stringify(brief.give)}`);

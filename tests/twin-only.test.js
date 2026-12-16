@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { configureTwinTask, inspectTwinTask } from '../src/twin-only.js';
+import { twinOnlyMain } from '../src/twin-only-cli.js';
+import { cloudMain } from '../src/cloud-cli.js';
+import { catalogBindingDigest } from '../src/catalog-resolver.js';
+
+const sha = (c) => c.repeat(64);
+const binding = (kind = 'twin') => ({ kind, service_version: 'cap-v1-' + sha('a'), capability_sha256: sha('a'), routes_sha256: sha('b') });
+const catalogAdapter = {
+  frozenServiceBindings(catalog, ids) {
+    if (catalog.status !== 'available' || catalog.source?.provider !== 'cloud') return null;
+    const out = {};
+    for (const id of ids) {
+      if (!catalog.services[id]?.binding) return null;
+      out[id] = structuredClone(catalog.services[id].binding);
+    }
+    return out;
+  },
+  catalogBindingDigest(bindings) { return Object.keys(bindings).length ? sha('d') : null; },
+};
+const hostedAdapter = {
+  cloudJobOptions(options, services) {
+    if (options.upload_authorized !== true) throw Object.assign(new Error('blocked'), { code: 'upload_not_authorized' });
+    assert.deepEqual(Object.keys(options.service_bindings).sort(), [...services].sort());
+    return structuredClone(options);
+  },
+};
+
+function project(t) {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-twin-only-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const task = path.join(repo, 'evals', 'existing');
+  mkdirSync(path.join(task, 'tests'), { recursive: true });
+  writeFileSync(path.join(task, 'task.toml'), 'schema_version = "1.4"\n[verifier]\ncommand = "tests/check.sh"\n');
+  writeFileSync(path.join(task, 'tests', 'check.sh'), '#!/bin/sh\nexit 0\n');
+  writeFileSync(path.join(repo, 'spec.md'), 'existing spec\n');
+  return { repo, task, relative: 'evals/existing' };
+}
+
+function cloud(services = { slack: { binding: binding() } }) {
+  return { version: 1, status: 'available', source: { provider: 'cloud', mode: 'authoritative' }, revision: sha('c'), services };
+}
+
+test('inspect recognizes an existing Harbor task without touching it', (t) => {
+  const { repo, task, relative } = project(t);
+  const beforeTask = readFileSync(path.join(task, 'task.toml'), 'utf8');
+  const beforeVerifier = readFileSync(path.join(task, 'tests/check.sh'), 'utf8');
+  const result = inspectTwinTask(repo, relative);
+  assert.equal(result.status, 'ready');
+  assert.equal(result.task, relative);
+  assert.equal(result.existing, null);
+  assert.deepEqual(result.preserves, ['task.toml', 'verifier', 'spec', 'task content']);
+  assert.equal(readFileSync(path.join(task, 'task.toml'), 'utf8'), beforeTask);
+  assert.equal(readFileSync(path.join(task, 'tests/check.sh'), 'utf8'), beforeVerifier);
+});
+
+test('configure writes only the Twin sidecar and preserves task, verifier and spec', (t) => {
+  const { repo, task, relative } = project(t);
+  const originals = ['task.toml', 'tests/check.sh'].map((file) => [file, readFileSync(path.join(task, file), 'utf8')]);
+  const spec = readFileSync(path.join(repo, 'spec.md'), 'utf8');
+  const result = configureTwinTask(repo, relative, { services: [{ id: 'slack', environment: { SLACK_BASE_URL: 'http://slack' }, seed: { channels: [{ id: 'C1' }] } }] }, {
+    catalog: cloud(), catalogAdapter, hostedAdapter, write: true,
+  });
+  assert.equal(result.status, 'configured');
+  assert.equal(result.wrote, true);
+  assert.equal(result.hosted.status, 'authorization_required');
+  const sidecar = JSON.parse(readFileSync(path.join(task, 'genesis-twin.json'), 'utf8'));
+  assert.equal(sidecar.managed_by, 'genesis-edd/twin-only');
+  assert.deepEqual(sidecar.services.slack.binding, binding());
+  assert.deepEqual(sidecar.services.slack.seed, { channels: [{ id: 'C1' }] });
+  for (const [file, text] of originals) assert.equal(readFileSync(path.join(task, file), 'utf8'), text);
+  assert.equal(readFileSync(path.join(repo, 'spec.md'), 'utf8'), spec);
+});
+
+test('cached and custom catalogs are explicit and never impersonate official Twin authority', (t) => {
+  const { repo, relative } = project(t);
+  const request = { services: [{ id: 'slack' }] };
+  const cached = configureTwinTask(repo, relative, request, { catalog: { ...cloud(), status: 'cached', design_only: true }, catalogAdapter, hostedAdapter });
+  assert.equal(cached.status, 'blocked');
+  assert.equal(cached.code, 'catalog_not_authoritative');
+  const custom = configureTwinTask(repo, relative, request, { catalog: { status: 'available', source: { provider: 'custom' }, services: {} }, catalogAdapter, hostedAdapter });
+  assert.equal(custom.status, 'blocked');
+  assert.equal(custom.code, 'custom_catalog_not_official');
+  assert.equal(custom.custom, true);
+  assert.equal(custom.official, false);
+});
+
+test('GitLab requires Cloud authority and can bind as a Cloud native service', (t) => {
+  const { repo, relative } = project(t);
+  const request = { services: [{ id: 'gitlab', environment: { GITLAB_BASE_URL: 'http://gitlab' } }] };
+  const unavailable = configureTwinTask(repo, relative, request, { catalog: { status: 'unavailable' }, catalogAdapter, hostedAdapter });
+  assert.equal(unavailable.status, 'blocked');
+  const result = configureTwinTask(repo, relative, request, { catalog: cloud({ gitlab: { binding: binding('native') } }), catalogAdapter, hostedAdapter, uploadAuthorized: true });
+  assert.equal(result.status, 'configured');
+  assert.equal(result.official, true);
+  assert.equal(result.hosted.status, 'ready');
+  assert.equal(result.hosted.options.service_bindings.gitlab.kind, 'native');
+});
+
+test('missing shared catalog and Cloud adapters block at their own boundaries instead of cloning schemas', (t) => {
+  const { repo, relative } = project(t);
+  const request = { services: [{ id: 'slack' }] };
+  const noCatalog = configureTwinTask(repo, relative, request, { catalog: cloud() });
+  assert.equal(noCatalog.code, 'catalog_binding_adapter_missing');
+  const noHosted = configureTwinTask(repo, relative, request, { catalog: cloud(), catalogAdapter, uploadAuthorized: true });
+  assert.equal(noHosted.status, 'blocked');
+  assert.equal(noHosted.hosted.code, 'hosted_transport_adapter_missing');
+});
+
+test('existing custom sidecar and differing managed service config are preserved', (t) => {
+  const first = project(t);
+  writeFileSync(path.join(first.task, 'genesis-twin.json'), JSON.stringify({ owner: 'team', services: { slack: { note: 'custom' } } }, null, 2));
+  assert.throws(() => configureTwinTask(first.repo, first.relative, { services: [{ id: 'slack' }] }, { catalog: cloud(), catalogAdapter, hostedAdapter, write: true }), /custom owned/);
+  assert.equal(JSON.parse(readFileSync(path.join(first.task, 'genesis-twin.json'))).owner, 'team');
+
+  const second = project(t);
+  configureTwinTask(second.repo, second.relative, { services: [{ id: 'slack', seed: { channels: [] } }] }, { catalog: cloud(), catalogAdapter, hostedAdapter, write: true });
+  assert.throws(() => configureTwinTask(second.repo, second.relative, { services: [{ id: 'slack', seed: { channels: [{ id: 'other' }] } }] }, { catalog: cloud(), catalogAdapter, hostedAdapter, write: true }), /differs/);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(second.task, 'genesis-twin.json'))).services.slack.seed, { channels: [] });
+});
+
+test('default CLI resolves a live catalog before freezing bindings, without injected adapters', (t) => {
+  const { repo, relative, task } = project(t);
+  const vector = JSON.parse(readFileSync(new URL('./fixtures/catalog-authority-v1.json', import.meta.url)));
+  const cli = fileURLToPath(new URL('../bin/genesis-edd-twin.js', import.meta.url));
+  writeFileSync(path.join(repo, 'twin-request.json'), JSON.stringify({ services: [{ id: 'gitlab' }] }));
+  // Stub only the catalog transport; run the real CLI, resolver and sidecar writer.
+  writeFileSync(path.join(repo, 'python3'), `#!/bin/sh
+[ "$4" = --catalog ] || exit 1
+printf '%s' '${JSON.stringify(vector.catalog)}'
+`, { mode: 0o700 });
+  const result = JSON.parse(execFileSync(process.execPath, [cli, 'configure', '--repo', repo,
+    '--task', relative, '--request', 'twin-request.json', '--write'], {
+    env: { ...process.env, PATH: repo + path.delimiter + process.env.PATH,
+      GENESIS_EDD_RUNNER_URL: 'https://runner.invalid', GENESIS_EDD_RUNNER_TOKEN: 'fake-ticket' },
+  }));
+  assert.equal(result.status, 'configured');
+  assert.equal(result.official, true);
+  const sidecar = JSON.parse(readFileSync(path.join(task, 'genesis-twin.json')));
+  assert.deepEqual(sidecar.services.gitlab.binding, vector.service_bindings.gitlab);
+});
+
+test('CLI entry can inspect and preview with injected shared adapters', async (t) => {
+  const { repo, relative } = project(t);
+  writeFileSync(path.join(repo, 'twin-request.json'), JSON.stringify({ services: [{ id: 'slack' }] }));
+  const inspected = await twinOnlyMain(['inspect', '--repo', repo, '--task', relative]);
+  assert.equal(inspected.status, 'ready');
+  const preview = await twinOnlyMain(['configure', '--repo', repo, '--task', relative, '--request', 'twin-request.json'], {
+    catalog: cloud(), integrations: { catalogAdapter, hostedAdapter },
+  });
+  assert.equal(preview.status, 'configured');
+  assert.equal(preview.wrote, false);
+});
+
+
+test('portable Cloud pack consumes the unchanged sidecar bindings and validates staged seed', (t) => {
+  const { repo, task, relative } = project(t);
+  const request = { services: [{ id: 'slack', seed: { channels: [{ id: 'C1' }] } }] };
+  const configured = configureTwinTask(repo, relative, request, {
+    catalog: cloud(), catalogAdapter: { ...catalogAdapter, catalogBindingDigest }, hostedAdapter, write: true,
+  });
+  assert.equal(configured.status, 'configured');
+  const kit = path.join(repo, 'kit');
+  mkdirSync(kit);
+  writeFileSync(path.join(kit, 'adapter.py'), '# synthetic');
+  writeFileSync(path.join(repo, 'hosts.json'), JSON.stringify({ services: { slack: '127.0.0.2' } }));
+  const args = ['pack', '--repo', repo, '--mode', 'check', '--task', relative, '--kit', 'kit', '--twin-sidecar', '--request', 'hosts.json'];
+  assert.throws(() => cloudMain(args), { code: 'twin_task_not_portable' });
+  const files = {
+    '.edd-kit/environment/standin.py': '# synthetic',
+    '.edd-kit/standins/slack.json': '{"routes":[]}',
+    'standins/slack.json': '{"collections":{"channels":[{"id":"C1"}]}}',
+  };
+  for (const [file, body] of Object.entries(files)) {
+    const target = path.join(task, 'environment', file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  }
+  const packed = cloudMain(args);
+  t.after(() => rmSync(packed.state, { recursive: true, force: true }));
+  assert.equal(packed.status, 'packed');
+  assert.equal(packed.upload_authorized, false);
+  assert.deepEqual(packed.service_bindings.slack, binding());
+  writeFileSync(path.join(task, 'environment/standins/slack.json'), '{}');
+  assert.throws(() => cloudMain(args), { code: 'twin_seed_mismatch' });
+});
+
+test('Twin-only does not follow linked task parents or requests', async (t) => {
+  const { repo, task } = project(t);
+  symlinkSync(path.dirname(task), path.join(repo, 'linked'));
+  assert.throws(() => inspectTwinTask(repo, 'linked/existing'), /symlink/);
+  symlinkSync(path.join(repo, 'spec.md'), path.join(repo, 'twin-request.json'));
+  await assert.rejects(twinOnlyMain(['configure', '--repo', repo, '--task', 'evals/existing', '--request', 'twin-request.json']), /inside the selected project/);
+});

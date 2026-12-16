@@ -12,11 +12,23 @@ import { eventProblem } from './standin.js';
 import { eventSeed } from './external-events.js';
 import { isDeepStrictEqual } from 'node:util';
 import { refreshPlan } from './runtime-refresh.js';
+import { bindingDrift, frozenServiceBindings, runtimeCatalog } from './catalog-resolver.js';
 
 const format = 'genesis.runtime/1';
 const projectFile = '.genesis/edd/runtime.json';
 const changeFile = (name) => `.genesis/edd/${name}/runtime.json`;
 const binding = 'genesis-runtime.json';
+
+// Hosted callers use these helpers at package creation and inspection time.
+// They copy public metadata for a frozen design snapshot, never authorization.
+// Legacy vectors without the incremental fields cannot form a Cloud binding.
+export function freezeServiceBindings(catalog, services) {
+  return frozenServiceBindings(catalog, services);
+}
+
+export function inspectServiceBindings(frozen, current, services) {
+  return bindingDrift(frozen, current, services);
+}
 
 // A legacy kit stays on its original path until the project opts in. Once a
 // project default exists, it can supply an independent snapshot to each change.
@@ -98,8 +110,15 @@ function readRecord(repo, relative, refreshing = false) {
 
 // Keep unknown IDs in the declaration so the portable resolver can report
 // them alongside any other missing inputs instead of throwing on lookup.
-function catalogFor(declaration, frozen) {
+function catalogFor(declaration, frozen, selectedCatalog) {
   if (!declaration.services?.length) return;
+  if (selectedCatalog) return selectedCatalog.schemaVersion === 3 ? selectedCatalog : runtimeCatalog(selectedCatalog);
+  // A frozen Cloud snapshot is readable offline. It is never promoted to live
+  // authorization, and explicit execution checks require a current catalog.
+  if (frozen?.services?.some((service) => service.service_version)) {
+    return { schemaVersion: 3, source: { provider: 'cloud', mode: 'frozen' },
+      services: Object.fromEntries(frozen.services.map((service) => [service.id, structuredClone(service)])) };
+  }
   const provider = catalogProvider();
   const known = new Set(provider.ids());
   const catalog = mockCatalog(declaration.services.map(({ id }) => id).filter((id) => known.has(id)), provider);
@@ -115,26 +134,26 @@ function catalogFor(declaration, frozen) {
   return catalog;
 }
 
-export function resolveRuntime(repo, declaration, candidate = false, frozen) {
+export function resolveRuntime(repo, declaration, candidate = false, frozen, catalog) {
   validateDeclaration(declaration);
   if (declaration.runtime?.name === 'dockerfile') {
     const file = declaration.runtime.file ?? 'Dockerfile';
     const sourceDigest = digest(dockerRecipe(repo, file));
     if (declaration.runtime.sourceDigest && declaration.runtime.sourceDigest !== sourceDigest) throw problem('runtime_stale', 'The selected Dockerfile changed. Review and prepare again.');
     declaration = { install: [], build: [], ...declaration, runtime: { version: '1', ...declaration.runtime, file, sourceDigest } };
-    return prepareRuntime({ declaration, candidate, catalog: catalogFor(declaration, frozen) });
+    return prepareRuntime({ declaration, candidate, catalog: catalogFor(declaration, frozen, catalog) });
   }
   const metadata = runtimeMetadata(repo, declaration.workingDirectory, declaration.runtime?.name);
-  return prepareRuntime({ metadata, declaration, candidate, catalog: catalogFor(declaration, frozen) });
+  return prepareRuntime({ metadata, declaration, candidate, catalog: catalogFor(declaration, frozen, catalog) });
 }
 
 // Evidence can name a catalog dependency without mentioning its binding. Do
 // not infer from arbitrary prose, credentials or SDK imports, or promote a
 // single change's evidence to a default for subsequent changes.
-function withEvidence(repo, handoff, declaration) {
+function withEvidence(repo, handoff, declaration, catalog) {
   const evidence = (handoff?.requirements ?? []).flatMap((req) => (req.scenarios ?? []).flatMap((scenario) =>
     scenario.path === 'branch' ? [] : scenario.evidence ?? []));
-  const known = new Set(catalogProvider().ids());
+  const known = new Set(catalog ? Object.keys(catalog.services ?? {}) : catalogProvider().ids());
   const ids = [...new Set(evidence.filter((id) => known.has(id)))];
   if (!ids.length) return declaration;
   const file = localPath(repo, '.genesis/edd/harness/harness.json');
@@ -144,7 +163,7 @@ function withEvidence(repo, handoff, declaration) {
   return added.length ? { ...declaration, services: [...services, ...added.map((id) => ({ id }))] } : declaration;
 }
 
-export function prepareProject(repo, { name, handoff, runtime, proposal, candidate = false, nodeVersion, protocol, services, harness = false, refresh = false, dryRun = false } = {}) {
+export function prepareProject(repo, { name, handoff, runtime, proposal, candidate = false, nodeVersion, protocol, services, harness = false, refresh = false, dryRun = false, catalog } = {}) {
   if (refresh && harness) throw problem('runtime_invalid', 'Choose either --harness or --refresh.');
   if ((harness || refresh) && !name) throw problem('runtime_spec_missing', '--harness or --refresh requires an exported change name.');
   if (name !== undefined) {
@@ -163,8 +182,8 @@ export function prepareProject(repo, { name, handoff, runtime, proposal, candida
     if (protocol !== 'stdin-json') throw problem('runtime_invalid', 'Use --interface stdin-json or declare the full interface with --runtime FILE.');
     declaration.interface = { kind: 'cli', input: 'stdin-json', output: 'stdout-json', lifecycle: 'per-case' };
   }
-  const effective = withEvidence(repo, handoff?.handoff, declaration);
-  const result = resolveRuntime(repo, effective, candidate);
+  const effective = withEvidence(repo, handoff?.handoff, declaration, catalog);
+  const result = resolveRuntime(repo, effective, candidate, undefined, catalog);
   if (effective !== declaration) result.inferred_services = effective.services.slice(declaration.services?.length ?? 0).map(({ id }) => id);
   const spec = name === undefined ? {} : { change: name, spec: handoff.id, handoff: path.relative(repo, handoff.file) };
   // Preflight the exact files we will write before updating either snapshot.
@@ -183,7 +202,7 @@ export function prepareProject(repo, { name, handoff, runtime, proposal, candida
     result.harness_digest = generated.digest;
   }
   if (!result.digest || dryRun) return { ...spec, ...result, saved: false };
-  const defaults = effective === declaration ? result : resolveRuntime(repo, declaration);
+  const defaults = effective === declaration ? result : resolveRuntime(repo, declaration, false, undefined, catalog);
   const record = { format, digest: defaults.digest, runtime: defaults.runtime, declaration };
   const project = localPath(repo, projectFile);
   if ((runtime !== undefined || proposal !== undefined) && existsSync(project) && json(project)?.format !== format) {
@@ -204,13 +223,22 @@ export function prepareProject(repo, { name, handoff, runtime, proposal, candida
 
 // Workers can read their frozen copy without seeing the candidate. Check
 // freshness only where the actual application is available, not in B's kit.
-export function changeRuntime(repo, name, { check, source = repo } = {}) {
+export function changeRuntime(repo, name, { check, source = repo, catalog } = {}) {
   changeDirectory(repo, name);
   const file = changeFile(name);
   const saved = readRecord(repo, file);
   if (!saved) return null;
   if (check) {
-    const current = resolveRuntime(source, saved.declaration, check === 'candidate', saved.runtime);
+    if (saved.runtime.services?.some((service) => service.service_version) && !catalog) {
+      throw problem('runtime_catalog_unavailable', 'A current Cloud catalog is required to check frozen service bindings. Offline metadata is for design only.');
+    }
+    if (catalog?.design_only || (catalog?.status !== undefined && catalog.status !== 'available') ||
+        ['cache', 'frozen'].includes(catalog?.source?.mode) || catalog?.source?.provider === 'custom') {
+      throw problem('runtime_catalog_unavailable', 'Cached service metadata cannot authorize a runtime check.');
+    }
+    const declaration = saved.runtime.services?.some((service) => service.service_version)
+      ? { ...saved.declaration, services: saved.runtime.services } : saved.declaration;
+    const current = resolveRuntime(source, declaration, check === 'candidate', saved.runtime, catalog);
     if (current.digest !== saved.digest) {
       const fault = problem('runtime_stale', `The application no longer matches ${file}. Run prepare ${name} and review the launch configuration.`);
       for (const { field, message } of [...(current.missing ?? []), ...(current.conflicts ?? [])]) {

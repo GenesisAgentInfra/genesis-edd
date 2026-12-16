@@ -4,7 +4,7 @@ import path from 'node:path';
 import { digest, readJSON, requireProject } from './project.js';
 import { recordedCode } from './spec.js';
 import {
-  changeTier, confirmationFile, confirmationId, confirmationMatch, digestsAt, eddDirectory, entryDigests, evalSnapshot, exportScenarioDigest, fullTierByUser, kitSettings,
+  changeTier, confirmationFile, confirmationId, confirmationMatch, digestsAt, eddDirectory, entryDigests, evalSnapshot, evidenceReview, exportScenarioDigest, fullTierByUser, kitSettings,
   latestConfirmation, matchFiles, networkUndeclared, networkUndeclaredText, packagesBetween, proposedTier, readConfirmation, requireSpec, reviewFile, samePackage, scenariosNamed,
   thenKey, unboundDigest, validateEval, variabilitySignals,
 } from './eval.js';
@@ -13,7 +13,8 @@ import {
   ledgerState, ledgerText, lineProofs, liveCase, loopRecordOf, ofLoop, pinnedStart, planNeeds, planOf, proofKey, readRuns, recordedBaseline, restoreHint, sameCode, sameCodeResults,
   sealedSchedule, sharedMismatches, usableRun, usageOfRuns, withHostNote, declaredHostNames,
 } from './run.js';
-import { baselinePackagesDiffer, baselinePlanDiffers, changedFiles, loopPhase, loopStatus } from './loop.js';
+import { evalEligibility } from './confidence.js';
+import { baselineCodeGaps, baselinePackagesDiffer, baselinePlanDiffers, changedFiles, loopPhase, loopStatus } from './loop.js';
 
 // What a reviewer says of one line: the checks say what it says, say less,
 // say more, say something else, can never fail, or no program can tell.
@@ -1250,6 +1251,7 @@ export function reviewEval(repo, name) {
     then: later
       ? `Then answer each question into review.json, from the review_template (\`eval review --template FILE\` writes it to FILE, outside the project): a verdict and a note for every line${diffs}. Set review.origin to review, or to self-review when the author reviews alone.`
       : `Then read the verifier and answer each question into review.json, from the review_template of this review (\`eval review --template FILE\` writes it to FILE, outside the project)${lacking.length && !finished ? ', which the reviewer gets with the questions once the counterexamples are proved' : ''}: a verdict and a note for every line${diffs}. The template names each package by its run_digest, which a counterexample leaves as it was; a fix to the verifier changes the package, and the template of the review before it no longer answers for it.${keptLines ? ` ${keptLines} line${keptLines === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (must_show.lines[].carried), since what ${keptLines === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.${revisedNow ? ` For ${keptLines === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.` : ''}` : ''}${light ? ' For a line proved by its failure before the change, the baseline must have failed for the behavior this line changes, not for another reason.' : ''} Set review.origin to review, or to self-review when the author reviews alone.`,
+    evidence_review: evidenceReview,
     // The lines that need a counterexample.
     lines: later || finished ? [] : lacking.map((row) => ({ package: row.case, then: row.then })),
     // What the reviewer may read from the start. An entry here inside a
@@ -1692,20 +1694,21 @@ export function confirmEval(repo, name, options = {}) {
     return { ...result, loop: { started_at: state.loop.started_at, phase, ended: false },
       suggestion: { command: ['loop', 'status', name, '--repo', repo], why: 'the loop goes on with these checks' } };
   }
-  // A baseline recorded before the confirmation is the one the loop starts on
-  // while it ran these packages, as they are, with the plan the user
-  // confirmed, on the code as it is now, and behaved as declared; one that
-  // records that nothing could run, while it keeps that plan and those
-  // packages on that code. Until a loop of this change is accepted, that code
-  // is the start code of the change's first unaccepted loop, whatever the code
-  // is now.
+  // The worktree may already contain candidate edits. Re-recording the
+  // baseline on those edits would silently move the comparison point.
   const recorded = recordedBaseline(repo, name, spec);
   const pin = pinnedStart(repo, name);
   const codeNow = codeSnapshot(repo).snapshot;
-  const where = pin ? pin.start : codeNow;
-  const packagesKept = recorded && (recorded.is_baseline ? !recorded.baseline_mismatch?.length && !baselinePackagesDiffer(recorded, evals.cases)
+  const onCodeNow = recorded ? sameCode(recorded.code_snapshot, codeNow, repo) : null;
+  const codeGaps = recorded ? baselineCodeGaps(repo, name, recorded, pin) : [];
+  const packagesKept = recorded && (recorded.is_baseline ? !baselinePackagesDiffer(recorded, evals.cases)
     : !packagesBetween(recorded, snapshot).length);
-  const kept = Boolean(recorded && !baselinePlanDiffers(evals, recorded, entry) && packagesKept && sameCode(recorded.code_snapshot, where, repo) === true);
+  const kept = Boolean(recorded && !isLost(recorded) && evalEligibility(recorded).eligible && !recorded.baseline_mismatch?.length
+    && !baselinePlanDiffers(evals, recorded, entry) && packagesKept && !codeGaps.length
+    && (recorded.is_baseline || plan.tier !== 'light' || requireProject(repo).mode !== 'existing'));
+  const moved = recorded && !pin && onCodeNow !== true;
+  if (codeGaps.length) warnings.push(...codeGaps.map((gap) => gap.message));
+  if (moved && !kept) warnings.push('The recorded baseline is not reusable and the working directory does not establish its start code. Restore the pre-change code before recording another baseline.');
   // A baseline that records that nothing could run is recorded again the same
   // way. A new project connects its packages before its first baseline.
   const unavailable = recorded && !recorded.is_baseline ? recorded.baseline_unavailable_reason ?? 'no_implementation' : null;
@@ -1718,14 +1721,16 @@ export function confirmEval(repo, name, options = {}) {
     // when it ran these packages with this plan on the start code; whether
     // the start code is pinned by an earlier loop of this change; and whether
     // it is in the working directory now.
-    baseline: { recorded: recorded?.run_id ?? null, kept, ...(unavailable ? { unavailable } : {}), on: pin ? 'start_code' : 'working_directory',
+    baseline: { recorded: recorded?.run_id ?? null, kept, ...(recorded ? { on_code_now: onCodeNow } : {}), ...(unavailable ? { unavailable } : {}), on: pin ? 'start_code' : 'working_directory',
       ...(pin ? { start_code: restoreHint(name, pin.loop, null), code_is_start: sameCode(codeNow, pin.start, repo) === true } : {}), at_start: atStart },
     unchecked, unconnected, ...(connectFirst ? { connect_first: true } : {}),
     // What a new loop on these checks still needs: a baseline that keeps them,
     // and the user's consent, which --start-loop recorded with these words.
     new_loop_needs: { baseline: !kept, user_consent: !entry.start_loop },
-    suggestion: kept ? { command: ['loop', 'start', name, '--repo', repo], why: 'the recorded baseline keeps these checks and this plan' }
-      : connectFirst ? null
+    suggestion: kept ? { command: ['loop', 'start', name, '--repo', repo], why: moved
+      ? 'start on the recorded baseline; the working directory contains candidate edits, not a new baseline'
+      : 'the recorded baseline keeps these checks and this plan' }
+      : connectFirst || moved || codeGaps.some((gap) => gap.code === 'start_code_unrecoverable' && pin) ? null
         // The expected results the baseline is compared with go with it,
         // when the file is there: a baseline reads them only from --expect.
         : { command: ['run', 'start', name, '--baseline', ...(atStart ? ['--at-start'] : []), ...(unavailable ? ['--unavailable', unavailable] : expectations ? ['--expect', expectations] : []), '--repo', repo],

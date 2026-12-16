@@ -1,0 +1,230 @@
+{
+  "description": "Public synthetic catalog interoperability vectors. No credentials, implementations or runtime evidence.",
+  "catalog": {
+    "version": 1,
+    "services": {
+      "gitlab": {
+        "kind": "twin",
+        "interfaces": [
+          "http",
+          "mcp"
+        ],
+        "routes": [
+          "GET /api/v4/projects",
+          "POST /api/v4/projects/{id}/issues"
+        ],
+        "operations": [
+          "create_issue",
+          "list_projects"
+        ],
+        "collections": [
+          "issues",
+          "projects"
+        ],
+        "events": [
+          "after_request"
+        ],
+        "evidence": [
+          "external_events",
+          "requests",
+          "state"
+        ],
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "compatible_client_routes_sha256": [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        ],
+        "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2"
+      },
+      "stripe": {
+        "kind": "native",
+        "interfaces": [
+          "http"
+        ],
+        "routes": [
+          "GET /v1/charges",
+          "GET /v1/charges/{id}",
+          "POST /v1/charges"
+        ],
+        "operations": [],
+        "collections": [
+          "charges"
+        ],
+        "events": [],
+        "evidence": [
+          "requests",
+          "state"
+        ],
+        "routes_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "compatible_client_routes_sha256": [],
+        "service_version": "cap-v1-ec5f66e118df5c472afd8b9bac0dba39aed67ae6ab1e21bee11488f6ea387aeb",
+        "capability_sha256": "ec5f66e118df5c472afd8b9bac0dba39aed67ae6ab1e21bee11488f6ea387aeb"
+      }
+    },
+    "revision": "4492eab7337a9b00c79a56c9352ff46a93a9a5f54ce403f7f2b973d9dfd03b25"
+  },
+  "legacy_catalog": {
+    "version": 1,
+    "services": {
+      "gitlab": {
+        "kind": "twin",
+        "interfaces": [
+          "http",
+          "mcp"
+        ],
+        "routes": [
+          "GET /api/v4/projects",
+          "POST /api/v4/projects/{id}/issues"
+        ],
+        "operations": [
+          "create_issue",
+          "list_projects"
+        ],
+        "collections": [
+          "issues",
+          "projects"
+        ],
+        "events": [
+          "after_request"
+        ],
+        "evidence": [
+          "external_events",
+          "requests",
+          "state"
+        ],
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "compatible_client_routes_sha256": [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        ]
+      },
+      "stripe": {
+        "kind": "native",
+        "interfaces": [
+          "http"
+        ],
+        "routes": [
+          "GET /v1/charges",
+          "GET /v1/charges/{id}",
+          "POST /v1/charges"
+        ],
+        "operations": [],
+        "collections": [
+          "charges"
+        ],
+        "events": [],
+        "evidence": [
+          "requests",
+          "state"
+        ],
+        "routes_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "compatible_client_routes_sha256": []
+      }
+    }
+  },
+  "canonical_capabilities": {
+    "gitlab": "{\"collections\":[\"issues\",\"projects\"],\"compatible_client_routes_sha256\":[\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"],\"events\":[\"after_request\"],\"evidence\":[\"external_events\",\"requests\",\"state\"],\"interfaces\":[\"http\",\"mcp\"],\"kind\":\"twin\",\"operations\":[\"create_issue\",\"list_projects\"],\"routes\":[\"GET /api/v4/projects\",\"POST /api/v4/projects/{id}/issues\"],\"routes_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+    "stripe": "{\"collections\":[\"charges\"],\"compatible_client_routes_sha256\":[],\"events\":[],\"evidence\":[\"requests\",\"state\"],\"interfaces\":[\"http\"],\"kind\":\"native\",\"operations\":[],\"routes\":[\"GET /v1/charges\",\"GET /v1/charges/{id}\",\"POST /v1/charges\"],\"routes_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}"
+  },
+  "normalized_capabilities": {
+    "gitlab": {
+      "kind": "twin",
+      "interfaces": [
+        "http",
+        "mcp"
+      ],
+      "routes": [
+        "GET /api/v4/projects",
+        "POST /api/v4/projects/{id}/issues"
+      ],
+      "operations": [
+        "create_issue",
+        "list_projects"
+      ],
+      "collections": [
+        "issues",
+        "projects"
+      ],
+      "events": [
+        "after_request"
+      ],
+      "evidence": [
+        "external_events",
+        "requests",
+        "state"
+      ],
+      "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "compatible_client_routes_sha256": [
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ]
+    },
+    "stripe": {
+      "kind": "native",
+      "interfaces": [
+        "http"
+      ],
+      "routes": [
+        "GET /v1/charges",
+        "GET /v1/charges/{id}",
+        "POST /v1/charges"
+      ],
+      "operations": [],
+      "collections": [
+        "charges"
+      ],
+      "events": [],
+      "evidence": [
+        "requests",
+        "state"
+      ],
+      "routes_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "compatible_client_routes_sha256": []
+    }
+  },
+  "authorized_subset_catalog": {
+    "version": 1,
+    "revision": "4492eab7337a9b00c79a56c9352ff46a93a9a5f54ce403f7f2b973d9dfd03b25",
+    "services": {
+      "gitlab": {
+        "kind": "twin",
+        "interfaces": [
+          "http",
+          "mcp"
+        ],
+        "routes": [
+          "GET /api/v4/projects",
+          "POST /api/v4/projects/{id}/issues"
+        ],
+        "operations": [
+          "create_issue",
+          "list_projects"
+        ],
+        "collections": [
+          "issues",
+          "projects"
+        ],
+        "events": [
+          "after_request"
+        ],
+        "evidence": [
+          "external_events",
+          "requests",
+          "state"
+        ],
+        "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "compatible_client_routes_sha256": [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        ],
+        "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+        "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2"
+      }
+    }
+  },
+  "service_bindings": {
+    "gitlab": {
+      "capability_sha256": "0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2",
+      "kind": "twin",
+      "routes_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service_version": "cap-v1-0cd5e5cfc6588b0e0db2e629f154ddb76af7f60b9ca787b15f7b8eb394a7fda2"
+    }
+  }
+}
