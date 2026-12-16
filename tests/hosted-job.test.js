@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cloudJobCall, cloudPackageCall, cloudResumeCall } from '../src/instabox.js';
+import { cloudJobCall, cloudPackageCall, cloudResumeCall, hostedCall } from '../src/instabox.js';
 import { cloudJobOptions, cloudJobHeaders, cloudServiceBindings, inspectCloudResult, validateCloudReceipt } from '../src/hosted-job.js';
 import { cloudVerificationStatus, verificationStatus } from '../src/runtime-receipt.js';
 
@@ -107,11 +107,100 @@ test('the modern call carries consent only from caller options and never task me
   assert.throws(() => cloudResumeCall('state', identity()), { code: 'upload_not_authorized' });
 });
 
+const runtimeProof = { kind: 'runtime_probe', context_sha256: 'a'.repeat(64) };
+const fixtureProof = { ...runtimeProof, kind: 'package_fixture', fixture: 'good', steps: ['one', 'two'] };
+const patchProof = { ...runtimeProof, kind: 'package_patch', fixture: 'bad' };
+
+test('only caller-selected eval proofs enter options.json beside agent, never in Cloud metadata', () => {
+  const item = { id: 'case', directory: 'task', hosts: { gitlab: '127.0.0.2' }, proof: runtimeProof };
+  const call = (opts) => hostedCall(item, 'out', 'logs', { cloud: options(), harness: 'kit', timeout: 1, ...opts },
+    opts.proof?.steps?.length || 1);
+  assert.equal(Object.hasOwn(JSON.parse(call({}).command.at(-1)), 'proof'), false);
+  for (const [proof, agent] of [[runtimeProof, 'genesis_runtime:RuntimeAgent'], [{ ...runtimeProof, kind: 'package_probe' }, 'nop'],
+    [patchProof, 'nop'], [fixtureProof, 'genesis_fixture:FixtureAgent'], [{ ...fixtureProof, steps: [] }, 'genesis_fixture:FixtureAgent']]) {
+    const job = call({ proof, agent });
+    const cfg = JSON.parse(job.command.at(-1));
+    assert.deepEqual(job.proof, proof);
+    assert.deepEqual(cfg.proof, proof);
+    assert.deepEqual(cfg.cloud, options());
+    assert.equal(cfg.agent, agent);
+    assert.equal(cfg.desktop, false);
+    assert.equal(cfg.steps, proof.steps?.length || 1);
+  }
+  for (const proof of [null, [], {}, { ...runtimeProof, kind: 'check' }, { ...runtimeProof, extra: true },
+    ...['A'.repeat(64), 'a'.repeat(63), 'sha256:' + 'a'.repeat(64), 1].map((context_sha256) => ({ ...runtimeProof, context_sha256 })),
+    { ...runtimeProof, fixture: 'x' }, { ...runtimeProof, kind: 'package_probe', steps: [] }, { ...patchProof, steps: [] },
+    { ...runtimeProof, kind: 'package_patch' }, { ...patchProof, fixture: null }, { ...patchProof, kind: 'package_fixture' },
+    { ...runtimeProof, kind: 'package_fixture', steps: [] }, { ...fixtureProof, steps: 'one' }, { ...fixtureProof, steps: [1] }]) {
+    assert.throws(() => call({ proof }), { code: 'proof_invalid' });
+  }
+  for (const changes of [{ cloud: undefined }, { cloud: options('verify') }, { cloud: options('check') },
+    { cloud: { ...options(), proof: runtimeProof } }, { cloud: { ...options(), upload_authorized: false } },
+    { model: 'x' }, { modelAccess: { provider: 'openai' } }, { desktop: true }, { browserOrigin: 'https://example.invalid' }]) {
+    assert.throws(() => call({ proof: runtimeProof, agent: 'genesis_runtime:RuntimeAgent', ...changes }), { status: 'blocked' });
+  }
+});
+
 test('the public evidence inspector validates gzip bytes and the independent VM receipt', () => {
   for (const mode of ['check', 'eval']) {
     const { data, receipt, expected, vm } = artifact(mode);
     assert.deepEqual(inspectCloudResult(data, receipt, expected), vm);
     assert.throws(() => inspectCloudResult(Buffer.concat([data, Buffer.from('changed')]), receipt, expected), { code: 'vm_receipt_invalid' });
+  }
+});
+
+test('a proof binds the exact VM echo and one trial, not the job summary, static status or cached flags', () => {
+  const trial = Buffer.from('{"verifier_result":{"rewards":{"reward":0}}}');
+  const files = { 'harbor/result.json': Buffer.from('{}'), 'harbor/trial/result.json': trial };
+  const inspect = ({ data, receipt, expected }, proof = fixtureProof) => inspectCloudResult(data, receipt, expected, proof);
+  const ok = artifact('eval', { proof: fixtureProof }, files);
+  assert.deepEqual(inspect(ok), ok.vm, 'fixture execution can legitimately fail a business check');
+  assert.throws(() => inspectCloudResult(ok.data, ok.receipt, ok.expected), { status: 'blocked' });
+  for (const proof of [patchProof, { ...fixtureProof, steps: ['two', 'one'] }, { ...fixtureProof, fixture: 'other' },
+    { ...fixtureProof, context_sha256: 'b'.repeat(64) }]) {
+    assert.throws(() => inspect(ok, proof), { status: 'blocked' });
+  }
+  for (const changes of [{}, { proof: { ...fixtureProof, extra: true } }, { proof: fixtureProof, harbor_exit: 1 },
+    { proof: fixtureProof, check_steps: [] }, { proof: fixtureProof, model_access: {} }, { proof: fixtureProof, browser: true },
+    { proof: fixtureProof, desktop: true }, { proof: fixtureProof, recording: {} },
+    { proof: fixtureProof, job: '2'.repeat(32) }, { proof: fixtureProof, input_sha256: 'c'.repeat(64) },
+    { proof: fixtureProof, service_bindings: {} }, { proof: fixtureProof, eval_count: 0 }]) {
+    const row = artifact('eval', changes, files);
+    Object.assign(row.receipt, { verified: true, proof: fixtureProof });
+    assert.throws(() => inspect(row), { status: 'blocked' });
+  }
+  for (const entries of [{ 'harbor/result.json': trial }, { 'harbor/trial/steps/one/result.json': trial },
+    { 'harbor/trial/result.json': Buffer.from('not JSON') }, { ...files, 'harbor/other/result.json': trial }]) {
+    assert.throws(() => inspect(artifact('eval', { proof: fixtureProof }, entries)), { status: 'blocked' });
+  }
+  for (const mode of ['check', 'verify']) {
+    assert.throws(() => inspect(artifact(mode, { proof: fixtureProof }, files)), { status: 'blocked' });
+  }
+  for (const changes of [{ execution: 'archive_verify_only' }, { execution: 'instabox_check' }, { cleanup_verified: false },
+    { vm_receipt_sha256: 'd'.repeat(64) }, { result_sha256: 'e'.repeat(64) }]) {
+    const receipt = { ...ok.receipt, audit: { ...ok.receipt.audit, ...changes } };
+    assert.throws(() => inspect({ ...ok, receipt }), { status: 'blocked' });
+  }
+});
+
+test('only runtime acceptance requests exact passing checks; a failed probe stays downloadable', () => {
+  const checks = ['start', 'reply', 'shape', 'service-gitlab'];
+  const probe = (reward) => artifact('eval', { proof: runtimeProof }, {
+    'harbor/trial/result.json': Buffer.from(JSON.stringify({ exception_info: null, verifier_result: { rewards: { reward } } })),
+    'harbor/trial/verifier/reward.json': Buffer.from(JSON.stringify({ reward })),
+    'harbor/trial/verifier/check-results.json': Buffer.from(JSON.stringify({ results: checks.map((id) => ({ id,
+      result: id === 'shape' && !reward ? 'fail' : 'pass', evidence: id === 'service-gitlab' ? 'observed' : id })) })),
+  });
+  const inspect = ({ data, receipt, expected }, ids) => inspectCloudResult(data, receipt, expected, runtimeProof, ids);
+  const success = probe(1), failure = probe(0);
+  assert.deepEqual(inspect(success, checks), success.vm);
+  assert.deepEqual(inspect(failure), failure.vm);
+  assert.throws(() => inspect(failure, checks), { status: 'blocked' });
+  for (const ids of [null, [], checks.slice(1), [...checks, 'extra'], ['start', 'start', 'shape', 'service-gitlab']]) {
+    assert.throws(() => inspect(success, ids), { status: 'blocked' });
+  }
+  for (const proof of [undefined, patchProof]) {
+    assert.throws(() => inspectCloudResult(success.data, success.receipt, success.expected, proof, checks), { status: 'blocked' });
   }
 });
 

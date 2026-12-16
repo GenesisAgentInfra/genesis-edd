@@ -219,7 +219,7 @@ scope. For a deterministic single-send case, set `"across":"attempts"` on
 `stable` only when the same logical snapshot can be recreated in independent
 trials. Include the full snapshot identity in `by`. Keep the per-trial count
 and authorization checks in `all`. This mode requires a sealed, single-task
-package without live dependencies. Use it with the local Docker runner.
+package without live dependencies. Prove both attempts on the selected backend.
 
 The generated positive fixture and a full local model-free run use two fresh
 trials. Each must have exactly one matching request. No request is retried

@@ -42,7 +42,8 @@ test('a head run is refused until a baseline is recorded, and workflow status pr
   const status = workflowStatus(repo, CHANGE);
   const baseline = actionOf(status, 'run', 'start', '--baseline');
   assert.deepEqual([baseline.allowed, baseline.needed, baseline.blocked_by], [true, true, []], JSON.stringify(baseline));
-  const head = status.actions.find((entry) => entry.command.join(' ') === ['run', 'start', CHANGE, '--repo', repo].join(' '));
+  assert.equal(status.layers.machine.backend, 'docker');
+  const head = status.actions.find((entry) => entry.command.join(' ') === ['run', 'start', CHANGE, '--repo', repo, '--env', 'docker'].join(' '));
   assert.ok(head.blocked_by.includes('baseline_missing'), JSON.stringify(head));
   assert.equal(status.continuation.reason, 'baseline_expectations');
   assert.equal(status.suggestion, null);
@@ -98,7 +99,8 @@ test('a baseline with no runnable package is blocked, executes nothing and does 
   // Nothing can run: a baseline that runs and a head run are both refused for it.
   const status = workflowStatus(repo, CHANGE);
   assert.ok(actionOf(status, 'run', 'start', '--baseline').blocked_by.includes('no_runnable_case'), JSON.stringify(status.actions));
-  const head = status.actions.find((entry) => entry.command.join(' ') === ['run', 'start', CHANGE, '--repo', repo].join(' '));
+  assert.equal(status.layers.machine.backend, 'docker');
+  const head = status.actions.find((entry) => entry.command.join(' ') === ['run', 'start', CHANGE, '--repo', repo, '--env', 'docker'].join(' '));
   assert.ok(head.blocked_by.includes('no_runnable_case'), JSON.stringify(head));
 });
 

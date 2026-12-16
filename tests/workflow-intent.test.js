@@ -183,7 +183,8 @@ test('Cloud workflow status does not probe local Docker while an eval check is p
   const status = workflowStatusForIntent(project.repo, CHANGE, 'Evaluate', { backend: 'instabox' });
   assert.equal(status.status.layers.machine.docker, null);
   const proof = status.status.actions.find((action) => action.command[0] === 'eval' && action.command[1] === 'check');
-  assert.equal(proof.allowed, false, 'an unimplemented Cloud proof is not runnable');
-  assert.ok(proof.blocked_by.includes('cloud_package_proof_unavailable'));
+  assert.equal(proof.allowed, true, JSON.stringify(proof.blocked_by));
+  assert.deepEqual(proof.command.slice(-3), ['--env', 'instabox', '--authorize-upload']);
+  assert.ok(proof.needs.includes('upload_authorization'));
   assert.equal(existsSync(dockerLog), false, existsSync(dockerLog) ? readFileSync(dockerLog, 'utf8') : '');
 });

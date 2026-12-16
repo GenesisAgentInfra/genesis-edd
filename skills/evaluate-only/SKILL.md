@@ -10,11 +10,18 @@ Genesis EDD for its Spec, runtime preparation, eval package and evaluation
 path. The application can adopt the EDD project files or call the standalone
 `genesis-edd-evaluate` entry from another integration.
 
-Run the entry with `--repo <app>` and the exported change name. Cloud is the
-default execution target. Add `--authorize-upload` only after the user explicitly
+Run the entry with `--repo <app>` and the exported change name. The entry reads the
+change’s environment, defaulting to Cloud if unset. `--env cloud` and `--env instabox`
+preview the same target without saving or starting a job. Add `--authorize-upload` only after the user explicitly
 authorizes uploading the sealed request. Select `--env docker` explicitly when a local
 compatibility run is intended. The command never falls back from Cloud to
 local Docker.
+
+For actual Cloud probes use `run verify <change> --env instabox --authorize-upload`
+with `--input FILE` or `--proposal FILE`. Prove packages separately with
+`eval check <change> --env instabox --authorize-upload`. Review the scope and
+obtain approval for each upload, including inherited Cloud `run start`.
+A local proof cannot substitute for a Cloud proof.
 
 The path preserves these boundaries.
 

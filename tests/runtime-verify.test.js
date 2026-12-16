@@ -104,6 +104,7 @@ test('existing app: verify uses a disposable Runner task before the first packag
   for (const folder of ['evals', 'runs', 'checks']) assert.ok(!existsSync(file(`${change}/${folder}`)), folder);
   assert.equal(status(), 'verified');
   assert.deepEqual(option().slice(0, 3), ['eval', 'new', CHANGE]);
+  assert.throws(() => newEval(repo, CHANGE, { journey: true, caseBrief: true, cloud: true }), { code: 'runtime_verification_required' });
   const kit = brief();
   assert.equal(kit.verification.status, 'verified');
   assert.equal(kit.harness.agent, runtimeAgent);

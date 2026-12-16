@@ -89,13 +89,13 @@ agent 会从两条路径里推荐一条，由你来选。
 
 **在本地准备评测。** 导出 Spec 并选择评测路径后，在编写评测或分发 A/B 任务前使用 [prepare 技能](skills/prepare/SKILL.md)。即使静态检测已完整，宿主 Coding Agent 也要结合 `genesis-edd inspect <change> --repo <app>` 和代码复核入口，提出有依据的运行方案。手动接入可用 `genesis-edd prepare <change> --repo <app> --dry-run` 预览 Node.js 或 Python 配置，不执行脚本。[如何声明运行契约，包括从零开发的项目](skills/agent-spec/references/prepare.md)。
 
-**写第一个评测包前，先检查应用能否运行。** 对于收发 JSON 的 Node、Python 或 Dockerfile 产物（命令行应用或 HTTP 服务），经你同意后，可以运行 `genesis-edd run verify <change> --repo <app> --env docker --input .genesis/inputs/probe.json`，用一条安全的模拟请求检查安装、构建、启动和 JSON 往返，不判断业务对错。需要外部服务时，用 `genesis-edd catalog slack` 离线查看服务能力，在 `prepare` 时加 `--service slack`，验证和评测就会使用同一套替身。`ready` 只表示服务已就绪，`observed` 才表示收到了请求。暂不支持的服务可用 `run verify <change> --defer needs-standins` 明确延期。新项目可用 `prepare <change> --harness` 只生成启动配置，不等应用写完。编写评测包用的是随工具分发的替身配置，不需要云账号。用 `prepare <change> --refresh --dry-run` 可以预览启动配置的更新。
+**写第一个评测包前，先检查应用能否运行。** 对于收发 JSON 的 Node、Python 或 Dockerfile 产物（命令行应用或 HTTP 服务），经你同意后，可以运行 `genesis-edd run verify <change> --repo <app> --env instabox --authorize-upload --input .genesis/inputs/probe.json`（本地执行时把两个云端选项换成 `--env docker`），用一条安全的模拟请求检查安装、构建、启动和 JSON 往返，不判断业务对错。需要外部服务时，用 `genesis-edd catalog slack` 离线查看服务能力，在 `prepare` 时加 `--service slack`，验证和评测就会使用同一套替身。`ready` 只表示服务已就绪，`observed` 才表示收到了请求。暂不支持的服务可用 `run verify <change> --defer needs-standins` 明确延期。新项目可用 `prepare <change> --harness` 只生成启动配置，不等应用写完。编写评测包用的是随工具分发的替身配置，不需要云账号。用 `prepare <change> --refresh --dry-run` 可以预览启动配置的更新。
 
 **不初始化 EDD 也能接入。** 使用 `genesis-edd intake request.json --repo <父目录>` 解析运行配置，默认不写文件、不启动应用。参见[请求格式和本地 Docker 运行方式](skills/agent-spec/references/prepare.md#run-a-standalone-request)。只有显式启用[托管 Agent](skills/agent-spec/references/prepare.md#optional-managed-agent) 才会请求配置的模型端点。
 
-**写好 eval 后，EDD 会问你要「本地跑」还是「云端跑」。** 选好后才会开始。选本地时传 `--env docker`，启动 Docker，用 `uv tool install harbor==0.27.0` 安装 Harbor。本地运行不需要 Genesis 凭证或云账号。
+**同一个改动只需选择一次环境。** `--env instabox`（别名 `cloud`）选择[云端运行服务](skills/run-eval/references/runs.md#instabox)，需要 Genesis 运行凭证。`--env docker` 切换到本地，需要启动 Docker 并用 `uv tool install harbor==0.27.0` 安装 Harbor。`prepare <change>`、`eval environment`、`run verify`、`eval check` 和 `run start` 可以保存选择。`workflow status --env` 只预览，不改选择。云端失败不会自动改用本地。
 
-要把封存的评测包放到云端运行，给 `run start` 加上 `--env instabox`。[云端运行服务](skills/run-eval/references/runs.md#instabox) 用 Genesis 运行凭证开一台临时 VM，返回行为证据后销毁机器。省略参数时，CLI 会列出两个选项并等待选择，不会启动评测。
+**每次上传需单独授权。** 核对文件后，云端 `run verify` 和 `eval check` 都要加 `--authorize-upload`。例如，选好云端后用 `genesis-edd eval check <change> --authorize-upload` 验证评测包。本地证明不能替代云端证明。继承云端选择的 `run start` 也需要 `--authorize-upload`；显式执行 `run start <change> --env instabox` 仍表示授权本次上传。尚未选择环境时，`run start` 只列出选项，不启动评测。
 
 **新项目。** Spec 确认后，宿主同时派发两个独立会话。A 实现首版代码，B 在隔离的工作区按同一份 Spec 编写并验证评测包。候选和封存的评测包都就绪后，B 按你选的环境运行。首轮通过就进入人工验收，确认的业务失败交给 A 修复。[并行工作流](skills/agent-spec/SKILL.md#dispatching-a-new-projects-eval-path)
 

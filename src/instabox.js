@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'yaml';
 import { usesHostedProvider, serviceExecution, standinImage } from './mock-catalog.js';
 import { ROOT, localPath } from './project.js';
-import { cloudBlocked, cloudJobOptions } from './hosted-job.js';
+import { cloudBlocked, cloudJobOptions, cloudProof } from './hosted-job.js';
 
 const assets = path.join(ROOT, 'skills/write-eval/assets');
 const usesTwin = (name) => serviceExecution(name).cloud.provider === 'twins';
@@ -147,11 +147,17 @@ export function runnerTools() {
   return { harbor: 'harbor 0.27.0', docker: null, cpus: 1, gaps };
 }
 
+// Generated infrastructure is neither a Twin binding nor a custom service
+// ledger. Recover only these reserved identifiers, then match the entire
+// portable Compose document to the generator before retaining anything.
+const dependencies = new Map([['edd-model', 'stub'], ['edd-postgres', 'postgres'], ['edd-redis', 'redis']]);
+export const runtimeSidecar = (name) => dependencies.has(name);
+
 // Retaining containers is opt-in. Compare the portable Compose structure with
 // the generator rather than trusting a command prefix or a service label.
-function mixedProviders(dir, doc, names, cloudServices, loopback) {
+function mixedProviders(dir, doc, names, cloudServices, loopback, sidecars) {
   const official = names.filter(usesHostedProvider);
-  if (!Array.isArray(cloudServices) || !official.length || cloudServices.length !== official.length ||
+  if (!Array.isArray(cloudServices) || (!official.length && (names.length || !sidecars.length)) || cloudServices.length !== official.length ||
       !official.every((name) => cloudServices.includes(name))) {
     throw new Error('cloudServices must explicitly select all and only the official Cloud services, once each.');
   }
@@ -159,7 +165,9 @@ function mixedProviders(dir, doc, names, cloudServices, loopback) {
   if (names.some((name) => !/^[a-z][a-z0-9_-]*$/.test(name))) throw new Error('Invalid stand-in service name.');
   const main = doc.services.main;
   const standins = names.map((name) => ({ name, config: { sdk_loopback: name === loopback } }));
-  const runtime = doc.configs?.http ? { interface: { kind: 'http', port: main.environment?.PORT } } : undefined;
+  const runtime = { interface: doc.configs?.http ? { kind: 'http', port: main.environment?.PORT } : { kind: 'cli' },
+    dependencies: sidecars.map((name) => ({ kind: name === 'edd-model' ? 'model' : 'infrastructure',
+      provider: dependencies.get(name), env: 'BOUND_BY_PROJECT' })) };
   const expected = parse(composeText(standins, standinImage, Boolean(doc.configs?.record), false, runtime,
     { intervals: Boolean(doc.volumes?.intervals) })
     .replaceAll('${GENESIS_EDD_REPO}', './.edd-source').replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit'));
@@ -174,6 +182,8 @@ function mixedProviders(dir, doc, names, cloudServices, loopback) {
   if (!inputs.every((input) => lstatSync(localPath(dir, input), { throwIfNoEntry: false })?.isFile())) {
     throw new Error('Mixed staging requires a portable copy with its generated build and stand-in files.');
   }
+  if (sidecars.includes('edd-model') && !readFileSync(localPath(dir, doc.configs.model.file))
+    .equals(readFileSync(path.join(ROOT, 'src/harbor/model_stub.py')))) throw new Error('Expected the generated synthetic model stub.');
   return official;
 }
 
@@ -187,14 +197,16 @@ export function stageInstaBox(task, options = {}) {
   const doc = parse(readFileSync(file, 'utf8'), { merge: true });
   const main = doc.services?.main;
   if (!main || !main.build) throw new Error('Expected the generated main build.');
-  const names = Object.keys(doc.services).filter((key) => key !== 'main');
+  const sidecars = Object.keys(doc.services).filter(runtimeSidecar);
+  const names = Object.keys(doc.services).filter((key) => key !== 'main' && !runtimeSidecar(key));
+  if (sidecars.length && !mixed) throw new Error('Generated dependencies require explicit Cloud placement.');
   if (names.length > 100) throw new Error('Too many services for one trial.');
   const hosts = {};
   const loopback = /^service:([a-z][a-z0-9_-]*)$/.exec(main.network_mode)?.[1];
   if (names.length && main.network_mode !== undefined && !names.includes(loopback)) {
     throw new Error('A loopback provider must reference a generated service.');
   }
-  const providers = mixed ? mixedProviders(dir, doc, names, cloudServices, loopback) : names;
+  const providers = mixed ? mixedProviders(dir, doc, names, cloudServices, loopback, sidecars) : names;
   if (typeof slackRecordReplies !== 'boolean' || (slackRecordReplies && (!mixed || !providers.includes('slack') || !doc.configs.record))) {
     throw new Error('slackRecordReplies must be a boolean. Enabling it requires explicit cloudServices including Slack and a generated recorder.');
   }
@@ -234,13 +246,13 @@ export function stageInstaBox(task, options = {}) {
       ' Restore the shipped service definitions. For a project-specific protocol, use a separately named stand-in or run locally with Docker.');
     if (providers.length === names.length) {
       delete doc.configs.standin;
-      delete main.depends_on;
+      if (!sidecars.length) delete main.depends_on;
     }
     delete main.network_mode;
     delete doc.volumes;
     main.extra_hosts = hosts;
     if (!doc.networks?.default?.internal) throw new Error('Hosted stand-ins require a sealed network.');
-  } else if (main.network_mode !== 'none') throw new Error('Hosted tasks must disable public networking.');
+  } else if (!sidecars.length && main.network_mode !== 'none') throw new Error('Hosted tasks must disable public networking.');
   if (modelProvider !== undefined) {
     if (typeof modelProvider !== 'string' || !Object.hasOwn(MODEL_PROVIDER_ENV, modelProvider) || screen) throw new Error('Unsupported hosted model configuration.');
     const variable = MODEL_PROVIDER_ENV[modelProvider];
@@ -260,16 +272,26 @@ export function stageInstaBox(task, options = {}) {
   return hosts;
 }
 
+function proofOptions(options, cloud) {
+  if (options.proof === undefined) return {};
+  if (options.model !== undefined || options.modelAccess || options.modelProvider || options.model_provider ||
+      options.desktop !== undefined && options.desktop !== false || options.browserOrigin || options.browser_origin ||
+      options.browser || options.screen) throw cloudBlocked('unsupported_cloud_configuration');
+  return { proof: cloudProof(options.proof, cloud?.mode), desktop: false };
+}
+
 export function hostedCall(item, target, logs, options, steps) {
   const attempts = options.attempts ?? 1;
   const access = options.modelAccess;
   const cloud = options.cloud === undefined ? undefined : cloudJobOptions(options.cloud, Object.keys(item.hosts));
   const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
     ...(cloud ? { cloud } : {}),
+    ...proofOptions(options, cloud),
     ...(options.browserOrigin ? { browser_origin: options.browserOrigin } : {}),
     ...(access ? { model_provider: access.provider } : {}),
     hosted_required: Object.keys(item.hosts).filter((name) => usesHostedProvider(name)) };
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
+    ...(args.proof ? { proof: args.proof } : {}),
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,
     command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args),
       ...(access ? [JSON.stringify({ source: access.source, repo: options.modelRepo, node: process.execPath })] : [])],
@@ -288,7 +310,7 @@ export function cloudJobCall(item, target, logs, options = {}, steps = 1) {
 export function cloudPackageCall(task, kit, output, options = {}) {
   const cloud = cloudJobOptions(options.cloud, Object.keys(options.services ?? {}));
   return ['python3', '-I', path.join(ROOT, 'src/hosted_client.py'), '--pack', task, kit, output,
-    JSON.stringify({ desktop: false, ...options, cloud })];
+    JSON.stringify({ desktop: false, ...options, cloud, ...proofOptions(options, cloud) })];
 }
 
 // Query-only recovery. The caller supplies the frozen input identity; this

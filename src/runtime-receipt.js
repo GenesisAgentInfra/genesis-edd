@@ -1,6 +1,7 @@
-// Runner verification is local and provisional. Never write a package proof,
+// Runner verification is provisional. Never write a package proof,
 // a business verdict or the probe's input and output into the run ledger.
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { applicationSnapshot, digest, localPath, readJSON } from './project.js';
 import { changeRuntime, saveRuntimeRecord } from './prepare.js';
 import { checkHarness, runtimeHarness, runtimeProblem } from './runtime-harness.js';
@@ -9,6 +10,58 @@ import { inspectCloudResult, validateCloudReceipt } from './hosted-job.js';
 const format = 'genesis.runtime-verification/1';
 const recordFile = (repo, name) => localPath(repo, `.genesis/edd/${name}/verification/latest.json`);
 export const deferReasons = ['needs-standins', 'no-safe-input', 'custom-runtime'];
+
+export function verifyEnvironment(env, authorizeUpload, allowEnv) {
+  if (!['docker', 'instabox'].includes(env)) throw runtimeProblem('runtime_environment_required',
+    'Select Genesis Cloud (--env instabox) or explicitly choose local Docker (--env docker).');
+  if (env === 'instabox') {
+    if (authorizeUpload !== true) throw runtimeProblem('upload_not_authorized',
+      'Review the application build context, launch kit and synthetic request. Obtain upload approval before adding --authorize-upload.');
+    if (allowEnv !== undefined) throw runtimeProblem('cloud_host_env_unsupported', 'Cloud probes cannot forward host environment variables.');
+  } else if (authorizeUpload) throw runtimeProblem('runtime_environment_required', 'Upload approval only applies to Genesis Cloud.');
+}
+
+// Bind the VM's technical receipt to this change, not just to the fact that
+// some Harbor task ran successfully. The exact service bindings and submitted
+// archive digest are independently checked against the job and VM identities.
+export function runtimeProof({ change, spec, candidate, runtime_digest, harness_digest, input_digest }) {
+  return { kind: 'runtime_probe', context_sha256: digest(JSON.stringify([
+    change, spec, candidate, runtime_digest, harness_digest, input_digest,
+  ])).slice(7) };
+}
+
+// Keep a lookup handle for a blocked or interrupted probe. The disposable
+// task and potentially sensitive provider messages are not diagnostics.
+export function probeJob(call) {
+  try {
+    const { job, state } = readJSON(localPath(call.logs, 'attempt-1/job.json'));
+    if (typeof job === 'string' && /^[a-f0-9]{32}$/.test(job) &&
+        ['accepted', 'queued', 'validate', 'provision', 'boot', 'upload', 'run', 'retrieve',
+          'download', 'cleanup', 'complete', 'failed', 'blocked'].includes(state)) return { job, state };
+  } catch { /* No acknowledged Cloud job. */ }
+  return undefined;
+}
+
+// Persist only the bound artifact and public receipt fields. No runner ticket,
+// local job scope, probe text or raw log is copied into latest.json.
+export function saveProbeEvidence(repo, name, call, checks, services = {}) {
+  const folder = path.join(call.logs, 'attempt-1');
+  const state = readJSON(localPath(folder, 'job.json'));
+  if (state.state !== 'complete') throw new Error('Incomplete Cloud probe.');
+  const { input_sha256, service_bindings } = state.identity;
+  const identity = { mode: 'eval', source: 'cloud', runtime: 'instabox', job: state.job, input_sha256, service_bindings };
+  const { audit, ...status } = readJSON(localPath(folder, 'receipt.json'));
+  const data = readFileSync(localPath(folder, 'result.tgz'));
+  inspectCloudResult(data, { ...status, audit }, identity, call.proof, checks, services);
+  const receipt = { ...identity, stage: 'complete', audit: Object.fromEntries([
+    'result_sha256', 'vm_receipt_sha256', 'receipt_path', 'cleanup_verified', 'machine_deleted', 'eval_count', 'runtime_ready', 'execution',
+  ].map((key) => [key, audit[key]])) };
+  const file = `.genesis/edd/${name}/verification/cloud/${state.job}.tgz`;
+  const output = localPath(repo, file);
+  mkdirSync(path.dirname(output), { recursive: true });
+  writeFileSync(output, data, { flag: 'wx', mode: 0o600 });
+  return { cloud_identity: identity, cloud_receipt: receipt, cloud_result_file: file };
+}
 
 export function probeInput(repo, file, kind) {
   if (!file) throw runtimeProblem('runtime_input_required', 'Provide --input FILE: one safe synthetic JSON request, not a business assertion.');
@@ -55,7 +108,7 @@ export function cloudVerificationStatus(receipt, expected, result) {
 
 // A receipt is a local pre-authoring aid. It is neither a fixture proof nor
 // a business run. A failed retry supersedes an earlier successful attempt.
-export function verificationStatus(repo, name, spec, prepared, candidate) {
+export function verificationStatus(repo, name, spec, prepared, candidate, proofProvider) {
   if (!prepared) return null;
   const file = recordFile(repo, name);
   if (!existsSync(file)) return { status: 'pending' };
@@ -65,7 +118,9 @@ export function verificationStatus(repo, name, spec, prepared, candidate) {
     if (row.status === 'deferred' && deferReasons.includes(row.reason)) return { status: 'deferred', reason: row.reason };
     if (!row.candidate || row.candidate !== (candidate ?? applicationSnapshot(repo).digest)) return { status: 'stale' };
     if (row.status === 'blocked') return { status: 'blocked', stage: row.stage };
-    if (['cloud', 'instabox'].includes(row.env)) {
+    const cloud = ['cloud', 'instabox'].includes(row.env);
+    if (row.status === 'verified' && proofProvider && (cloud ? 'instabox' : row.env) !== proofProvider) return { status: 'stale' };
+    if (cloud && row.status !== 'verified') {
       let result;
       if (row.cloud_result_file) {
         try {
@@ -79,11 +134,22 @@ export function verificationStatus(repo, name, spec, prepared, candidate) {
     const current = changeRuntime(repo, name, { check: 'candidate' });
     const harness = runtimeHarness(repo, current);
     checkHarness(repo, harness);
-    if (row.status === 'verified' && row.env === 'docker' && row.harness_digest === harness.digest
+    if (row.status === 'verified' && (cloud || row.env === 'docker') && row.harness_digest === harness.digest
         && row.input_digest === digest(probeInput(repo, row.input_file, row.input_kind))) {
       const services = Object.fromEntries(harness.standins.map(({ name }) => [name, row.services?.[name]]));
       if (Object.values(services).every((state) => ['ready', 'observed'].includes(state))) {
-        return { status: 'verified', ...(harness.standins.length ? { services } : {}) };
+        if (cloud) {
+          const file = `.genesis/edd/${name}/verification/cloud/${row.cloud_identity?.job}.tgz`;
+          if (row.cloud_result_file !== file || row.execution_status !== 'completed') return { status: 'stale' };
+          const artifact = localPath(repo, file);
+          const info = lstatSync(artifact);
+          if (!info.isFile() || info.size > 128 * 1024 * 1024) return { status: 'stale' };
+          const checks = ['start', 'reply', ...(current.runtime.probeChecks ? ['shape'] : []),
+            ...harness.standins.map(({ name }) => `service-${name}`)];
+          inspectCloudResult(readFileSync(artifact), row.cloud_receipt, row.cloud_identity, runtimeProof({ ...row, change: name }), checks, services);
+          if (current.runtime.probeChecks?.observed?.some((id) => services[id] !== 'observed')) return { status: 'stale' };
+        }
+        return { status: 'verified', ...(cloud ? { env: 'instabox', application_verified: true } : {}), ...(harness.standins.length ? { services } : {}) };
       }
     }
   } catch { /* An unreadable record or changed input cannot authorize authoring. */ }

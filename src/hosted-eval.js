@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
 import { cloudPlan } from './capabilities.js';
 import { localCatalog } from './catalog.js';
-import { hostedService, stageInstaBox } from './instabox.js';
+import { hostedService, runtimeSidecar, stageInstaBox } from './instabox.js';
 import { cloudBlocked, cloudJobOptions } from './hosted-job.js';
 import { localPath } from './project.js';
 
@@ -26,7 +26,7 @@ export function stageHostedEval(task, { catalog, baseline, modelProvider, upload
   const doc = parse(readFileSync(localPath(env, 'docker-compose.yaml'), 'utf8'), { merge: true });
   const names = Object.keys(doc?.services ?? {}).filter((name) => name !== 'main');
   const cloudServices = names.filter(hostedService);
-  const custom = names.filter((name) => !hostedService(name));
+  const custom = names.filter((name) => !hostedService(name) && !runtimeSidecar(name));
   if (custom.length && !cloudServices.length) throw cloudBlocked('custom_only_unsupported');
   let service_bindings = {};
   if (cloudServices.length) {
@@ -40,7 +40,7 @@ export function stageHostedEval(task, { catalog, baseline, modelProvider, upload
   }
   if (baseline !== undefined && !isDeepStrictEqual(baseline, service_bindings)) throw cloudBlocked('binding_mismatch');
   const cloud = cloudJobOptions({ mode: 'eval', service_bindings, upload_authorized: uploadAuthorized }, cloudServices);
-  const placement = cloudServices.length ? { cloudServices,
+  const placement = cloudServices.length || names.some(runtimeSidecar) ? { cloudServices,
     slackRecordReplies: cloudServices.includes('slack') && Boolean(doc.configs?.record) } : {};
   const hosts = stageInstaBox(task, { ...placement, modelProvider });
   return { hosts, cloud, custom };

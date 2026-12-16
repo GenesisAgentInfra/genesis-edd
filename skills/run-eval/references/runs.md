@@ -64,7 +64,11 @@ JSON array, such as
 ones are `harbor_missing` and `docker_unavailable` (owner agent, layer
 machine): a machine problem, never a failing check.
 
-Choose the execution environment after authoring. A bare `run start` returns two options and exits 2 without starting a run. Pass `--env docker` for local Docker or `--env instabox` for the hosted runner. Recording an unavailable baseline does not start a run.
+Reuse the selected environment for the change. Only with no selection does a
+bare `run start` return two options and exit 2. Choose `--env docker` for local
+execution. Explicit `run start --env instabox` authorizes one upload; inherited
+Cloud requires `--authorize-upload` after fresh consent. `workflow status --env`
+only previews the target. No automatic fallback is allowed. Recording an unavailable baseline does not start a run.
 
 ### InstaBox
 
@@ -74,7 +78,7 @@ read-only screen access to one approved site. If unavailable, report the
 affected pages. Never switch to local Docker without the user's explicit
 choice or substitute a simulated visit for a required live one.
 
-Use `--env instabox` for hosted runs. The CLI submits one sealed package per
+After reviewing and approving the upload, use `--env instabox` for a hosted run. The CLI submits one sealed package per
 attempt. The machine running the skill needs Python 3.10+ and a Genesis
 ticket. Set `GENESIS_EDD_RUNNER_URL` to the operator's trusted HTTPS origin
 and `GENESIS_EDD_RUNNER_TOKEN` to the ticket, or install the operator-issued

@@ -175,7 +175,7 @@ export function startParallel(repo, name) {
     handoff: path.relative(repo, handoff.file), spec,
     ...(prepared ? { runtime_file: prepared.file, runtime_digest: prepared.digest, runtime: prepared.runtime } : {}),
     ...(prepared ? { verification: branch === 'candidate'
-      ? 'Optional once runnable: the coordinator can request local run verify with a safe input. Do not wait for the eval branch.'
+      ? 'Optional once runnable: the coordinator can request run verify in the selected environment with a safe input and separate Cloud upload approval. Do not wait for the eval branch.'
       : 'Reuse the launch files from prepare --harness when provided. Author from the frozen runtime without waiting for candidate code or a probe.' } : {}),
     submit: ['parallel', branch === 'candidate' ? 'candidate' : 'seal', name, '--spec', spec, ...(prepared ? ['--runtime', prepared.digest] : [])],
   })) };

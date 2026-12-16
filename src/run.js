@@ -9,7 +9,7 @@ import { changeRuntime } from './prepare.js';
 import { runtimeBindings, unboundEnv } from './runtime-contract.js';
 import dockerignore from '@balena/dockerignore';
 import { checkHarness, runtimeHarness, runtimeAgent, runtimeProblem, writeHarness } from './runtime-harness.js';
-import { deferReasons, probeInput, recordVerification } from './runtime-receipt.js';
+import { deferReasons, probeInput, probeJob, recordVerification, runtimeProof, saveProbeEvidence, verifyEnvironment } from './runtime-receipt.js';
 import { composeText } from './compose.js';
 import { stageApplication, stageDaytonaTask } from './daytona.js';
 import { matchesDesktopMovie } from './desktop.js';
@@ -18,6 +18,7 @@ import { modelSelection, requireModelSource } from './model-plan.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
+import { cloudBlocked } from './hosted-job.js';
 import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
@@ -25,10 +26,12 @@ import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated
 import {
   PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
-  browserNetworkDisabled, inspectStages, requireSpec, sealedOf, taskToml, validateEval,
+  browserNetworkDisabled, inspectStages, requireSpec, savePackageProof, sealedOf, taskToml, validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
-import { appendDecision, appendRunIndex, latestDecision, readRunIndex } from './records.js';
+import { appendDecision, appendRunIndex, ignoreRecords, latestDecision, readRunIndex } from './records.js';
+export { ignoreRecords } from './records.js';
+import { changeEnvironment } from './change-environment.js';
 // run.js and loop.js import each other: a head run inside a loop asks
 // loopStatus whether the loop goes on and whether a full run is a screen run
 // or the final run. The cycle is safe because neither module uses the other's
@@ -1284,21 +1287,6 @@ function overlayCurrent(repo, tree) {
   }
 }
 
-// Run and check records are evidence of this machine, not source. Nor are
-// the copies each package holds of the shipped helper and of the kit's
-// verifier code: `eval sync` writes the same bytes again, so a clone gets
-// them back with the digests a confirmation recorded. Lines the user added to
-// the file stay; only the missing ones are added.
-export function ignoreRecords(repo, verification = false) {
-  const file = localPath(repo, '.genesis/edd/.gitignore');
-  const wanted = ['/*/runs/', '/*/checks/', '/*/loop.json', '/*/loop-start.patch', '/*/decisions.jsonl', '/*/evals/*/tests/genesis.sh', '/*/evals/*/tests/shared/', '__pycache__/'];
-  if (verification) wanted.push('/*/verification/');
-  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-  const present = new Set(text.split('\n').map((line) => line.trim()));
-  const missing = wanted.filter((line) => !present.has(line));
-  if (missing.length) writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
-}
-
 // The run.json of each run folder that has a readable one, by run id.
 function runRecords(directory) {
   const folders = existsSync(directory) ? readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name) : [];
@@ -1911,6 +1899,32 @@ function harborCall(harbor, item, given, options) {
     // Compose would fill them in wherever a package's file names it.
     env: { ...options.env, ...harborPath(), ...(capture ? { GENESIS_DESKTOP_AGENT: options.agent, GENESIS_DESKTOP_STEPS: String(packageSteps(directory).length || 1) } : {}), GENESIS_EDD_REPO: path.resolve(options.repo), GENESIS_EDD_HARNESS: path.resolve(options.harness),
       PYTHONPATH: [...modules, ...(process.env.PYTHONPATH && !(options.withheld ?? []).includes('PYTHONPATH') ? [absoluteList(process.env.PYTHONPATH)] : [])].join(path.delimiter) } };
+}
+
+// Cloud proofs are real, model-free Harbor trials. Stage a portable copy as
+// for a formal run, but only ship the one trusted adapter needed for the
+// proof. In particular a project module must never shadow FixtureAgent.
+function proofCall(item, target, options, proof) {
+  if (options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
+  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-proof-')));
+  try {
+    const directory = stageDaytonaTask(item, { scratch, tree: options.repo, files: options.files, harness: options.harness });
+    const { hosts, cloud } = stageHostedEval(directory, { catalog: options.catalog ?? cloudCatalog, uploadAuthorized: true });
+    const kit = path.join(scratch, '.proof-adapter');
+    mkdirSync(kit);
+    if (proof.kind === 'runtime_probe') copyFileSync(localPath(options.harness, 'genesis_runtime.py'), path.join(kit, 'genesis_runtime.py'));
+    if (proof.kind === 'package_fixture') copyFileSync(path.join(ROOT, 'src/harbor/genesis_fixture.py'), path.join(kit, 'genesis_fixture.py'));
+    if (!proof.context_sha256) {
+      const files = listFiles(directory).sort().map((file) => [path.relative(directory, file), digest(readFileSync(file))]);
+      proof = { ...proof, context_sha256: digest(JSON.stringify([item.id, proof, files])).slice(7) };
+    }
+    const call = harborCall(null, { id: item.id, directory, hosts }, target, { backend: 'instabox', cloud, proof,
+      attempts: options.attempts, agent: options.agent, withheld: options.withheld, timeout: options.timeout, harness: kit });
+    return { ...call, proofScratch: scratch, proof };
+  } catch (error) {
+    rmSync(scratch, { recursive: true, force: true });
+    throw error.status === 'blocked' ? error : cloudBlocked('cloud_proof_staging_failed');
+  }
 }
 
 // Runs Harbor calls, up to jobs of them at the same time, and waits for all
@@ -2817,8 +2831,6 @@ export function changeLock(repo, name, { spec } = {}) {
 // { run_digest, probe_digest, checked_at, agent, execution, results,
 // unexpected, ok, usage }. probe_digest is the run digest without harness.json
 // and the adapter modules, which the nop agent never runs.
-const probeCall = (repo, item, directory, target, options) => harborCall(harborCommand(), { id: item.id, directory }, target, {
-  agent: 'nop', withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo });
 function probeRecord(item, checks, outcome) {
   const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
   const unexpected = checks.filter((check) => check.role === 'gating' && check.kind !== CODE_KIND && got[check.id] !== 'unknown').map((check) => ({ check: check.id, result: got[check.id] }));
@@ -2826,6 +2838,22 @@ function probeRecord(item, checks, outcome) {
     results: got, unexpected, ok: outcome.execution.status === 'completed' && !unexpected.length, usage: usageOf(outcome.attempts),
     ...(checks.some((check) => check.kind === CODE_KIND) ? { exempt: checks.filter((check) => check.kind === CODE_KIND).map((check) => check.id) } : {}) };
 }
+
+// Only local Harbor takes paths to the fixture scripts on this machine.
+// The Cloud runner selects them inside the staged task by name and step.
+function packageCall(item, target, options, proof) {
+  if (options.backend === 'instabox') return proofCall(item, target, options, proof);
+  if (proof.kind === 'package_fixture') {
+    const folder = path.join(item.directory, 'tests/fixtures');
+    options = { ...options, modules: [path.join(ROOT, 'src/harbor')], env: {
+      GENESIS_EDD_FIXTURE: path.join(folder, `${proof.fixture}.sh`), GENESIS_EDD_FIXTURE_NAME: proof.fixture,
+      GENESIS_EDD_FIXTURE_DIR: folder, ...(proof.steps.length ? { GENESIS_EDD_STEPS: JSON.stringify(proof.steps) } : {}) } };
+  }
+  return harborCall(harborCommand(), item, target, options);
+}
+
+const failedProof = (item, checks, reason) => ({ id: item.id, execution: { status: 'error', reason },
+  results: checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] });
 
 // Whether a fixture is a code-level counterexample: a patch to the
 // application code that a code-level check must fail on, rather than a
@@ -2839,22 +2867,25 @@ const patchFixture = (item, fixture) => Array.isArray(item?.code_patches) && ite
 // openspec/ over it; Harbor's nop agent in the evaluated agent's place; and
 // the package's verifier run there, as it runs the project's own tests
 // against that code. The project and its .git are not written. { call } for
-// Harbor, or { outcome } when the code could not be patched; either way
-// { scratch }, the folder of the copy, to remove once the call has ended.
-function patchFixtureCall(repo, item, directory, checks, target, fixture, options) {
+// Harbor, or { outcome } when the code could not be patched. Register the
+// copy before staging: even if staging throws, both copies must be removed.
+function patchFixtureCall(item, checks, target, fixture, options, cleanup) {
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-fixture-')));
-  const file = fixturePatch(directory, fixture);
-  const copied = file ? copyCurrentCode(repo, scratch) : { error: `no patch of ${fixture.name} is under tests/fixtures/` };
+  cleanup.push(scratch);
+  const file = fixturePatch(item.directory, fixture);
+  const copied = file ? copyCurrentCode(options.repo, scratch) : { error: `no patch of ${fixture.name} is under tests/fixtures/` };
   const applied = copied.error ? null : spawnSync('git', [...PATCH_CONFIG, 'apply', '--whitespace=nowarn', file],
     { cwd: copied.tree, encoding: 'utf8', env: { ...outsideGit(), GIT_CEILING_DIRECTORIES: scratch } });
   const reason = copied.error ? `the application code could not be copied: ${copied.error}` : applied.status !== 0 ? `the patch does not apply to the code as it is: ${saidBy(applied)}` : null;
   if (reason) {
     mkdirSync(path.join(target, 'logs'), { recursive: true });
-    return { scratch, outcome: { id: item.id, execution: { status: 'error', reason }, results: checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] } };
+    return { outcome: failedProof(item, checks, reason) };
   }
-  overlayCurrent(repo, copied.tree);
-  return { scratch, call: harborCall(harborCommand(), { id: item.id, directory }, target, {
-    agent: 'nop', withheld: options.withheld, timeout: options.timeout ?? 30, harness: kitDirectory(repo), repo: copied.tree }) };
+  // The rebuilt tree has no .git. Include files added by the patch, not
+  // the source list of the original checkout or the overlaid EDD records.
+  const files = options.backend === 'instabox' ? listFiles(copied.tree).map((file) => path.relative(copied.tree, file)) : undefined;
+  overlayCurrent(options.repo, copied.tree);
+  return { call: packageCall(item, target, { ...options, repo: copied.tree, files }, { kind: 'package_patch', fixture: fixture.name }) };
 }
 
 // Proves each finished package's verifier before any real run: every fixture
@@ -2882,9 +2913,15 @@ function patchFixtureCall(repo, item, directory, checks, target, fixture, option
 const COVERAGE_GAPS = ['integration_pending', 'scenario_uncovered', 'requirement_uncovered', 'then_uncovered', 'case_draft', 'cases_missing'];
 
 export function checkEval(repo, name, options = {}) {
+  const provider = options.env ?? changeEnvironment(repo, name) ?? 'docker';
+  if (!['docker', 'instabox'].includes(provider)) throw new Error('eval check --env must be docker or instabox.');
+  const hosted = provider === 'instabox';
+  if (hosted && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
+  if (!hosted && options.authorizeUpload) throw new Error('--authorize-upload requires --env instabox.');
+  if (hosted && (options.yes === true || options.allowEnv !== undefined)) throw cloudBlocked('cloud_host_env_unsupported');
   checkJobs(options);
   allowedNames(options);
-  const evals = validateEval(repo, name);
+  const evals = validateEval(repo, name, { proofProvider: provider });
   // --case names one package or several.
   const named = [...new Set((options.case === undefined || options.case === null ? [] : [options.case].flat())
     .filter((id) => id !== undefined && id !== null && String(id) !== '').map(String))];
@@ -2928,17 +2965,17 @@ export function checkEval(repo, name, options = {}) {
   // Harbor's nop: neither is the oracle, and the first is handed the MCP
   // servers a package declares.
   const host = hostEnvironment(repo, finished.map((item) => ({ directory: path.join(root, 'evals', item.id) })), options);
+  if (hosted && host.declared.length) throw cloudBlocked('cloud_host_env_unsupported');
   // A declaration Harbor would stop for is refused before a fixture or a
   // probe starts: no proof needs a host variable the package gives a default.
   const hostStops = hostGaps(host, '`eval check`');
   if (hostStops.length) throw blocked('Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
-  // Docker and Harbor are needed once a fixture or a probe has to run. Docker
-  // then says how many Harbor calls run at the same time, unless --jobs does.
+  // Probe only the selected provider, and only when a call is needed.
   let toolsReady = false;
   let jobs = jobsOf(options, null);
   const needTools = () => {
     if (toolsReady) return;
-    const tools = runTools();
+    const tools = runTools(provider);
     if (tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
     ignoreRecords(repo);
     jobs = jobsOf(options, tools);
@@ -2949,7 +2986,9 @@ export function checkEval(repo, name, options = {}) {
   const kit = kitDirectory(repo);
   const before = finished.length ? evalSnapshot(repo, name) : null;
   const kitStamps = before ? stampsOf(kit, Object.keys(before.kit)) : {};
-  const run = { withheld: host.left_out, timeout: options.timeout };
+  let live;
+  const run = { backend: provider, repo, harness: kit, agent: 'nop', withheld: host.left_out, timeout: options.timeout ?? 30,
+    ...(hosted ? { authorizeUpload: options.authorizeUpload, catalog: () => live ??= cloudCatalog() } : {}) };
   // A judge check stays diagnostic in a proof unless a confirmation of this
   // export made it gating.
   const latest = evals.spec && finished.length ? checksConfirmation(repo, name, evals.spec).latest : null;
@@ -2960,7 +2999,7 @@ export function checkEval(repo, name, options = {}) {
     const declared = readJSON(path.join(directory, 'tests/checks.json'));
     const checks = countedChecks(item.id, declared.checks, latest?.judge_gating);
     const target = path.join(root, 'checks', item.id);
-    const last = readCheckRecord(repo, name, item.id);
+    const last = readCheckRecord(repo, name, item.id, { proofProvider: provider });
     const stamps = stampsOf(directory, Object.keys(before.packages[item.id] ?? {}));
     // A fixture proved for the package as it is, whose own digest is as it
     // was, is kept, unless --case asks for every fixture again. A record
@@ -2989,6 +3028,7 @@ export function checkEval(repo, name, options = {}) {
     }
     progress(`eval check ${item.id}: started (${position + 1}/${finished.length}, ${toRun.length} fixture${toRun.length === 1 ? '' : 's'} to run${probeNeeded && !keepProbe ? ' and the probe' : ''})`);
     const steps = Array.isArray(item.steps) ? item.steps : [];
+    const task = { id: item.id, directory };
     const entry = { item, directory, declared, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures,
       // Why none of its Harbor calls runs beside another, if so.
       alone: jobs.value > 1 ? aloneReasons(directory, declared.dependencies, jobs) : [], tasks: [] };
@@ -2997,32 +3037,29 @@ export function checkEval(repo, name, options = {}) {
     for (const fixture of toRun) {
       const folder = path.join(target, fixture.name);
       entry.tasks.push({ entry, name: fixture.name, open: () => (patchFixture(item, fixture)
-        ? patchFixtureCall(repo, item, directory, checks, folder, fixture, run)
-        : { call: harborCall(harborCommand(), { id: item.id, directory }, folder, {
+        ? patchFixtureCall(task, checks, folder, fixture, run, scratch)
+        : { call: packageCall(task, folder, { ...run, agent: 'genesis_fixture:FixtureAgent',
           attempts: item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1,
-          agent: 'genesis_fixture:FixtureAgent', withheld: host.left_out, timeout: options.timeout ?? 30,
-          harness: kit, repo, modules: [path.join(ROOT, 'src/harbor')],
-          // A package with steps gives the fixture agent every step and the
-          // folder of the fixtures, where each step has a script of its own.
-          env: { GENESIS_EDD_FIXTURE: path.join(directory, 'tests/fixtures', `${fixture.name}.sh`), GENESIS_EDD_FIXTURE_NAME: fixture.name,
-            GENESIS_EDD_FIXTURE_DIR: path.join(directory, 'tests/fixtures'), ...(steps.length ? { GENESIS_EDD_STEPS: JSON.stringify(steps) } : {}) } }) }) });
+        }, { kind: 'package_fixture', fixture: fixture.name, steps }) }) });
     }
-    if (probeNeeded && !keepProbe) entry.tasks.push({ entry, name: PROBE_FOLDER, open: () => ({ call: probeCall(repo, item, directory, path.join(target, PROBE_FOLDER), run) }) });
+    if (probeNeeded && !keepProbe) entry.tasks.push({ entry, name: PROBE_FOLDER,
+      open: () => ({ call: packageCall(task, path.join(target, PROBE_FOLDER), run, { kind: 'package_probe' }) }) });
     return entry;
   };
   // The record of a package once its Harbor calls have ended.
   const settle = ({ item, directory, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, alone, tasks }) => {
-    const outcomeOf = (taskName) => tasks.find((task) => task.name === taskName).outcome;
+    const taskOf = (taskName) => tasks.find((task) => task.name === taskName);
     // A fixture that expects a check with a rule to pass proves it can fail
     // too: checks.py judges near misses of the fixture's evidence beside it,
     // and the fixture holds only while each got the result it expects.
     const layout = stepLayout(directory, checks);
     const ruled = checks.filter((check) => isObject(check?.rule)).map((check) => check.id);
     const ran = new Map(toRun.map((fixture) => {
-      const outcome = outcomeOf(fixture.name);
+      const task = taskOf(fixture.name);
+      const { outcome } = task;
       const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
       const generated = nearMissesOf(path.join(target, fixture.name), outcome.attempts, ruled.filter((id) => fixture.expect[id] === 'pass'), layout);
-      return [fixture.name, { name: fixture.name, expect: fixture.expect, got, execution: outcome.execution,
+      return [fixture.name, { name: fixture.name, expect: fixture.expect, got, execution: outcome.execution, ...task.evidence,
         ok: outcome.execution.status === 'completed' && Object.entries(fixture.expect).every(([id, result]) => got[id] === result)
           && Object.values(generated).every((entry) => !entry.failed.length), attempts: outcome.attempts,
         fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}),
@@ -3034,7 +3071,8 @@ export function checkEval(repo, name, options = {}) {
     for (const fixture of fixtures) {
       for (const [id, entry] of Object.entries(isObject(fixture.near_misses) ? fixture.near_misses : {})) nearMisses[id] = (nearMisses[id] ?? 0) + (entry?.proved ?? 0);
     }
-    const probe = keepProbe ? last.probe : probeNeeded ? probeRecord(item, checks, outcomeOf(PROBE_FOLDER)) : null;
+    const probeTask = taskOf(PROBE_FOLDER);
+    const probe = keepProbe ? last.probe : probeNeeded ? { ...probeRecord(item, checks, probeTask.outcome), ...probeTask.evidence } : null;
     // What the fixtures took together, from their attempts; the probe keeps its own.
     const usage = toRun.length ? usageOf([...ran.values()].flatMap((fixture) => fixture.attempts ?? [])) : last?.usage ?? usageOf([]);
     // The package and the kit as they are after its trials, by content and by
@@ -3058,7 +3096,7 @@ export function checkEval(repo, name, options = {}) {
       ...(called.length ? { stop_grace: { period: STOP_GRACE, kept: called[0].overlay.kept } } : {}) }
       : Object.fromEntries(['jobs', 'ran_alone', 'stop_grace'].filter((key) => last?.[key] !== undefined).map((key) => [key, last[key]]));
     const summary = { schema_version: '1.1', case: item.id, checked_at: new Date().toISOString(), task_digest: item.task_digest, run_digest: item.run_digest,
-      proof_digest: item.proof_digest ?? null,
+      proof_digest: item.proof_digest ?? null, ...(hosted ? { provider } : {}),
       passed: fixtures.every((fixture) => fixture.ok) && (!probeNeeded || probe?.ok === true), fixtures: fixtures.map(({ attempts, ...fixture }) => fixture), usage,
       ...(Object.keys(nearMisses).length ? { near_misses: nearMisses } : {}),
       ...(probe ? { probe } : {}), host_env: { mode: host.mode, names: host.names }, ...ranAs };
@@ -3095,8 +3133,6 @@ export function checkEval(repo, name, options = {}) {
   // file it rests on, records no proof (settle), so its calls that have not
   // begun are not made.
   const written = (entry) => restamped(entry.stamps, entry.directory).length > 0 || restamped(kitStamps, kit).some(kitScope(entry.directory));
-  const notMade = ({ entry }) => ({ outcome: { id: entry.item.id, execution: { status: 'error', reason: 'package_changed_during_check' },
-    results: entry.checks.map((check) => ({ id: check.id, result: 'unknown' })), attempts: [] } });
   try {
     for (let position = 0; position < finished.length || queue.length;) {
       while (queue.length < jobs.value && position < finished.length) {
@@ -3108,13 +3144,30 @@ export function checkEval(repo, name, options = {}) {
       }
       const wave = nextWave(queue, jobs.value, (task) => task.entry.alone.length > 0);
       for (const task of wave) {
-        const opened = written(task.entry) ? notMade(task) : task.open();
-        if (opened.scratch) scratch.push(opened.scratch);
+        const opened = written(task.entry) ? { outcome: failedProof(task.entry.item, task.entry.checks, 'package_changed_during_check') } : task.open();
+        if (opened.call?.proofScratch) scratch.push(opened.call.proofScratch);
         Object.assign(task, { call: opened.call ?? null, outcome: opened.outcome ?? null });
       }
       const begun = wave.filter((task) => task.call);
       const ended = begun.length ? runCalls(begun.map((task) => task.call), jobs.value, 'check') : [];
-      for (const [index, task] of begun.entries()) task.outcome = readCase(task.call, { id: task.entry.item.id, directory: task.entry.directory }, task.entry.checks, ended[index]);
+      for (const [index, task] of begun.entries()) {
+        const { item, directory, checks } = task.entry;
+        const result = ended[index];
+        // A later attempt or receipt check can fail after a trial was
+        // published. No files from a failed hosted call count as evidence.
+        if (hosted) {
+          if (result?.status !== 0 || result.timed_out) {
+            task.outcome = failedProof(item, checks, result?.timed_out ? 'cloud_proof_timeout' : 'cloud_proof_failed');
+            continue;
+          }
+          try { task.evidence = savePackageProof(task.call); }
+          catch {
+            task.outcome = failedProof(item, checks, 'cloud_proof_invalid');
+            continue;
+          }
+        }
+        task.outcome = readCase(task.call, { id: item.id, directory }, checks, result);
+      }
       for (const folder of scratch.splice(0)) rmSync(folder, { recursive: true, force: true });
       settleDone();
     }
@@ -3142,7 +3195,7 @@ export function checkEval(repo, name, options = {}) {
   });
   const gaps = [...refused, ...nearMissGaps];
   return {
-    change: name, passed, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
+    change: name, provider, passed, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
     ...(refused.length ? { refused } : {}), ...(gaps.length ? { gaps } : {}),
     proved: cases.filter((item) => item.passed && item.recorded).map((item) => item.case),
     // What did not hold, by package: a probe that judged a result when
@@ -3242,7 +3295,8 @@ const verifyHints = {
   request: 'Check the HTTP method, local path, request format and response size.',
   response: 'Expected a successful HTTP status and one JSON value.',
   shape: 'Check the response schema and initialization against the public interface; do not weaken the probe.',
-  services: 'Check the local mock images, health checks, API routes and binding names.',
+  services: 'Check mock availability, health checks, API routes and binding names.',
+  cloud: 'Inspect the Cloud runner, service bindings and job receipt. Do not switch to local execution automatically.',
   evidence: 'Harbor did not produce a consistent start, reply and reward record.',
   timeout: 'Check request and process deadlines or increase --timeout in minutes.',
   stale: 'The verification inputs changed during the probe. Prepare and verify the new inputs.',
@@ -3252,19 +3306,19 @@ const verifyHints = {
 
 // One ephemeral, unscored task. Use the same Harbor invocation, isolation,
 // timeout and evidence reader as a formal run, before any package or join.
-function verifyRuntime(repo, name, { env, input, defer, timeout, allowEnv }) {
+function verifyRuntime(repo, name, { env, input, defer, timeout, allowEnv, authorizeUpload }) {
   const spec = requireSpec(repo, name).id;
   const prepared = changeRuntime(repo, name);
   if (!prepared) throw runtimeProblem('runtime_missing', `Run prepare ${name} first.`);
   const base = { mode: 'verify', change: name, spec, runtime_digest: prepared.digest };
   if (defer !== undefined) {
-    if (env !== undefined || input !== undefined || timeout !== undefined || allowEnv !== undefined || !deferReasons.includes(defer)) {
+    if (env !== undefined || input !== undefined || timeout !== undefined || allowEnv !== undefined || authorizeUpload || !deferReasons.includes(defer)) {
       throw runtimeProblem('runtime_defer_invalid', `Use --defer ${deferReasons.join('|')} without --env, --input or --timeout.`);
     }
     ignoreRecords(repo, true);
     return recordVerification(repo, name, { ...base, status: 'deferred', reason: defer, execution_status: 'not_run' });
   }
-  if (env !== 'docker') throw runtimeProblem('runtime_environment_required', 'Verify requires explicit local execution with --env docker. No upload or fallback.');
+  verifyEnvironment(env, authorizeUpload, allowEnv);
   timeout ??= 10;
   if (!(timeout > 0 && Number.isFinite(timeout))) throw runtimeProblem('runtime_timeout_invalid', 'Provide a positive timeout in minutes.');
   const request = probeInput(repo, input);
@@ -3274,7 +3328,7 @@ function verifyRuntime(repo, name, { env, input, defer, timeout, allowEnv }) {
   ignoreRecords(repo, true);
   const receipt = { ...base, env, candidate, input_file: path.relative(repo, localPath(repo, input)), input_digest: digest(request) };
   const save = (outcome) => recordVerification(repo, name, { ...receipt, ...outcome });
-  const result = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, probe: request, beforeRun: () => save(runtimeBlocked('incomplete')) });
+  const result = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, env, authorizeUpload, receipt, probe: request, beforeRun: () => save(runtimeBlocked('incomplete')) });
   if (result.status === 'blocked') return save(result);
   if (codeSnapshot(repo).snapshot.digest !== candidate || changeRuntime(repo, name, { check: 'candidate' })?.digest !== prepared.digest
     || requireSpec(repo, name).id !== spec || probeInput(repo, input) !== request) return save(runtimeBlocked('stale'));
@@ -3291,18 +3345,23 @@ function runtimeBlocked(stage, gaps) {
 
 // One staged application and launch kit for both kinds of caller. Each case
 // runs in a fresh sandbox. No project module is imported by Harbor on the host.
-export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, probe, cases = [], beforeRun, disposable = false, sourceDigest }) {
+export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, probe, cases = [], beforeRun, disposable = false, sourceDigest, env = 'docker', authorizeUpload, receipt }) {
   if (!(timeout > 0 && Number.isFinite(timeout))) throw runtimeProblem('runtime_timeout_invalid', 'Provide a positive timeout in minutes.');
   if (prepared.runtime.interface.method === 'GET' && [probe, ...cases.map((item) => item.request)].some((text) => !text.trimStart().startsWith('{'))) {
     throw runtimeProblem('runtime_input_invalid', 'GET requests need a JSON object of query parameters.');
   }
-  const options = { allowEnv };
+  verifyEnvironment(env, authorizeUpload, allowEnv);
+  const hosted = env === 'instabox';
+  if (hosted && (!receipt || cases.length)) throw cloudBlocked('unsupported_cloud_configuration');
+  const options = { allowEnv, env, authorizeUpload };
   allowedNames(options);
   const bindings = runtimeBindings(prepared.runtime);
   const missing = unboundEnv(prepared.runtime);
   if (missing.length) return runtimeBlocked('environment', runtimeProblem('runtime_env_unbound',
     `No bindings for ${missing.join(', ')}. Declare services or named dependencies before verifying.`).gaps);
   const needed = bindings.filter(({ kind }) => ['env', 'secret'].includes(kind)).map(({ env }) => env);
+  if (hosted && needed.length) return runtimeBlocked('environment', runtimeProblem('cloud_host_env_unsupported',
+    'Cloud probes cannot forward host environment variables. Bind synthetic services instead.').gaps);
   const unavailable = needed.filter((key) => !options.allowEnv?.includes(key) || !process.env[key]);
   if (unavailable.length) return runtimeBlocked('environment', runtimeProblem('runtime_env_unbound',
     `Missing or not explicitly allowed: ${unavailable.join(', ')}. Use --allow-env only with permission.`).gaps);
@@ -3312,7 +3371,7 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
     throw error;
   }
   if (!disposable) checkHarness(repo, harness, { allowMissing: true });
-  const tools = runTools('docker');
+  const tools = runTools(env);
   if (tools.gaps.length) return runtimeBlocked('tools', tools.gaps);
   const facts = { harbor: tools.harbor, harness_digest: harness.digest, ...(needed.length ? { host_env: needed } : {}) };
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'edd-verify-'));
@@ -3328,6 +3387,8 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
       path.relative(tree, file).split(path.sep).join('/'), statSync(file).mode & 0o111, digest(readFileSync(file)),
     ])));
     if (sourceDigest && facts.source_digest !== sourceDigest) return runtimeBlocked('stale');
+    if (hosted) Object.assign(options, { repo, proof: runtimeProof({ ...receipt, harness_digest: harness.digest }),
+      files: listFiles(tree).map((file) => path.relative(tree, file)) });
     const kit = writeHarness(tree, harness);
     const run = (id, request, expect) => runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, runtime: prepared.runtime, options, timeout });
     beforeRun?.();
@@ -3347,7 +3408,8 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
 function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, runtime, options, timeout }) {
   const business = expect !== undefined;
   const receipt = {};
-  const stop = (stage, gaps) => ({ ...receipt, ...runtimeBlocked(stage, gaps) });
+  let call, ended;
+  const stop = (stage, gaps) => ({ ...receipt, ...(call?.proof ? { cloud_job: probeJob(call) } : {}), ...runtimeBlocked(stage, gaps) });
   const directory = path.join(scratch, id);
   const item = { id, directory };
   const services = harness.standins.map(({ name }) => name);
@@ -3362,11 +3424,22 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
   copyFileSync(path.join(ROOT, 'src/harbor/verify_runtime.py'), path.join(directory, 'tests/verify_runtime.py'));
   writeFileSync(path.join(directory, 'tests/test.sh'), '#!/bin/sh\nexec python3 -I "$(dirname "$0")/verify_runtime.py"\n', { mode: 0o755 });
   const host = hostEnvironment(tree, [item], options);
-  const gaps = hostGaps(host, 'Local runtime task');
+  const hosted = options.env === 'instabox';
+  const gaps = hostGaps(host, hosted ? 'Cloud runtime task' : 'Local runtime task');
   if (gaps.length) return stop('environment', gaps);
-  const call = harborCall(harborCommand(), item, path.join(scratch, `result-${id}`), { backend: 'docker', repo: tree, harness: kit, agent: runtimeAgent, timeout,
-    withheld: [...host.left_out, 'GENESIS_EDD_RUNTIME_AGENT_KEY'] });
-  const [ended] = runCalls([call], 1, 'verify');
+  const target = path.join(scratch, `result-${id}`);
+  const config = { repo: tree, harness: kit, agent: runtimeAgent, timeout,
+    withheld: [...host.left_out, 'GENESIS_EDD_RUNTIME_AGENT_KEY'] };
+  try {
+    call = hosted ? proofCall(item, target, { ...config, files: options.files, authorizeUpload: options.authorizeUpload }, options.proof)
+      : harborCall(harborCommand(), item, target, { ...config, backend: 'docker' });
+    [ended] = runCalls([call], 1, 'verify');
+  } catch (error) {
+    if (!hosted) throw error;
+    return stop('cloud', error.gaps ?? cloudBlocked('cloud_proof_failed').gaps);
+  } finally {
+    if (call?.proofScratch) rmSync(call.proofScratch, { recursive: true, force: true });
+  }
   if (ended.timed_out) return stop('timeout');
   const result = readCase(call, item, checks, ended);
   const [attempt] = result.attempts;
@@ -3378,7 +3451,7 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
     if ((services.length || runtime.dependencies?.length) && /unhealthy|dependency failed to start/i.test(reason)) return stop('services');
     const stage = /(?:ERROR\s+)?\[[^\]\n]*runtime-(install|build)\s+\d+\/\d+\]\s+RUN\b/ig;
     const failed = [...reason.matchAll(stage)].at(-1)?.[1]?.toLowerCase();
-    return stop(failed ?? 'harbor');
+    return stop(failed ?? (hosted ? 'cloud' : 'harbor'));
   }
   if (services.length) {
     // Keep only the verifier's closed vocabulary. Neither provider ledgers
@@ -3414,10 +3487,21 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
     return { ...receipt, result };
   }
   if (attempt.reward !== 1) return stop('evidence');
+  if (hosted) {
+    try { Object.assign(receipt, saveProbeEvidence(options.repo, name, call, checks.map(({ id }) => id), receipt.services)); }
+    catch { return stop('evidence'); }
+  }
   return { ...receipt, status: 'verified', execution_status: 'completed' };
 }
 
 export function startRun(repo, name, options = {}) {
+  // Programmatic callers must not accidentally run locally when the change
+  // selected Cloud. Reading the saved choice never grants an upload.
+  if (options.env === undefined && options.defer === undefined && options.unavailable === undefined) {
+    const env = changeEnvironment(repo, name);
+    if (env === 'instabox' && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
+    if (env) options = { ...options, env };
+  }
   if (options.mode === 'verify') return verifyRuntime(repo, name, options);
   const held = [];
   let lock;
@@ -3603,7 +3687,7 @@ function recordRun(repo, name, options, held, joined = null) {
   checkJobs(options);
   allowedNames(options);
   withoutNames(options);
-  const evals = validateEval(repo, name);
+  const evals = validateEval(repo, name, { proofProvider: backend === 'daytona' || options.unavailable !== undefined ? undefined : backend });
   const root = eddDirectory(repo, name);
   const runs = path.join(root, 'runs');
   const harnessDirectory = kitDirectory(repo);
@@ -4509,7 +4593,7 @@ function recordRun(repo, name, options, held, joined = null) {
       progress(`run ${runId} (${side}${role ? `, ${role}` : ''}): ${item.id} started (${running.indexOf(item) + 1}/${running.length}, ${times(perCase[item.id])})`);
       // A baseline on the rebuilt start code builds every image from that folder.
       const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
-      return harborCall(harborCommand(), task, path.join(directory, item.id),
+      return harborCall(backend === 'instabox' ? null : harborCommand(), task, path.join(directory, item.id),
         { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, browserOrigin: remoteTasks.get(item.id)?.browserOrigin,
           cloud: remoteTasks.get(item.id)?.cloud,
           model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });

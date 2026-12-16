@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { exportSpec, newSpec } from '../src/spec.js';
 import { initProject, projectRoot, ROOT } from '../src/project.js';
 import { prepareProject } from '../src/prepare.js';
 import { requireSpec } from '../src/eval.js';
 import { evaluateOnly } from '../src/evaluate-only.js';
-import { checkEval } from '../src/run.js';
 import { cli, confirmChecks, readyProject } from './helpers/edd.js';
 
 const fixture = readFileSync(path.join(ROOT, 'examples/report-notifications/spec.md'), 'utf8');
@@ -61,8 +60,32 @@ test('local compatibility is explicit and never a silent Cloud fallback', async 
   assert.match(result.stages.cloud_eval.note, /explicitly/);
 });
 
+// Only the exchange is synthetic. Generate real provider-bound proofs using
+// the CLI; default Cloud readiness must never be satisfied by Docker fixtures.
+function cloudProof({ repo, name, tools }) {
+  const dir = tools.directory;
+  const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
+  writeFileSync(path.join(dir, 'python3'), `#!/bin/sh
+if [ "$1" = -I ] && [ "$2" = "${path.join(ROOT, 'src/hosted_client.py')}" ]; then
+  shift
+  exec "${python}" -I -B "${path.join(ROOT, 'tests/helpers/package-proof-runner.py')}" "$@"
+fi
+exec "${python}" "$@"
+`, { mode: 0o755 });
+  const proof = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), 'eval', 'check', name, '--repo', repo,
+    '--env', 'instabox', '--authorize-upload', '--full'], { encoding: 'utf8', env: { ...process.env,
+      PATH: dir + path.delimiter + process.env.PATH, GENESIS_EDD_RUNNER_URL: 'https://synthetic.invalid',
+      GENESIS_EDD_RUNNER_TOKEN: 'NEVER_SEND', PACKAGE_TEST_TRACE: path.join(dir, 'sent'), PACKAGE_TEST_MODE: 'ok' } });
+  assert.equal(proof.status, 0, proof.stderr + proof.stdout);
+  assert.equal(JSON.parse(proof.stdout).provider, 'instabox');
+}
+
 test('a confirmed package needs current upload authorization before preparing a Cloud request', async (t) => {
-  const { repo, name } = readyProject(t);
+  const project = readyProject(t, { layout: 'project' });
+  const { repo, name } = project;
+  assert.equal((await evaluateOnly(repo, name)).stages.write_eval.status, 'incomplete');
+  assert.equal((await evaluateOnly(repo, name, { env: 'docker' })).stages.write_eval.status, 'ready');
+  cloudProof(project);
   const result = await evaluateOnly(repo, name);
   assert.equal(result.stages.write_eval.status, 'ready');
   assert.equal(result.stages.cloud_eval.code, 'upload_not_authorized');
@@ -91,7 +114,7 @@ test('evaluate-only rechecks pinned services with the current catalog and never 
 });
 
 test('a prepared and proved existing app reaches a Cloud handoff without a baseline, loop or upload', async (t) => {
-  const project = readyProject(t, { check: false });
+  const project = readyProject(t, { check: false, layout: 'project' });
   const { repo, name, root, tools } = project;
   writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ engines: { node: '22' }, scripts: { start: 'node app.js' } }));
   writeFileSync(path.join(repo, 'package-lock.json'), '{}');
@@ -99,7 +122,7 @@ test('a prepared and proved existing app reaches a Cloud handoff without a basel
   assert.equal(prep.status, 0, prep.stderr);
   const bind = cli(['eval', 'rebind', name, '--runtime', prep.json.digest, '--repo', repo]);
   assert.equal(bind.status, 0, bind.stderr);
-  assert.equal(checkEval(repo, name).passed, true);
+  cloudProof(project);
   confirmChecks(project);
   const calls = tools.runs().length;
   const before = await evaluateOnly(repo, name);
