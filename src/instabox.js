@@ -2,6 +2,8 @@ import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { eventProblem } from './external-events.js';
 import { eventProblem as scheduledEventProblem } from './standin.js';
 import { composeText } from './compose.js';
+import { modelStub } from './model-stub.js';
+import { validModelAlias } from './runtime-contract.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -165,9 +167,12 @@ function mixedProviders(dir, doc, names, cloudServices, loopback, sidecars) {
   if (names.some((name) => !/^[a-z][a-z0-9_-]*$/.test(name))) throw new Error('Invalid stand-in service name.');
   const main = doc.services.main;
   const standins = names.map((name) => ({ name, config: { sdk_loopback: name === loopback } }));
+  const alias = doc.services['edd-model']?.networks?.default?.aliases?.[0];
+  if (alias !== undefined && (!validModelAlias(alias, names) || !Object.values(main.environment ?? {}).some((url) =>
+    url === `http://${alias}:8080` || url === `http://${alias}:8080/v1`))) throw new Error('Invalid internal model alias.');
   const runtime = { interface: doc.configs?.http ? { kind: 'http', port: main.environment?.PORT } : { kind: 'cli' },
     dependencies: sidecars.map((name) => ({ kind: name === 'edd-model' ? 'model' : 'infrastructure',
-      provider: dependencies.get(name), env: 'BOUND_BY_PROJECT' })) };
+      provider: dependencies.get(name), env: 'BOUND_BY_PROJECT', ...(name === 'edd-model' ? { alias } : {}) })) };
   const expected = parse(composeText(standins, standinImage, Boolean(doc.configs?.record), false, runtime,
     { intervals: Boolean(doc.volumes?.intervals) })
     .replaceAll('${GENESIS_EDD_REPO}', './.edd-source').replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit'));
@@ -182,8 +187,10 @@ function mixedProviders(dir, doc, names, cloudServices, loopback, sidecars) {
   if (!inputs.every((input) => lstatSync(localPath(dir, input), { throwIfNoEntry: false })?.isFile())) {
     throw new Error('Mixed staging requires a portable copy with its generated build and stand-in files.');
   }
-  if (sidecars.includes('edd-model') && !readFileSync(localPath(dir, doc.configs.model.file))
-    .equals(readFileSync(path.join(ROOT, 'src/harbor/model_stub.py')))) throw new Error('Expected the generated synthetic model stub.');
+  if (sidecars.includes('edd-model')) {
+    const stub = readFileSync(localPath(dir, doc.configs.model.file), 'utf8');
+    if (stub !== modelStub(false) && stub !== modelStub(true)) throw new Error('Expected the generated synthetic model stub.');
+  }
   return official;
 }
 

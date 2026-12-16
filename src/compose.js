@@ -1,6 +1,6 @@
 import { stringify } from 'yaml';
 import { standinImage } from './mock-catalog.js';
-import { runtimeBindings } from './runtime-contract.js';
+import { runtimeBindings, validModelAlias } from './runtime-contract.js';
 
 // A new package is sealed: its program runs without network access, so no
 // remote service, a model included, decides its result. task.toml stays
@@ -34,7 +34,7 @@ const health = (...args) => ({ test: ['CMD', ...args], interval: '1s', timeout: 
 function attachDependencies(runtime, main, configs) {
   const extra = {};
   if (!runtime) return extra;
-  for (const { kind, provider, env } of runtimeBindings(runtime)) {
+  for (const { kind, provider, env, alias, basePath } of runtimeBindings(runtime)) {
     if (kind === 'mock') continue;
     main.environment ??= {};
     if (kind === 'port') {
@@ -44,6 +44,8 @@ function attachDependencies(runtime, main, configs) {
       main.configs.push({ source: 'http', target: '/opt/record_http.py' });
     } else if (kind === 'env' || kind === 'secret') {
       main.environment[env] = `\${${env}:?required runtime variable}`;
+    } else if (kind === 'synthetic') {
+      main.environment[env] = `genesis-test-${alias ?? 'edd-model'}`;
     } else if (provider === 'postgres') {
       main.environment[env] = 'postgresql://edd:synthetic@edd-postgres:5432/edd';
       extra['edd-postgres'] = { image: 'postgres:16.6-alpine', environment: { POSTGRES_USER: 'edd', POSTGRES_PASSWORD: 'synthetic' },
@@ -52,9 +54,11 @@ function attachDependencies(runtime, main, configs) {
       main.environment[env] = 'redis://edd-redis:6379/0';
       extra['edd-redis'] = { image: 'redis:7.4.2-alpine', healthcheck: health('redis-cli', 'ping') };
     } else if (provider === 'stub') {
-      main.environment[env] = 'http://edd-model:8080/v1';
+      if (alias !== undefined && !validModelAlias(alias, runtime.services?.map(({ id }) => id))) throw new Error('Invalid internal model alias.');
+      main.environment[env] = `http://${alias ?? 'edd-model'}:8080${basePath ?? '/v1'}`;
       configs.model = { file: '${GENESIS_EDD_HARNESS}/environment/model_stub.py' };
       extra['edd-model'] = { image: standinImage, configs: [{ source: 'model', target: '/opt/model_stub.py' }],
+        ...(alias ? { networks: { default: { aliases: [alias] } } } : {}),
         command: ['python3', '-I', '/opt/model_stub.py'], healthcheck: health('python3', '-c', "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=2).close()") };
     } else throw new Error('No such local runtime dependency.');
   }

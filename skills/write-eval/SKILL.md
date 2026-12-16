@@ -39,7 +39,12 @@ observations diagnostic; never fold another line's obligation into this one.
 Run `edd model inspect --repo <app>` before `eval design`. Check the selected
 entry point and Spec as well. Detection is a hint. Ignore unrelated SDK imports
 and never inspect .env contents. Skip the key question for paths without a model.
-If the application calls a model, ask in the user's language **before writing**
+For an explicitly approved synthetic stub, compare the actual client host,
+URL suffix and synthetic token requirements with the frozen runtime before
+writing. `ready` does not prove a call. If the binding is incompatible, return
+to Prepare for a reviewed refresh; do not patch generated Compose or the app.
+The optional `agent/model-usage.json` is aggregate diagnostic evidence only.
+No live credentials are needed for a stub. For a live model, ask in the user's language **before writing**
 which provider and route it uses and how long to retain the key locally.
 Use the host's choice control and wait. Offer **this run only**, **1 hour**,
 **24 hours**, **until I remove it**, an existing setup, or defer. Reuse a clear
