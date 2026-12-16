@@ -3,6 +3,12 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.18.1
+
+Declare the Resend `send_email` operation in the shipped Twin catalog fixture and
+publish the service route and operation in the catalog capability metadata. This
+lets eval authors discover and bind the supported synthetic email action.
+
 ## 0.18.0
 
 Prepare a Node, Python or Dockerfile runtime before writing an eval. Use
