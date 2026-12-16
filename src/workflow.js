@@ -18,7 +18,7 @@ import { parallelActive, parallelStatus, previouslyParallel } from './parallel.j
 import { changeRuntime, needsPreparation, requiresPreparation } from './prepare.js';
 import { deferReasons, verificationStatus } from './runtime-receipt.js';
 import { mapFacts as mapToolFacts } from './maptool.js';
-import { continuationSuggestion, workflowContinuation } from './continuation.js';
+import { continuationSuggestion, intentStatus, routeWorkflowIntent, workflowContinuation } from './continuation.js';
 
 // The rules an action keeps or establishes, by name. Each command enforces
 // its own; these names only say which one an action is about.
@@ -391,7 +391,15 @@ export function workflowStatus(repo, name, backend = 'docker') {
       action(cmd('eval', 'sync'), { satisfies: ['shared_code_matches_kit'], effect: editingEndsLoop ? 'ends_loop' : null, cases: packages.shared_code_mismatch });
     }
     if (checkable.length) {
-      const probeCodes = backend !== 'docker' ? codes(runTools().gaps) : toolCodes;
+      // Cloud status is about the selected remote runner. Do not probe the
+      // caller's local Docker daemon as a prerequisite for it.
+      // The existing package-proof command has no Cloud executor; remote
+      // runtime Check is not that proof. Keep the action blocked until a
+      // supported executor is wired instead of silently running it locally.
+      const proofUnavailable = backend !== 'docker' ? 'cloud_package_proof_unavailable' : null;
+      if (proofUnavailable) packageGaps.push({ code: proofUnavailable, kind: 'technical', owner: 'agent', layer: 'package',
+        message: 'Package proof has no executor for the selected Cloud backend. A Cloud runtime Check is not a package proof, and status does not switch to local Docker.' });
+      const probeCodes = [...toolCodes, ...(proofUnavailable ? [proofUnavailable] : [])];
       action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...probeCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
         ...(acceptedElsewhere ? { needed: false, note: 'the change is accepted, and its proofs were recorded where the loop ran; proving the packages here is optional' } : {}) });
     }
@@ -757,4 +765,14 @@ export function workflowStatus(repo, name, backend = 'docker') {
 // stage is no longer read.
 export function checkWorkflow(repo, stage, name, backend) {
   return { ...workflowStatus(repo, name, backend), ...(stage ? { stage_ignored: stage } : {}) };
+}
+
+// Common entry point for the Develop, Evaluate and Twin request lanes.
+// Develop/Evaluate use the real EDD workflow records. Twin receives its own
+// owning status provider and deliberately skips local EDD/Docker inspection.
+export function workflowStatusForIntent(repo, name, intent, { backend = 'docker', twinStatus, additional = [] } = {}) {
+  const route = routeWorkflowIntent(intent);
+  if (!route) return intentStatus(intent);
+  if (route.status_source === 'twin') return intentStatus(intent, { twin: twinStatus, additional });
+  return intentStatus(intent, { workflow: workflowStatus(repo, name, backend), additional });
 }

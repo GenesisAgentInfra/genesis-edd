@@ -1963,6 +1963,9 @@ export function inspectStages(kit, handoff, journeyCase, cloud, requireKit = fal
   return result;
 }
 
+// Advice for both agents, not extra business requirements or scoring rules.
+export const evidenceReview = 'For each THEN, try both a violation the check might miss and a compliant variant it might reject. Where relevant, pair a correct action with an extra effect or recipient, change the rest of a required full payload, or reverse the required order. Use observed events for timing, not an exit code. Keep unrelated constraints out of the gate.';
+
 export function newEval(repo, name, options = {}) {
   if (options.preflight && !options.caseFile && !options.caseBrief) throw new Error('--preflight requires --journey with --case-brief or --case-file.');
   if (options.cloud && !options.caseFile && !options.caseBrief) throw new Error('--cloud requires --case-brief or --case-file.');
@@ -2041,7 +2044,7 @@ export function newEval(repo, name, options = {}) {
       services: selected ?? services,
       lookup_contract: 'Bind a public GET or POST request for each source read. Use service, method, target (path with real filters), optional body, record (1-based invocation) and returns (optional flat partial rows such as [{"id":"B4"}], no envelope, omit for rows already required by read rules). Never include secrets.',
       hosted_conflicts: hostedCompatibility(kit, services),
-      authoring: { python_path: path.join(ROOT, 'skills/write-eval/scripts'),
+      authoring: { evidence_review: evidenceReview, python_path: path.join(ROOT, 'skills/write-eval/scripts'),
         example: 'from authoring import case, stage, lookup, save_part; src=("books","GET /books"); save_part("case.json",case([{"action":"find"}],"B4 in catalog","return B4",[stage(1,["find-s1"],[src])],lookups=[lookup(1,*src,{"q":"blue"})]))',
         scope: 'For JSON lines, pass ordinary objects as records. Reuse (service, route) pairs. stage accepts event= and handoff=. lookup takes unencoded query fields, body= and returns=. Explicitly bind manual services to a stage. case accepts desktop= and receipts=.' },
       case_format: { instruction: 'exact caller input', world: 'shared records and links', expected: 'observable end result',
@@ -5745,7 +5748,9 @@ export function validateEval(repo, name) {
   if (existsSync(standins)) {
     const services = readdirSync(standins).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
     for (const item of items) {
-      const conflicts = hostedCompatibility(kit.directory, services, path.join(item.directory, 'environment'));
+      const environment = path.join(item.directory, 'environment');
+      const evalCompose = services.includes('slack') ? readCompose(path.join(environment, 'docker-compose.yaml')).compose : undefined;
+      const conflicts = hostedCompatibility(kit.directory, services, environment, { evalCompose });
       warnings.push(...conflicts.map(({ reason }) => item.id + ': ' + reason + ' Incompatible with the shipped cloud definition. Local Docker remains available.'));
     }
   }
