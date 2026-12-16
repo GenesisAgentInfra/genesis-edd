@@ -5,6 +5,8 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ROOT, digest, genesisRuleGap, localPath, readJSON } from './project.js';
 import { runtimeStandins, standinImage } from './mock-catalog.js';
+import { modelStub, observerAgent } from './model-stub.js';
+import { recordedModel } from './runtime-contract.js';
 import { standinServer } from './standin.js';
 
 export const kit = '.genesis/edd/harness';
@@ -90,14 +92,16 @@ export function runtimeHarness(repo, prepared, { disposable = false } = {}) {
   const ignore = existsSync(rootIgnore) ? readFileSync(rootIgnore, 'utf8') : '';
   if (!disposable && genesisRuleGap(ignore)) throw runtimeProblem('dockerignore_missing',
     'Add a .genesis exclusion to the project .dockerignore before building the application.');
+  const recordModel = recordedModel(prepared.runtime);
+  const adapter = readFileSync(path.join(ROOT, `src/harbor/${http ? 'http' : 'genesis'}_runtime.py`), 'utf8')
+    .replace('LAUNCH = None', () => `LAUNCH = ${JSON.stringify({ start, cwd, http: launch.http })}`);
   const files = {
     ...serviceFiles(standins),
     'harness.json': `${JSON.stringify(launch, null, 2)}\n`,
-    'genesis_runtime.py': readFileSync(path.join(ROOT, `src/harbor/${http ? 'http' : 'genesis'}_runtime.py`), 'utf8')
-      .replace('LAUNCH = None', () => `LAUNCH = ${JSON.stringify({ start, cwd, http: launch.http })}`),
+    'genesis_runtime.py': recordModel ? observerAgent(adapter) : adapter,
     ...(http ? { 'environment/record_http.py': readFileSync(path.join(ROOT, 'src/harbor/record_http.py'), 'utf8') } : {}),
     ...(prepared.runtime.dependencies?.some(({ kind }) => kind === 'model')
-      ? { 'environment/model_stub.py': readFileSync(path.join(ROOT, 'src/harbor/model_stub.py'), 'utf8') } : {}),
+      ? { 'environment/model_stub.py': modelStub(recordModel) } : {}),
     'environment/record.py': readFileSync(path.join(ROOT, 'skills/write-eval/assets/record.py'), 'utf8'),
     'environment/Dockerfile.dockerignore': [ignore, '.genesis', '.git', 'openspec', '.agents/skills', '.claude/skills',
       ...(runtime.name === 'node' ? [] : ['**/.venv', '**/venv', '**/__pycache__', '**/*.pyc', '**/.pypirc']),

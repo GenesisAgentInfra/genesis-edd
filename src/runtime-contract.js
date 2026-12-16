@@ -17,6 +17,13 @@ const managers = ['npm', 'pnpm', 'yarn'];
 const locks = { 'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm', 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn' };
 export const lockFiles = Object.keys(locks);
 
+// One private network label, never a URL, external name or another service.
+export function validModelAlias(alias, services = []) {
+  return typeof alias === 'string' && /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(alias)
+    && !['main', 'localhost', 'localhost6', 'gateway', 'host', 'docker', 'edd'].includes(alias)
+    && !alias.startsWith('edd-') && !services.includes(alias);
+}
+
 function invalid(field, reason) {
   const message = `Invalid runtime input at ${field}: ${reason}.`;
   const code = 'runtime_invalid';
@@ -63,7 +70,7 @@ export function validateDeclaration(value) {
     for (const [index, service] of value.services.entries()) {
       const field = `services.${index}`;
       fields(service, field, ['id', 'bindings', 'revision', 'version', 'capabilityDigest', 'service_version', 'capability_sha256', 'routes_sha256', 'kind']);
-      if (typeof service.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(service.id) || service.id === 'main') invalid(`${field}.id`, 'expected a catalog service id');
+      if (typeof service.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(service.id) || ['main', 'edd-model', 'edd-postgres', 'edd-redis'].includes(service.id)) invalid(`${field}.id`, 'expected a catalog service id');
       if ('revision' in service && !revision(service.revision)) invalid(`${field}.revision`, 'expected a sha256 digest');
       if ('version' in service && !revision(service.version)) invalid(`${field}.version`, 'expected a sha256 digest');
       if ('capabilityDigest' in service && !revision(service.capabilityDigest)) invalid(`${field}.capabilityDigest`, 'expected a sha256 digest');
@@ -82,7 +89,17 @@ export function validateDeclaration(value) {
     for (const [index, dep] of value.dependencies.entries()) {
       const field = `dependencies.${index}`;
       const provided = ['infrastructure', 'model'].includes(dep?.kind);
-      fields(dep, field, provided ? ['kind', 'provider', 'env'] : ['kind', 'env']);
+      const stub = dep?.kind === 'model' && dep.provider === 'stub';
+      fields(dep, field, stub ? ['kind', 'provider', 'env', 'alias', 'basePath', 'tokenEnv', 'recordRequests']
+        : provided ? ['kind', 'provider', 'env'] : ['kind', 'env']);
+      if (stub) {
+        if ('alias' in dep && !validModelAlias(dep.alias, (value.services ?? []).map(({ id }) => id))) {
+          invalid(`${field}.alias`, 'use a distinct internal service label');
+        }
+        if ('basePath' in dep && !['', '/v1'].includes(dep.basePath)) invalid(`${field}.basePath`, 'use an empty path or /v1');
+        if ('tokenEnv' in dep && !safeBinding(dep.tokenEnv)) invalid(`${field}.tokenEnv`, 'use a variable name, never a token');
+        if ('recordRequests' in dep && typeof dep.recordRequests !== 'boolean') invalid(`${field}.recordRequests`, 'expected a boolean');
+      }
       if (!provided && !['env', 'secret'].includes(dep.kind)) invalid(`${field}.kind`, 'choose env, secret, infrastructure or model; use services for mocks');
       if (!safeBinding(dep.env)) invalid(`${field}.env`, 'expected an application variable name, never a value');
       if (provided && (typeof dep.provider !== 'string' || !/^[a-z][a-z0-9-]*$/.test(dep.provider))) invalid(`${field}.provider`, 'expected a provider id');
@@ -247,13 +264,18 @@ function resolveServices(services, catalog, missing, conflicts) {
   }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+export function recordedModel(runtime) {
+  return !!runtime.dependencies?.some((dep) => dep.kind === 'model' && dep.provider === 'stub' && dep.recordRequests === true);
+}
+
 // Mock bindings are supplied by the catalog. Other providers are selected by
 // id, never by image, connection string, or a caller-provided Compose fragment.
 export function runtimeBindings(runtime) {
   return [
     ...(runtime.services ?? []).flatMap(({ id, bindings }) => Object.values(bindings ?? {}).map((env) => ({ kind: 'mock', provider: id, env }))),
     ...(runtime.interface.kind === 'http' ? [{ kind: 'port', env: 'PORT' }] : []),
-    ...(runtime.dependencies ?? []),
+    ...(runtime.dependencies ?? []).flatMap((dep) => dep.kind === 'model' && dep.tokenEnv
+      ? [dep, { kind: 'synthetic', env: dep.tokenEnv, alias: dep.alias }] : [dep]),
   ];
 }
 
@@ -290,6 +312,10 @@ export function prepareRuntime({ metadata = null, declaration = {}, candidate = 
     providers.add(provider);
   }
   for (const id of runtime.probeChecks?.observed ?? []) {
+    if (id === 'edd-model') {
+      if (!recordedModel(runtime)) conflicts.push({ field: 'probeChecks.observed', message: 'Enable recordRequests on a model stub before requiring its traffic.' });
+      continue;
+    }
     if (!runtime.services?.some((service) => service.id === id)) conflicts.push({ field: 'probeChecks.observed', message: `Declare the ${id} mock before requiring traffic.` });
   }
   if (runtime.interface.port === 8080 && runtime.services?.some(({ id }) => catalog?.services?.[id]?.loopback)) {

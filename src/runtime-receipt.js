@@ -5,11 +5,28 @@ import path from 'node:path';
 import { applicationSnapshot, digest, localPath, readJSON } from './project.js';
 import { changeRuntime, saveRuntimeRecord } from './prepare.js';
 import { checkHarness, runtimeHarness, runtimeProblem } from './runtime-harness.js';
+import { recordedModel } from './runtime-contract.js';
 import { inspectCloudResult, validateCloudReceipt } from './hosted-job.js';
 
 const format = 'genesis.runtime-verification/1';
 const recordFile = (repo, name) => localPath(repo, `.genesis/edd/${name}/verification/latest.json`);
 export const deferReasons = ['needs-standins', 'no-safe-input', 'custom-runtime'];
+
+// The model is an isolated runtime dependency, not a Twin. It participates
+// in probe receipts only when its own independent observation is enabled.
+export function probeServices(harness, runtime) {
+  const ids = harness.standins.map(({ name }) => name);
+  if (recordedModel(runtime)) ids.push('edd-model');
+  return ids;
+}
+
+// Recompute this summary from checked states, not cached coverage claims.
+export function probeCoverage(runtime, services = {}) {
+  const unobserved = Object.keys(services).filter((id) => services[id] !== 'observed');
+  const notRecorded = runtime.dependencies?.some((dep) => dep.kind === 'model') && !recordedModel(runtime);
+  if (notRecorded) unobserved.push('edd-model');
+  return unobserved.length ? { unobserved } : {};
+}
 
 export function verifyEnvironment(env, authorizeUpload, allowEnv) {
   if (!['docker', 'instabox'].includes(env)) throw runtimeProblem('runtime_environment_required',
@@ -136,7 +153,8 @@ export function verificationStatus(repo, name, spec, prepared, candidate, proofP
     checkHarness(repo, harness);
     if (row.status === 'verified' && (cloud || row.env === 'docker') && row.harness_digest === harness.digest
         && row.input_digest === digest(probeInput(repo, row.input_file, row.input_kind))) {
-      const services = Object.fromEntries(harness.standins.map(({ name }) => [name, row.services?.[name]]));
+      const ids = probeServices(harness, current.runtime);
+      const services = Object.fromEntries(ids.map((name) => [name, row.services?.[name]]));
       if (Object.values(services).every((state) => ['ready', 'observed'].includes(state))) {
         if (cloud) {
           const file = `.genesis/edd/${name}/verification/cloud/${row.cloud_identity?.job}.tgz`;
@@ -145,11 +163,12 @@ export function verificationStatus(repo, name, spec, prepared, candidate, proofP
           const info = lstatSync(artifact);
           if (!info.isFile() || info.size > 128 * 1024 * 1024) return { status: 'stale' };
           const checks = ['start', 'reply', ...(current.runtime.probeChecks ? ['shape'] : []),
-            ...harness.standins.map(({ name }) => `service-${name}`)];
+            ...ids.map((name) => `service-${name}`)];
           inspectCloudResult(readFileSync(artifact), row.cloud_receipt, row.cloud_identity, runtimeProof({ ...row, change: name }), checks, services);
-          if (current.runtime.probeChecks?.observed?.some((id) => services[id] !== 'observed')) return { status: 'stale' };
         }
-        return { status: 'verified', ...(cloud ? { env: 'instabox', application_verified: true } : {}), ...(harness.standins.length ? { services } : {}) };
+        if (current.runtime.probeChecks?.observed?.some((id) => services[id] !== 'observed')) return { status: 'stale' };
+        return { status: 'verified', ...(cloud ? { env: 'instabox', application_verified: true } : {}), ...(ids.length ? { services } : {}),
+          ...probeCoverage(current.runtime, services) };
       }
     }
   } catch { /* An unreadable record or changed input cannot authorize authoring. */ }

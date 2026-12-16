@@ -196,11 +196,40 @@ needs; `requiredEnv` alone does not supply any values.
 
 The generated kit supplies connection URLs for disposable PostgreSQL and
 Redis instances on the internal network. It does not run database migrations.
-The local model stub supports non-streaming `POST /v1/chat/completions` with
+The isolated model stub supports non-streaming `POST /v1/chat/completions` with
 a `messages` array and returns a fixed synthetic reply. It tests integration,
 not model quality. None of these providers is a catalog mock with a request
 ledger. Use each provider and each variable name only once, including `PORT`
 for HTTP and the catalog bindings.
+
+A model client may expect a bare origin rather than a versioned API root.
+Check how it builds the URL and validates host and token, not just environment
+variable names. For example, a client appending `/v1/chat/completions`:
+
+```json
+{"kind":"model", "provider":"stub", "env":"WRITER_URL", "alias":"writer",
+ "basePath":"", "tokenEnv":"WRITER_TOKEN", "recordRequests":true}
+```
+
+The default remains `http://edd-model:8080/v1`, with no authentication
+variable. `alias` adds one distinct internal DNS label; `basePath` accepts
+only `""` or `"/v1"`. The example supplies `http://writer:8080` and the
+fixed synthetic `genesis-test-writer` token (`genesis-test-edd-model` without
+an alias). Never supply token values or external addresses. The stub does
+not verify authentication or simulate model quality.
+
+`recordRequests` is opt-in. Verify checks the declared synthetic bindings
+and reaches the stub via the selected name without issuing a chat request.
+It lists mock services and the stub without proven traffic in `unobserved`.
+Verify reports `edd-model: ready` for a healthy
+stub with no accepted chat POST, and `observed` for traffic. Require traffic
+with `probeChecks.observed: ["edd-model"]` only for an appropriate safe probe.
+A generated CLI or HTTP agent also saves `agent/model-usage.json` in trial
+logs: aggregate accepted requests, user-message count, `other` (non-object or
+overflow), and counts by SHA-256 of compact ASCII JSON arrays of sorted
+user-object keys (32 distinct shapes at most). It never records prompt
+values, key names, headers or credentials in that report. This diagnostic
+cannot establish data semantics, per-request order or business acceptance.
 
 `env` and `secret` take **names only**. Both require a nonempty host variable
 and explicit `--allow-env APP_REGION,APP_TEST_TOKEN` for verification. Ask
