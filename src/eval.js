@@ -8,11 +8,12 @@ import { inputBindingPlan } from './input-bindings.js';
 import { localCatalog } from './catalog.js';
 import { accessProblem, adapterEvents, catalogBrief, checkStages, cloudCatalog, designStages, instructionSlotGaps, liveBrowserNeeds, liveBrowserSource, screenCompatible, screenOrigin, screenServices } from './capabilities.js';
 import { hostedCompatibility, unusedHostedCollection } from './instabox.js';
+import { cloudProof, inspectCloudResult, validateCloudReceipt } from './hosted-job.js';
 import { bindingProblem } from './bindings.js';
 import { lookupProblem } from './lookups.js';
 import { standinServer } from './standin.js';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
@@ -20,6 +21,7 @@ import { ROOT, changeDirectory, digest, genesisRuleGap, ignoredArtifacts, isLeft
 import { readRunIndex } from './records.js';
 import { bindRuntime, changeRuntime, checkKitRuntime, requiresPreparation, runtimeGaps } from './prepare.js';
 import { runtimeProblem } from './runtime-harness.js';
+import { changeEnvironment } from './change-environment.js';
 import { verificationStatus } from './runtime-receipt.js';
 import { frozenSpec, specHandoff, validateSpec } from './spec.js';
 // eval sync writes the positive fixture plan.js generates from the rules.
@@ -1992,9 +1994,9 @@ export function newEval(repo, name, options = {}) {
   if (first && !prepared && requiresPreparation(repo, name)) {
     throw runtimeProblem('runtime_missing', `Run prepare ${name} before writing the first application eval.`);
   }
-  const verification = first && prepared?.verifyBeforeAuthoring ? verificationStatus(repo, name, source.id, prepared) : null;
+  const verification = first && prepared?.verifyBeforeAuthoring ? verificationStatus(repo, name, source.id, prepared, undefined, options.cloud ? 'instabox' : changeEnvironment(repo, name)) : null;
   if (verification && !['verified', 'deferred'].includes(verification.status)) {
-    throw runtimeProblem('runtime_verification_required', `Runtime verification is ${verification.status}. Before authoring, run verify ${name} --env docker --input FILE with approval, or explicitly defer with --defer needs-standins|no-safe-input|custom-runtime.`);
+    throw runtimeProblem('runtime_verification_required', `Runtime verification is ${verification.status}. Before authoring, run verify ${name} --input FILE using the selected environment. For Genesis Cloud, add --env instabox --authorize-upload only after upload approval; local Docker is opt-in.`);
   }
   const standins = (first || options.caseBrief || prepared?.runtime.services?.length) ? checkKitRuntime(repo, prepared) : null;
   const launch = prepared ? { runtime: prepared.runtime, runtime_digest: prepared.digest, runtime_file: prepared.file, ...(verification ? { verification } : {}) } : {};
@@ -3206,8 +3208,19 @@ export function fixtureDigest(directory, fixture) {
 // package as it is: by the proof digest when both sides have one, else by the
 // task digest, which covers every file. item is the package as eval validate
 // lists it.
-export const fixturesProvedFor = (last, item) => (nonempty(last?.proof_digest) && nonempty(item?.proof_digest)
-  ? last.proof_digest === item.proof_digest : Boolean(last) && last.task_digest === item?.task_digest);
+export function fixturesProvedFor(last, item) {
+  // Cloud records always have individual proofs. A matching package digest
+  // cannot stand in for a missing fixture, even if every remaining row passed.
+  if (last?.provider === 'instabox') {
+    const digests = item?.fixture_digests;
+    return nonempty(last.proof_digest) && last.proof_digest === item?.proof_digest && record(digests)
+      && Array.isArray(last.fixtures) && last.fixtures.length === Object.keys(digests).length
+      && new Set(last.fixtures.map((entry) => entry.name)).size === last.fixtures.length
+      && last.fixtures.every((entry) => Object.hasOwn(digests, entry.name) && entry.fixture_digest === digests[entry.name]);
+  }
+  return nonempty(last?.proof_digest) && nonempty(item?.proof_digest)
+    ? last.proof_digest === item.proof_digest : Boolean(last) && last.task_digest === item?.task_digest;
+}
 
 // What a run executes of the evals: every file of each package and of the
 // kit by its digest, and each package's task digest and run digest, the ones
@@ -3378,11 +3391,91 @@ export function checksConfirmation(repo, name, spec, snapshot = evalSnapshot(rep
 // fixture's name is kebab-case, so it never takes this one.
 export const PROBE_FOLDER = '_probe';
 
-// The last `eval check` record of a package, checks/<case>/check.json, or null.
-export function readCheckRecord(repo, name, id) {
+// The Python client has verified the VM receipt before publishing a trial.
+// Retain the compressed artifact outside logs/ without duplicating its bytes;
+// project only public fields, never the job scope or runner credentials.
+const cloudIdentity = ({ job, input_sha256, service_bindings }) => ({ job, input_sha256, service_bindings,
+  mode: 'eval', source: 'cloud', runtime: 'instabox' });
+const proofFile = (index) => `cloud-${index + 1}.tgz`;
+export function savePackageProof(call) {
+  const cloud_attempts = Array.from({ length: call.attempts }, (_, index) => {
+    const folder = localPath(call.logs, `attempt-${index + 1}`);
+    const state = readJSON(localPath(folder, 'job.json'));
+    const identity = cloudIdentity({ ...state.identity, job: state.job });
+    const receipt = readJSON(localPath(folder, 'receipt.json'));
+    validateCloudReceipt(receipt, identity, { requireResult: true });
+    if (state.state !== 'complete' || receipt.error || state.identity.mode !== identity.mode
+        || state.identity.source !== identity.source || state.identity.runtime !== identity.runtime) throw new Error('Incomplete Cloud proof.');
+    const audit = Object.fromEntries(['result_sha256', 'vm_receipt_sha256', 'receipt_path', 'cleanup_verified',
+      'machine_deleted', 'eval_count', 'runtime_ready', 'execution'].map((key) => [key, receipt.audit[key]]));
+    linkSync(localPath(folder, 'result.tgz'), localPath(call.target, proofFile(index)));
+    return { ...identity, stage: receipt.stage, audit };
+  });
+  if (new Set(cloud_attempts.map((row) => row.job)).size !== call.attempts
+      || new Set(cloud_attempts.map((row) => row.input_sha256)).size !== 1) throw new Error('Invalid Cloud attempts.');
+  return { proof: call.proof, cloud_attempts };
+}
+
+// Validation, review and incremental selection may read the same proof several
+// times. Cache a successful inspection only for identical bytes AND metadata.
+const inspectedProofs = new Set();
+function cloudEvidence(folder, entry, proof, attempts) {
+  const rows = entry.cloud_attempts;
+  if (entry.execution?.status !== 'completed' || !Array.isArray(rows) || rows.length !== attempts
+      || new Set(rows.map((row) => row.job)).size !== attempts) return false;
+  return rows.every((receipt, index) => {
+    if (receipt.error || receipt.input_sha256 !== rows[0].input_sha256) return false;
+    const file = localPath(folder, proofFile(index));
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > 128 * 1024 * 1024) return false;
+    const data = readFileSync(file);
+    if (digest(data) !== `sha256:${receipt.audit.result_sha256}`) return false;
+    const key = digest(canonical([receipt, proof]));
+    if (!inspectedProofs.has(key)) {
+      inspectCloudResult(data, receipt, cloudIdentity(receipt), proof);
+      if (inspectedProofs.size >= 512) inspectedProofs.delete(inspectedProofs.values().next().value);
+      inspectedProofs.add(key);
+    }
+    return true;
+  });
+}
+
+// Filter before either whole-package readiness or incremental reuse (including
+// the per-fixture digest fallback). Untagged records are local Docker only.
+// Merely relabelling a local summary cannot supply the staged Cloud proofs.
+export function readCheckRecord(repo, name, id, { proofProvider } = {}) {
   try {
-    const last = readJSON(path.join(eddDirectory(repo, name), 'checks', id, 'check.json'));
-    return record(last) ? last : null;
+    const root = eddDirectory(repo, name);
+    const directory = localPath(root, `checks/${id}`);
+    const last = readJSON(localPath(directory, 'check.json'));
+    if (!record(last)) return null;
+    const provider = last.provider === undefined ? 'docker' : last.provider;
+    if (proofProvider !== undefined && provider !== proofProvider) return null;
+    if (provider === 'docker') {
+      if (last.probe?.proof || last.fixtures?.some((entry) => entry?.proof)) return null;
+      return last;
+    }
+    if (provider !== 'instabox' || last.case !== id || !Array.isArray(last.fixtures) || !nonempty(last.proof_digest)) return null;
+    const task = localPath(root, `evals/${id}`);
+    const declared = readJSON(localPath(task, 'tests/checks.json'));
+    if (last.passed && ((!last.probe?.ok && declared.schema_version !== '1.0') || last.fixtures.some((entry) => entry.ok !== true))) return null;
+    if (last.probe?.ok) {
+      const proof = cloudProof(last.probe.proof, 'eval');
+      if (proof.kind !== 'package_probe' || !cloudEvidence(localPath(directory, PROBE_FOLDER), last.probe, proof, 1)) return null;
+    }
+    const steps = packageSteps(task);
+    for (const entry of last.fixtures) {
+      if (!entry.ok) continue;
+      if (!nonempty(entry.fixture_digest) || !record(entry.expect) || !Object.keys(entry.expect).length
+          || Object.entries(entry.expect).some(([key, value]) => entry.got?.[key] !== value)
+          || Object.values(entry.near_misses ?? {}).some((row) => row.failed.length)) return null;
+      const proof = cloudProof(entry.proof, 'eval');
+      if (proof.fixture !== entry.name || proof.kind !== (entry.kind === 'code_patch' ? 'package_patch' : 'package_fixture')) return null;
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name) || (proof.steps && canonical(proof.steps) !== canonical(steps))) return null;
+      const attempts = proof.kind === 'package_fixture' && declared.checks.some((check) => acrossAttempts(check) && entry.expect[check.id] === 'pass') ? 2 : 1;
+      if (!cloudEvidence(localPath(directory, entry.name), entry, proof, attempts)) return null;
+    }
+    return last;
   } catch { return null; }
 }
 
@@ -5645,7 +5738,8 @@ function validateCase(context, item, fail, warn, issue) {
   const unpassed = gatingChecks.filter((check) => ruledIds.has(check.id) && !produced.get(check.id)?.has('pass')).map((check) => check.id);
   // What the tier decides is left to finishCase, once the tier of the whole
   // change is known.
-  summary.pending = { missing, detail, current, uncovered, triggered, unreviewed, unpassed, last: readCheckRecord(repo, name, item.id) };
+  summary.pending = { missing, detail, current, uncovered, triggered, unreviewed, unpassed,
+    last: readCheckRecord(repo, name, item.id, { proofProvider: context.proofProvider }) };
   return summary;
 }
 
@@ -5702,7 +5796,7 @@ function finishCase(summary, tier) {
 // validates and is not exported, against its draft (draft): a package bound
 // to the draft is draft_bound. Coverage is worked out per scenario, across
 // every package of it.
-export function validateEval(repo, name) {
+export function validateEval(repo, name, { proofProvider = changeEnvironment(repo, name) } = {}) {
   const root = path.join(eddDirectory(repo, name), 'evals');
   const frozen = frozenSpec(repo, name);
   const gaps = frozen.gaps.map((gap) => passedOn(gap));
@@ -5757,7 +5851,7 @@ export function validateEval(repo, name) {
   const ignoreFile = localPath(repo, '.dockerignore');
   const dockerignore = existsSync(ignoreFile) ? readFileSync(ignoreFile, 'utf8') : '';
   const resolved = path.resolve(repo);
-  const context = { repo: resolved, handoff: source.handoff, name, dockerignore, kit, source, protected: protectedRoots(resolved, kit.directory) };
+  const context = { repo: resolved, handoff: source.handoff, name, dockerignore, kit, source, proofProvider, protected: protectedRoots(resolved, kit.directory) };
   const cases = [];
   const gated = new Set();
   const seen = new Set();

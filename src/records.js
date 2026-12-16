@@ -1,5 +1,21 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { localPath } from './project.js';
+
+// Run and check records are evidence of this machine, not source. Nor are
+// the copies each package holds of the shipped helper and of the kit's
+// verifier code: `eval sync` writes the same bytes again, so a clone gets
+// them back with the digests a confirmation recorded. Lines the user added to
+// the file stay; only the missing ones are added.
+export function ignoreRecords(repo, verification = false) {
+  const file = localPath(repo, '.genesis/edd/.gitignore');
+  const wanted = ['/*/runs/', '/*/checks/', '/*/loop.json', '/*/loop-start.patch', '/*/decisions.jsonl', '/*/evals/*/tests/genesis.sh', '/*/evals/*/tests/shared/', '__pycache__/'];
+  if (verification) wanted.push('/*/verification/');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const present = new Set(text.split('\n').map((line) => line.trim()));
+  const missing = wanted.filter((line) => !present.has(line));
+  if (missing.length) writeFileSync(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
+}
 
 // Append-only records of a change, kept beside its runs. They let the CLI see
 // what a run folder or loop.json no longer shows: a run whose folder was

@@ -6,6 +6,7 @@ import {
   checksConfirmation, eddDirectory, kitDirectory, kitSettings, legacyPackages, manualLines, unnamedMessage, unnamedPackages, unpackagedScenarios, validateEval,
 } from './eval.js';
 import { reviewEval } from './confirm.js';
+import { changeEnvironment, normalizeEnvironment } from './change-environment.js';
 import { inspectEnvironment } from './eval-environment.js';
 import {
   acceptedBudgetFacts, acceptedHolding, budgetLimits, changeLock, codeIdentity, codeSnapshot, isLost, isTrial, latestValidBaseline, ledgerState, ledgerText, liveCase, pinnedStart, planNeeds, readRuns,
@@ -56,7 +57,7 @@ const nonEmpty = (entries) => Array.isArray(entries) ? entries.length > 0 : isRe
 
 // Revalidate a saved design against the current Spec and kit without selecting
 // a provider. Keep case content and project-supplied status out of the report.
-function savedDesign(repo, name, records, source, draft) {
+function savedDesign(repo, name, records, source, draft, env) {
   if (!records || !source || !existsSync(path.join(records, 'design.json'))) return null;
   try {
     const { spec, browser, gaps, evidence, choice, input_plan } = inspectEnvironment(repo, name, { draft });
@@ -72,7 +73,7 @@ function savedDesign(repo, name, records, source, draft) {
       })),
       browser: browser.map(({ service, binding, access, transport, recording_required, next }) =>
         ({ service, binding, access, transport, recording_required, needs: next })),
-      ...(gaps.length ? { choice } : {}),
+      ...(env ? { env } : gaps.length ? { choice } : {}),
     };
   } catch (error) {
     if (error?.code === 'RUNTIME_INSIDE_PROJECT') throw error;
@@ -87,13 +88,28 @@ function savedDesign(repo, name, records, source, draft) {
 // make the CLI refuse it. Read-only: nothing is written, and no stage or
 // order is assumed. Each command still checks its own gates when it runs;
 // blocked_by lists the gaps visible from here.
-export function workflowStatus(repo, name, backend = 'docker') {
+export function workflowStatus(repo, name, requested) {
   const directory = changeDirectory(repo, name);
-  const cmd = (...words) => [...words.slice(0, 2), name, '--repo', repo, ...words.slice(2),
-    ...(backend !== 'docker' && words[0] === 'run' && words[1] === 'start' ? ['--env', backend] : [])];
+  let backend = requested === 'daytona' ? requested : normalizeEnvironment(requested);
+  const execution = (words) => {
+    if (!backend || words.includes('--env') || words.includes('--unavailable') || words.includes('--defer')) return words;
+    if (words[0] === 'run' && words[1] === 'start') {
+      // Replaying an inherited Cloud suggestion must not turn the saved
+      // preference into the legacy explicit --env instabox upload grant.
+      return [...words, ...(backend === 'instabox' && !requested ? ['--authorize-upload'] : ['--env', backend])];
+    }
+    if (backend !== 'daytona' && ((words[0] === 'run' && words[1] === 'verify') || (words[0] === 'eval' && words[1] === 'check'))) {
+      return [...words, '--env', backend, ...(backend === 'instabox' ? ['--authorize-upload'] : [])];
+    }
+    return words;
+  };
+  const uploadNeeds = (command) => backend === 'instabox' && (command.includes('--authorize-upload') ||
+    (command[0] === 'run' && command[1] === 'start' && !command.includes('--unavailable'))) ? ['upload_authorization'] : [];
+  const cmd = (...words) => [...words.slice(0, 2), name, '--repo', repo, ...words.slice(2)];
   const actions = [];
   const action = (command, { by = 'agent', satisfies = [], needs = [], effect = null, blocked_by: blockedBy = [], ...facts } = {}) => {
-    actions.push({ command, by, satisfies, needs, effect, blocked_by: [...new Set(blockedBy)], allowed: blockedBy.length === 0, ...facts });
+    command = execution(command);
+    actions.push({ command, by, satisfies, needs: [...needs, ...uploadNeeds(command)], effect, blocked_by: [...new Set(blockedBy)], allowed: blockedBy.length === 0, ...facts });
   };
 
   // The project itself.
@@ -169,6 +185,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
   try {
     records = eddDirectory(repo, name);
     kitDirectory(repo);
+    backend ??= changeEnvironment(repo, name);
   } catch (error) {
     if (error?.code === 'RUNTIME_INSIDE_PROJECT') throw error;
     records = null;
@@ -189,13 +206,14 @@ export function workflowStatus(repo, name, backend = 'docker') {
   const directDone = direct?.state === 'accepted' && direct.of_current_export;
 
   // Machine: Docker and Harbor, Git, and the project's mode.
-  const tools = runTools(backend);
+  const tools = records || backend ? runTools(backend) : { docker: null, gaps: [] };
   if (!directRunning) machineGaps.push(...tools.gaps.map(clean));
   const code = codeSnapshot(repo).snapshot;
   if (code.changed_files === null) machineGaps.push({ code: 'git_missing', kind: 'technical', owner: 'user', layer: 'machine', message: 'This project is not a Git repository, so no run can pin its code.' });
   const machine = { project: { mode: project.mode }, harbor: tools.harbor ?? null, docker: tools.docker, git: code.changed_files !== null, map, gaps: machineGaps };
   const toolCodes = codes(tools.gaps);
-  if (backend !== 'docker') machine.backend = backend;
+  if (backend) machine.backend = backend;
+  const proofProvider = backend === 'daytona' ? undefined : backend;
 
   // Loop: the latest loop of the change, whatever export it ran for.
   let status = null;
@@ -237,7 +255,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
   let evals = null;
   const packageGaps = [];
   if (exists && records) {
-    try { evals = validateEval(repo, name); } catch (error) {
+    try { evals = validateEval(repo, name, { proofProvider }); } catch (error) {
       if (error?.code === 'RUNTIME_INSIDE_PROJECT') throw error;
       packageGaps.push(...thrown(error, 'package'));
     }
@@ -247,11 +265,11 @@ export function workflowStatus(repo, name, backend = 'docker') {
   if (handoff && records && !directRunning && !directDone) {
     try {
       prepared = changeRuntime(repo, name);
-      verification = verificationStatus(repo, name, handoff.id, prepared, code.digest);
+      verification = verificationStatus(repo, name, handoff.id, prepared, code.digest, proofProvider);
     } catch (error) { packageGaps.push(...thrown(error, 'kit')); }
   }
   const needsVerify = !cases.length && prepared?.verifyBeforeAuthoring && !['verified', 'deferred'].includes(verification?.status);
-  const verify = cmd('run', 'verify', '--env', 'docker', '--input', '<safe-request.json>');
+  const verify = execution(cmd('run', 'verify', '--input', '<safe-request.json>'));
   const caseGaps = (code) => (evals?.gaps ?? []).filter((gap) => gap.code === code).map((gap) => gap.case).filter(Boolean);
   if (evals) packageGaps.push(...evals.gaps.filter((gap) => gap.layer !== 'spec' || gap.case).map(clean));
   const unnamed = exists && evals ? unnamedPackages(repo, name) : [];
@@ -391,15 +409,9 @@ export function workflowStatus(repo, name, backend = 'docker') {
       action(cmd('eval', 'sync'), { satisfies: ['shared_code_matches_kit'], effect: editingEndsLoop ? 'ends_loop' : null, cases: packages.shared_code_mismatch });
     }
     if (checkable.length) {
-      // Cloud status is about the selected remote runner. Do not probe the
-      // caller's local Docker daemon as a prerequisite for it.
-      // The existing package-proof command has no Cloud executor; remote
-      // runtime Check is not that proof. Keep the action blocked until a
-      // supported executor is wired instead of silently running it locally.
-      const proofUnavailable = backend !== 'docker' ? 'cloud_package_proof_unavailable' : null;
-      if (proofUnavailable) packageGaps.push({ code: proofUnavailable, kind: 'technical', owner: 'agent', layer: 'package',
-        message: 'Package proof has no executor for the selected Cloud backend. A Cloud runtime Check is not a package proof, and status does not switch to local Docker.' });
-      const probeCodes = [...toolCodes, ...(proofUnavailable ? [proofUnavailable] : [])];
+      const probeCodes = backend === 'daytona' ? ['proof_environment_required'] : toolCodes;
+      if (backend === 'daytona') packageGaps.push({ code: 'proof_environment_required', kind: 'technical', owner: 'user', layer: 'package',
+        message: 'Select Cloud or Docker to prove packages. Daytona supports run start only.' });
       action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...probeCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
         ...(acceptedElsewhere ? { needed: false, note: 'the change is accepted, and its proofs were recorded where the loop ran; proving the packages here is optional' } : {}) });
     }
@@ -498,7 +510,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
     // says: it builds the images, and this status builds nothing.
     const ofExportRuns = runs.filter((run) => run.spec_snapshot?.sha256 === handoff.id);
     const selecting = ofExport && !status.abandoned ? status : null;
-    if (backend === 'docker') action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds, ...hosts,
+    if (!backend || backend === 'docker') action([...cmd('run', 'start'), '--affected'], { satisfies: ['failures_count_on_same_code'], needs: inLoop ? [] : costNeeds, ...hosts,
       blocked_by: [...headBlocked, ...(ofExportRuns.some(referenceCandidate) ? [] : ['no_reference']), ...(selecting?.selection?.blocked_by ?? []),
         ...(selecting?.final?.needed && selecting.final.pending ? ['affected_final_run'] : [])],
       in_loop: inLoop, needed: false, ...(inLoop ? { spends: 'loop_budget' } : { acceptance: false, ...(acceptedLoop ? { spends: 'loop_budget' } : {}) }), never: ['pass', 'accepted run', 'iteration'],
@@ -583,7 +595,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
       action(cmd('prepare'), { note: 'Preview the reviewed proposal with --proposal FILE --dry-run, or supply an explicit declaration.', needed: false });
     }
     if (needsVerify) {
-      action(verify, { by: 'user', needs: ['approval for local Docker execution and a safe synthetic request'], needed: false });
+      action(verify, { by: 'user', needs: ['approval for execution in the selected environment and a safe synthetic request'], needed: false });
       action(cmd('run', 'verify', '--defer', `<${deferReasons.join('|')}>`), { note: 'Record why the runtime remains unverified. Runs nothing.', needed: false });
     }
     if (parallelEligible) action(cmd('parallel', 'start'), { note: 'Dispatch implementation and write-eval against this Spec concurrently.' });
@@ -648,9 +660,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
   // is suggested as the review the user decides on.
   const sameCommand = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((word, index) => word === b[index]);
   let fromLoop = running && Array.isArray(status?.suggestion?.command) ? status.suggestion : null;
-  if (backend !== 'docker' && fromLoop?.command[0] === 'run' && fromLoop.command[1] === 'start') {
-    fromLoop = { ...fromLoop, command: [...fromLoop.command, '--env', backend] };
-  }
+  if (fromLoop) fromLoop = { ...fromLoop, command: execution(fromLoop.command) };
   const loopAllowed = fromLoop ? actions.some((entry) => entry.allowed && sameCommand(entry.command, fromLoop.command)) : false;
   const loopSuggestion = loopAllowed ? fromLoop : null;
   const optional = ['review', 'import', 'remap', 'tests', 'dispute', 'end', 'report', 'adopt'];
@@ -667,7 +677,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
     options: [
       { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
       ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: needsRuntime ? cmd(parallelEligible ? 'prepare' : 'inspect') : parallelEligible ? cmd('parallel', 'start') : needsVerify ? verify : author,
-        ...(needsVerify ? { needs: 'separate local execution approval and safe JSON input, or an explicit deferral' } : {}) }] : []),
+        ...(needsVerify ? { needs: 'separate execution approval (including upload for Cloud) and safe JSON input, or an explicit deferral' } : {}) }] : []),
     ],
   } : null;
   const directSuggestion = directRunning ? (direct.budget.left === 0
@@ -680,6 +690,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
       : { command: preferred.command, why: `${preferred.by === 'user' ? 'The user\'s decision, allowed now' : 'Allowed now'}${preferred.satisfies.length ? `; about ${preferred.satisfies.join(', ')}` : ''}.`,
         ...(preferred.host_env ? { host_env: preferred.host_env } : {}) });
 
+  if (suggestion?.command && uploadNeeds(suggestion.command).length) suggestion.needs = [...(suggestion.needs ?? []), 'upload_authorization'];
   const layers = { spec, packages, confirmation, baseline, loop, ledger, direct, machine };
   if (verification) layers.runtime = { digest: prepared.digest, verification };
   const seen = new Set();
@@ -693,7 +704,11 @@ export function workflowStatus(repo, name, backend = 'docker') {
     layers.parallel = parallel;
     if (!running && !lock && !directRunning && !directDone) {
       const branches = [];
-      const propose = (command, why) => branches.push({ command, why });
+      const propose = (words, why) => {
+        const command = execution(words);
+        const needs = uploadNeeds(command);
+        branches.push({ command, why, ...(needs.length ? { needs } : {}) });
+      };
       if (parallel.state === 'runtime_changed') {
         propose(cmd('parallel', 'start'), 'The runtime changed. Dispatch both roles with the updated launch contract.');
       } else if (parallel.state === 'authoring') {
@@ -719,7 +734,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
         }
       }
       const parallelActions = branches.map((item) => ({ ...item, by: item.command.includes('--approved-by') || (item.command[0] === 'loop' && ['start', 'accept'].includes(item.command[1])) ? 'user' : 'agent',
-        allowed: true, blocked_by: [], satisfies: [], needs: [], effect: null }));
+        allowed: true, blocked_by: [], satisfies: [], needs: item.needs ?? [], effect: null }));
       const state = parallel.state === 'accepted' ? 'complete' : parallel.state === 'blocked' ? 'blocked'
         : ['interrupted', 'lost'].includes(parallel.state) ? 'inspect'
         : parallelActions.length && parallelActions.every((entry) => entry.by === 'user') ? 'decision' : 'continue';
@@ -735,7 +750,7 @@ export function workflowStatus(repo, name, backend = 'docker') {
   // A design can guide the eval option, but never chooses a path, starts a
   // provider check or replaces a package, confirmation or active workflow.
   const canResume = continuation.reason === 'path' || (continuation.reason === 'spec_authoring' && !cases.length && !running && !lock);
-  const design = canResume ? savedDesign(repo, name, records, handoff?.id ?? evals?.draft?.id, !handoff) : null;
+  const design = canResume ? savedDesign(repo, name, records, handoff?.id ?? evals?.draft?.id, !handoff, proofProvider) : null;
   if (design) layers.design = design;
   const evalOption = design && pathChoice?.options.find((entry) => entry.path === 'eval');
   if (evalOption) {
@@ -743,7 +758,8 @@ export function workflowStatus(repo, name, backend = 'docker') {
     const note = pending
       ? 'Reuse the saved eval design. Resolve the gaps in layers.design and check only the backend the user selects.'
       : 'Reuse the saved eval design to prepare the journey package. Proof and review are still required.';
-    const command = pending ? cmd('eval', 'environment') : cmd('eval', 'new', '--journey', '--case-file', design.file);
+    const command = pending ? cmd('eval', 'environment', ...(proofProvider ? ['--env', proofProvider] : []))
+      : cmd('eval', 'new', '--journey', '--case-file', design.file, ...(proofProvider === 'instabox' ? ['--cloud'] : []));
     if (parallelEligible) {
       // The coordinator still starts both workers. Only B gets design guidance.
       design.evaluator = { role: 'B', command, note };
@@ -770,7 +786,7 @@ export function checkWorkflow(repo, stage, name, backend) {
 // Common entry point for the Develop, Evaluate and Twin request lanes.
 // Develop/Evaluate use the real EDD workflow records. Twin receives its own
 // owning status provider and deliberately skips local EDD/Docker inspection.
-export function workflowStatusForIntent(repo, name, intent, { backend = 'docker', twinStatus, additional = [] } = {}) {
+export function workflowStatusForIntent(repo, name, intent, { backend, twinStatus, additional = [] } = {}) {
   const route = routeWorkflowIntent(intent);
   if (!route) return intentStatus(intent);
   if (route.status_source === 'twin') return intentStatus(intent, { twin: twinStatus, additional });

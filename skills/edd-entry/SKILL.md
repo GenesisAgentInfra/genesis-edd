@@ -47,6 +47,13 @@ not replace an error or a blocked state. A failing business check is evidence
 for repair; unavailable prerequisites, missing status and mismatched evidence
 are blocked execution and must not be reported as business failures.
 
+A change remembers Cloud (`cloud` or `instabox`) or local Docker, not consent.
+`workflow status` and `workflow check` only preview `--env`. For Cloud `run verify`
+and `eval check`, review the payload and get permission before adding
+`--authorize-upload` each time. Inherited Cloud `run start` needs the same flag;
+explicit `run start --env instabox` itself authorizes one upload. Never turn a
+status suggestion into permission. Do not retry locally on Cloud failure.
+
 When the selected Cloud workflow supports Verify, Check and Eval, follow the
 mode named by its current status. Verify and Check do not count as an Eval.
 Cloud status must not depend on local Docker. If a submission's outcome is
