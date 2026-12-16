@@ -492,7 +492,7 @@ test('the shared journey handoff runs the pinned proof once and preserves a refu
 });
 
 test('the shared journey handoff proves an independently reviewed revision at most once', async (t) => {
-  for (const scenario of ['success', 'sync', 'validate', 'check', 'stale', 'world', 'again', 'failed', 'unchanged']) {
+  for (const scenario of ['success', 'sync', 'validate', 'check', 'stale', 'world', 'again', 'failed', 'unchanged', 'cloud']) {
     await t.test(scenario, (t) => {
       const { root, project, finish } = journeyHandoff(t);
       // Publish at a deterministic point inside the pinned CLI command, without timers.
@@ -501,6 +501,11 @@ test('the shared journey handoff proves an independently reviewed revision at mo
         import { createHash } from 'node:crypto';
         const scenario = ${JSON.stringify(scenario)};
         const step = process.argv[3];
+        if (scenario === 'cloud') {
+          const flags = process.argv.slice(5, process.argv.indexOf('--repo'));
+          const expected = step === 'check' ? ['--env', 'instabox', '--authorize-upload'] : [];
+          if (JSON.stringify(flags) !== JSON.stringify(expected)) throw new Error('Unexpected proof flags: ' + flags);
+        }
         appendFileSync('commands', step + '\\n');
         const base = '.genesis/edd/library/';
         const parts = base + 'evals/journey/parts/';
@@ -524,9 +529,15 @@ test('the shared journey handoff proves an independently reviewed revision at mo
           process.exitCode = 1;
         } else console.log(JSON.stringify(replies[step]));
       `);
-      const run = () => execFileSync(process.execPath, [finish, 'library', '--repo', project], { stdio: 'pipe' });
+      const flags = scenario === 'cloud' ? ['--env', 'instabox', '--authorize-upload'] : [];
+      const run = () => execFileSync(process.execPath, [finish, 'library', '--repo', project, ...flags], { stdio: 'pipe' });
       const first = ['sync', 'validate', 'check'];
       const commands = () => readFileSync(path.join(project, 'commands'), 'utf8').trim().split('\n');
+      if (scenario === 'cloud') {
+        assert.throws(run, /fresh upload authorization/);
+        assert.deepEqual(commands(), first);
+        return;
+      }
       if (['stale', 'world', 'again', 'failed', 'unchanged'].includes(scenario)) {
         assert.throws(run, ['failed', 'unchanged'].includes(scenario) ? /proof failure/ : /changed during proof/);
         assert.deepEqual(commands(), ['again', 'failed'].includes(scenario) ? [...first, ...first] : first);

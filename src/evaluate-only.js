@@ -6,6 +6,7 @@ import { assertOutsideRepo, applicationSnapshot, projectRoot, requireProject, RO
 import { frozenSpec } from './spec.js';
 import { changeRuntime } from './prepare.js';
 import { verificationStatus } from './runtime-receipt.js';
+import { changeEnvironment } from './change-environment.js';
 import { validateEval } from './eval.js';
 import { cloudCatalog } from './capabilities.js';
 import { publicServiceBinding } from './catalog-metadata.js';
@@ -52,7 +53,7 @@ function runtimeProjection(repo, name, handoff, getCatalog) {
   }
   const candidate = applicationSnapshot(repo).digest;
   let verification = { status: 'pending' };
-  try { verification = verificationStatus(repo, name, handoff.id, current, candidate); } catch (error) {
+  try { verification = verificationStatus(repo, name, handoff.id, current, candidate, getCatalog ? 'instabox' : 'docker'); } catch (error) {
     verification = { status: 'stale', ...errorFacts(error, 'runtime_verification_stale') };
   }
   return { status: 'ready', freshness: 'current', digest: current.digest, runtime: current.runtime, verification,
@@ -67,9 +68,9 @@ function errorFacts(error, fallback) {
   };
 }
 
-function packageProjection(repo, name) {
+function packageProjection(repo, name, proofProvider) {
   try {
-    const result = validateEval(repo, name);
+    const result = validateEval(repo, name, { proofProvider });
     return { ...result, status: result.ready_for_run ? 'ready' : 'incomplete' };
   } catch (error) {
     return { status: 'blocked', ...errorFacts(error, 'eval_package_invalid') };
@@ -119,8 +120,8 @@ function cloudProjection(repo, name, packages, runtime, hostedApi, serviceBindin
  * Read the independent evaluate-only path. It never edits application files,
  * starts a local runtime or submits a hosted job.
  */
-export async function evaluateOnly(repo, name, { env = 'cloud', serviceBindings, uploadAuthorized = false, apiRoot = ROOT, getCatalog = cloudCatalog } = {}) {
-  if (!['cloud', 'docker'].includes(env)) return blocked('unsupported_environment', `Evaluate-only supports only cloud or docker, not ${env}.`, 'runtime');
+export async function evaluateOnly(repo, name, { env: requested, serviceBindings, authorizeUpload = false, uploadAuthorized = authorizeUpload, apiRoot = ROOT, getCatalog = cloudCatalog } = {}) {
+  if (requested !== undefined && !['cloud', 'instabox', 'docker'].includes(requested)) return blocked('unsupported_environment', `Evaluate-only supports cloud, instabox or docker, not ${requested}.`, 'runtime');
   const root = projectRoot(repo);
   try { requireProject(root); } catch (error) { return blocked(error.code ?? 'project_uninitialized', error.message, 'machine'); }
   if (!name || typeof name !== 'string') return blocked('change_required', 'Evaluate-only requires the exported Spec change name.', 'spec');
@@ -128,11 +129,21 @@ export async function evaluateOnly(repo, name, { env = 'cloud', serviceBindings,
   if (!frozen.handoff || frozen.gaps?.length) {
     return blocked('spec_not_ready', 'Evaluate-only requires a current exported Spec with no unresolved Spec gaps.', 'spec', { spec: frozen });
   }
+  // Inspection is read-only, including an explicit one-off --env preview.
+  // Even the default Cloud projection requires Cloud proof, not a legacy local record.
+  const proofProvider = changeEnvironment(root, name, requested) ?? 'instabox';
+  const env = proofProvider === 'docker' ? 'docker' : 'cloud';
   const handoff = frozen.handoff;
   const mapApi = await optionalModule(apiRoot, 'map-context.js');
   const hostedApi = await optionalModule(apiRoot, 'hosted-job.js');
   const runtime = runtimeProjection(root, name, handoff, env === 'cloud' ? getCatalog : null);
-  const packages = packageProjection(root, name);
+  const packages = packageProjection(root, name, proofProvider);
+  const flags = env === 'cloud' ? ['--env', 'instabox', '--authorize-upload'] : ['--env', 'docker'];
+  const proofCommand = (group, verb, ...args) => ({ command: command(group, verb, name, '--repo', root, ...args, ...flags),
+    ...(env === 'cloud' ? { needs: ['upload_authorization'] } : {}) });
+  if (packages.cases?.some((item) => item.integration?.missing?.includes('check'))) {
+    Object.assign(packages, proofCommand('eval', 'check'));
+  }
   const map = mapProjection(handoff, mapApi);
   const stages = {
     spec: { status: 'ready', digest: handoff.id, command: command('spec', 'export', name, '--repo', root) },
@@ -148,6 +159,7 @@ export async function evaluateOnly(repo, name, { env = 'cloud', serviceBindings,
   // Give the agent one actionable handoff. A later upload decision never
   // takes precedence over missing preparation or an unresolved probe.
   const verifyNeeded = runtime.verify_before_authoring && !packages.cases?.length && !['verified', 'deferred'].includes(stages.verify.status);
+  if (verifyNeeded) stages.verify = { ...stages.verify, ...proofCommand('run', 'verify', '--input', '<safe-request.json>') };
   const first = Object.entries(stages).find(([key, stage]) => ['blocked', 'missing', 'stale', 'incomplete'].includes(stage.status)
     || (key === 'verify' && verifyNeeded))?.[0];
   const next = {
@@ -163,6 +175,7 @@ export async function evaluateOnly(repo, name, { env = 'cloud', serviceBindings,
     status: first ? 'blocked' : 'ready',
     mode: 'evaluate_only',
     env,
+    backend: proofProvider,
     change: name,
     spec: { digest: handoff.id, source: handoff.file ?? null },
     map_context: map,

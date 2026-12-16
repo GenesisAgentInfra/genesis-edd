@@ -2,6 +2,8 @@ import { replayCommand } from './web-replay.js';
 import { modelAccess } from './model-access.js';
 import { inspectModel } from './model-plan.js';
 import { browserControl } from './browser-tools.js';
+import { changeEnvironment, normalizeEnvironment, selectEnvironment } from './change-environment.js';
+import { cloudBlocked } from './hosted-job.js';
 import { presentRunSuggestion, runEnvironmentChoice } from './run-environment.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -76,8 +78,8 @@ Project
       told yet. Whatever becomes of that, init itself is done.
   The CLI refuses to work on a project that holds its own installation
   (runtime_inside_project): install it outside the project it judges.
-  evaluate-only NAME [--env cloud|docker] [--authorize-upload]
-      Read the evaluation stages for an existing application. Cloud is the default.
+  evaluate-only NAME [--env cloud|instabox|docker] [--authorize-upload]
+      Read the evaluation stages for an existing application. Inherits the change environment; otherwise targets Cloud.
   twin inspect|configure --repo PATH --task PATH [--request FILE] [--write]
       Inspect or incrementally bind an existing Harbor task to official
       Genesis Twin Cloud services. Configure previews by default and writes
@@ -93,7 +95,7 @@ Project
       configured model endpoint. It cannot be combined with --allow-env.
   inspect [NAME]
       Read the local Runtime Agent brief and evidence index. No scripts or uploads.
-  prepare [NAME] [--runtime FILE | --proposal FILE] [--node-version VERSION] [--service ID]...
+  prepare [NAME] [--env cloud|instabox|docker] [--runtime FILE | --proposal FILE] [--node-version VERSION] [--service ID]...
           [--interface stdin-json] [--harness | --refresh] [--dry-run]
       Resolve a local runtime contract from Node/Python metadata and/or a JSON
       declaration. No scripts, installs or remote calls. With NAME, also
@@ -170,7 +172,7 @@ Parallel eval path for new projects
   parallel candidate NAME --spec SHA [--runtime SHA] [--replaces SHA]
   parallel seal NAME --spec SHA [--runtime SHA] [--replaces SHA]
       Publish the candidate or reviewed native eval package from either branch.
-      When both receipts are current, the coordinator offers local and hosted execution and waits for the selected backend.
+      When both receipts are current, reuse the change environment or ask for one.
   run start NAME --retry-after RUN --approved-by NAME --ref REF
       After an interrupted or lost run, check its external effects and record
       approval for the retry. An active run still holds the execution lock.
@@ -209,8 +211,8 @@ Eval packages
   replay inspect --origin HTTPS_ORIGIN --digest SHA256 [--path TARGET ...] [--cache DIR]
   replay prepare --origin HTTPS_ORIGIN --digest SHA256 --world FILE [--base FILE] [--path TARGET ...] [--cache DIR]
       Prepare a reviewed read-only web-replay seed. Never changes a live dependency.
-  eval environment NAME [--draft] [--env docker|instabox] [--replay SHA256 --origin HTTPS_ORIGIN [--cache DIR]]
-      Recheck saved bindings. Omit --env to show both choices. No run, login or proof.
+  eval environment NAME [--draft] [--env docker|instabox|cloud] [--replay SHA256 --origin HTTPS_ORIGIN [--cache DIR]]
+      Recheck saved bindings. Use --env to select or change the backend; otherwise reuse it or ask. No run, login or proof.
   eval audit NAME [--draft] --case-file FILE [--controls FILE]
       Check one frozen journey against positive and mutated evidence. Advisory only.
   eval inspect --receipts FILE
@@ -232,7 +234,7 @@ Eval packages
       (an EVIDENCE reply's field paths as reply_fields).
       --draft writes packages against a valid Spec draft when nothing is
       exported; those can be validated and proved, not confirmed or run.
-  eval validate NAME
+  eval validate NAME [--env docker|instabox|cloud]
       Read-only. Structure, coverage of every THEN line across the packages of
       its scenario (a gating check, or scenario.manual), whether each package
       is sealed or declares a live dependency, shared code against the kit,
@@ -286,12 +288,15 @@ Eval packages
       lists who to start, on which model and when. Once a gating check has a
       rule, it writes the positive fixture as eval sync does (generated).
   eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N] [--keep-logs]
+                  [--env docker|instabox|cloud] [--authorize-upload]
                   [--yes | --allow-env NAME[,NAME]] [--full]
+      Cloud requires fresh --authorize-upload. Legacy changes without a selection
+      use local Docker. --yes and --allow-env are local only.
       Proves finished packages, each by itself: their fixtures through Harbor
       with the real verifier, and, for checks.json 1.1 in both tiers, a probe
       with Harbor's nop agent under which every gating check must come out
       unknown. Up to --jobs Harbor calls run at the same time, as in run
-      start: by default the CPUs Docker reports, at most 4, and a package
+      start: locally, by default the CPUs Docker reports, at most 4, and a package
       with a live dependency alone. stdout holds only the final JSON; the
       progress of each package goes to stderr. A fixture or a probe that got
       what it expects keeps its results beside check.json under checks/ and
@@ -377,12 +382,13 @@ Confirmation
       rest of the result; --full echoes the whole record (confirmation).
 
 Runs
-  run verify NAME --env docker --input FILE [--timeout MINUTES] [--allow-env NAME[,NAME]]
-  run verify NAME --env docker --proposal FILE [--refresh] [--timeout MINUTES] [--allow-env NAME[,NAME]]
+  run verify NAME [--env docker|instabox|cloud] [--authorize-upload] --input FILE [--timeout MINUTES] [--allow-env NAME[,NAME]]
+  run verify NAME [--env docker|instabox|cloud] [--authorize-upload] --proposal FILE [--refresh] [--timeout MINUTES] [--allow-env NAME[,NAME]]
   run verify NAME --defer needs-standins|no-safe-input|custom-runtime
       Check one safe synthetic request against the prepared CLI or HTTP app
       and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
-  run start NAME [--env docker|instabox|daytona]
+      Cloud requires fresh --authorize-upload. --allow-env is local only.
+  run start NAME [--env docker|instabox|cloud|daytona] [--authorize-upload]
                  [--model-provider openai|anthropic --model-source environment|keychain|shared-keychain] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
@@ -390,9 +396,11 @@ Runs
                  [--retry-after RUN] [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
-      Choose --env docker for local execution. Without --env, a real run returns
-      the two choices and exits 2 before starting. --env instabox submits a sealed task to
-      the Genesis runner with a Genesis ticket. --env daytona uploads the selected
+      Reuse the change selection or choose --env docker for local execution.
+      With no selection a real run offers both choices and exits 2. Explicit
+      --env instabox authorizes this upload to the Genesis runner. Inherited
+      Cloud or --env cloud needs --authorize-upload. Never falls back to Docker.
+      A Genesis ticket is required. --env daytona uploads the selected
       task and its build inputs to a fresh Daytona sandbox and requires
       harbor[daytona] and Daytona credentials. --affected needs local Docker.
       Each invocation writes one record
@@ -598,8 +606,8 @@ Genesis Map (a separate, optional tool; these commands take no NAME)
       of each skill folder, what EDD did (edd), and the pinned commit.
 
 Status
-  workflow status NAME [--env docker|instabox|daytona] [--full]
-      Read-only. The facts of every layer (spec, packages, confirmation,
+  workflow status NAME [--env docker|instabox|cloud|daytona] [--full]
+      Read-only; --env previews without saving. The facts of every layer (spec, packages, confirmation,
       baseline, loop, ledger, direct, machine; machine.map says what files
       show of Genesis Map, which raises no gap), every gap, must_show for the decisions
       pending now, and every action the CLI would take now, each with who
@@ -620,12 +628,12 @@ Status
       failure, bounded recovery and no remaining independent work in FILE.
 
 Records outside Git, for this machine only: runs/, checks/, loop.json,
-loop-start.patch, decisions.jsonl and direct/ under .genesis/edd/NAME/.
+loop-start.patch, decisions.jsonl, verification/ and direct/ under .genesis/edd/NAME/.
 Committed with the change: the Spec folder with its handoffs and
 exports.jsonl, the packages, spec-drafts/, baseline-expectations.json,
 review.json, confirmed.json, reports/, accepted.json, direct.json and
 direct-accepted.json.
-Harbor 0.27.0 and Docker are separate tools that runs need on this machine.
+Local Docker runs need Harbor 0.27.0 and Docker. InstaBox uses a Genesis ticket.
 Genesis Map is a separate tool, installed beside Genesis EDD and optional.
 `;
 
@@ -650,11 +658,11 @@ const OPTIONS = {
     environment: { draft: { type: 'boolean' }, env: { type: 'string' }, replay: { type: 'string' },
       origin: { type: 'string' }, cache: { type: 'string' } },
     new: { draft: { type: 'boolean' }, 'trace-input': { type: 'string' }, journey: { type: 'boolean' }, 'case-file': { type: 'string' }, 'case-brief': { type: 'boolean' }, preflight: { type: 'boolean' }, cloud: { type: 'boolean' } },
-    validate: {}, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: { runtime: { type: 'string' } },
+    validate: { env: { type: 'string' } }, review: { full: { type: 'boolean' }, template: { type: 'string' }, combine: { type: 'boolean' } }, rebind: { runtime: { type: 'string' } },
     'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
     plan: { 'group-size': { type: 'string' } },
-    check: { case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+    check: { env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
       'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
       evaluator: { type: 'boolean' }, verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
@@ -664,9 +672,9 @@ const OPTIONS = {
     },
   },
   run: {
-    verify: { env: { type: 'string' }, proposal: { type: 'string' }, refresh: { type: 'boolean' }, input: { type: 'string' }, timeout: { type: 'string' }, defer: { type: 'string' }, 'allow-env': { type: 'string' } },
+    verify: { env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, proposal: { type: 'string' }, refresh: { type: 'boolean' }, input: { type: 'string' }, timeout: { type: 'string' }, defer: { type: 'string' }, 'allow-env': { type: 'string' } },
     start: {
-      env: { type: 'string' }, 'browser-origin': { type: 'string' },
+      env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, 'browser-origin': { type: 'string' },
       'model-provider': { type: 'string' }, 'model-source': { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
@@ -790,12 +798,36 @@ function directLoop(repo, name, action, values, tests) {
   return budgetDirect(repo, name, { runs: values.runs, by: values.by, ref: values.ref });
 }
 
+function nextRun(repo, name, includeCommand = false) {
+  const env = changeEnvironment(repo, name);
+  const command = ['run', 'start', name, '--repo', repo];
+  if (!env) return runEnvironmentChoice(includeCommand ? command : undefined);
+  return { env, command: [...command, ...(env === 'instabox' ? ['--authorize-upload'] : ['--env', env])],
+    ...(env === 'instabox' ? { needs: ['upload_authorization'] } : {}) };
+}
+
+function executionOptions(repo, name, values, start = false) {
+  const env = start && values.env === 'daytona' ? values.env : changeEnvironment(repo, name, values.env);
+  // Only the original explicit run start spelling grants one upload. Neither
+  // the saved preference, --yes nor a previous approval can grant another.
+  const authorizeUpload = values['authorize-upload'] === true || (start && values.env === 'instabox');
+  if (authorizeUpload && env !== 'instabox') throw new Error('--authorize-upload requires a Cloud environment.');
+  if (values.env !== undefined && env !== 'daytona') selectEnvironment(repo, name, env);
+  if (env === 'instabox' && !authorizeUpload) {
+    const error = cloudBlocked('upload_not_authorized');
+    error.message = 'Cloud upload not authorized. Review the inputs and obtain approval before adding --authorize-upload.';
+    Object.assign(error.gaps[0], { owner: 'user', message: error.message });
+    throw error;
+  }
+  return { env, authorizeUpload };
+}
+
 // Read-only status of a change; it exits 0 whatever the change lacks.
 function status(argv, stage, name) {
   const { values } = parseArgs({ args: argv, options: { repo: { type: 'string' }, env: { type: 'string' }, full: { type: 'boolean' } }, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
   const result = stage ? checkWorkflow(repo, stage, name, values.env) : workflowStatus(repo, name, values.env);
-  const shown = presentRunSuggestion(result, values.env);
+  const shown = presentRunSuggestion(result);
   return values.full ? shown : shortStatus(shown);
 }
 
@@ -966,12 +998,14 @@ function dispatch(argv) {
   }
   if (command === 'prepare') {
     const { values, positionals } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: {
-      repo: { type: 'string' }, runtime: { type: 'string' }, proposal: { type: 'string' }, 'node-version': { type: 'string' },
+      repo: { type: 'string' }, env: { type: 'string' }, runtime: { type: 'string' }, proposal: { type: 'string' }, 'node-version': { type: 'string' },
       interface: { type: 'string' }, service: { type: 'string', multiple: true }, harness: { type: 'boolean' }, refresh: { type: 'boolean' }, 'dry-run': { type: 'boolean' },
     } });
     if (positionals.length > 1) throw new Error('prepare takes at most one change name.');
     const repo = projectOf(values.repo);
     const [change] = positionals;
+    const env = normalizeEnvironment(values.env);
+    if (env && !change) throw new Error('prepare --env requires a change name.');
     if (values.proposal !== undefined) {
       if (!change || ['runtime', 'node-version', 'interface', 'service'].some((key) => key in values)) throw new Error('Use prepare NAME --proposal FILE without runtime overrides.');
       const result = hostProposal(repo, change, values.proposal, { harness: values.harness, refresh: values.refresh });
@@ -982,6 +1016,7 @@ function dispatch(argv) {
       runtime: values.runtime, nodeVersion: values['node-version'], protocol: values.interface,
       services: values.service, harness: values.harness, refresh: values.refresh, dryRun: values['dry-run'] });
     if (result.status === 'needs_input') process.exitCode = 1;
+    else if (env && !values['dry-run']) selectEnvironment(repo, change, env);
     return result;
   }
   const init = command === 'init';
@@ -1010,7 +1045,7 @@ function dispatch(argv) {
   if (command === 'parallel') {
     const status = action === 'start' ? startParallel(repo, name) : action === 'status' ? parallelStatus(repo, name)
       : submitParallel(repo, name, action === 'seal' ? 'eval' : 'candidate', values);
-    return status.state === 'ready_to_run' ? { ...status, next_run: runEnvironmentChoice(['run', 'start', name, '--repo', repo]) } : status;
+    return status.state === 'ready_to_run' ? { ...status, next_run: nextRun(repo, name, true) } : status;
   }
   if (command === 'spec') {
     if (action === 'new') return newSpec(repo, name, values);
@@ -1043,14 +1078,18 @@ function dispatch(argv) {
       return access.must_decide ? { ...design, model_access: access } : design;
     }
     if (action === 'environment') {
-      const result = inspectEnvironment(repo, name, values);
+      const env = changeEnvironment(repo, name, values.env);
+      const result = inspectEnvironment(repo, name, { ...values, env });
+      if (values.env !== undefined) selectEnvironment(repo, name, env);
       if (result.status === 'environment_pending') process.exitCode = 1;
       return result;
     }
     if (action === 'new') {
+      const cloud = values.cloud || Boolean((values['case-file'] || values['case-brief']) && changeEnvironment(repo, name) === 'instabox');
       const result = newEval(repo, name, { draft: values.draft === true, traceInput: values['trace-input'], journey: values.journey === true,
-        caseFile: values['case-file'], caseBrief: values['case-brief'], preflight: values.preflight, cloud: values.cloud });
-      if (values.preflight && !values['case-brief'] && (result.preflight.status !== 'checked' || (values.cloud ? result.preflight.cloud : result.preflight.local).status !== 'checked')) process.exitCode = 1;
+        caseFile: values['case-file'], caseBrief: values['case-brief'], preflight: values.preflight, cloud });
+      if (values.cloud && !values.preflight && !values['case-brief']) selectEnvironment(repo, name, 'instabox');
+      if (values.preflight && !values['case-brief'] && (result.preflight.status !== 'checked' || (cloud ? result.preflight.cloud : result.preflight.local).status !== 'checked')) process.exitCode = 1;
       return result;
     }
     // eval review only reads, so it exits 0; eval confirm exits 1 on a refusal.
@@ -1065,7 +1104,7 @@ function dispatch(argv) {
           ...issue, note: reviewed.lines.find((line) => line.package === issue.package && line.then === issue.then)?.review?.note,
         }));
         const ready = reviewed.delivery.state === 'ready' && !repair.length;
-        return { ...combined, parallel, repair, ...(!ready ? { suggestion: null } : !parallel ? { next_run: runEnvironmentChoice() } : {}),
+        return { ...combined, parallel, repair, ...(!ready ? { suggestion: null } : !parallel ? { next_run: nextRun(repo, name) } : {}),
           must_decide: reviewed.must_decide
           .map(({ code, package: item, then, reason, note, message }) => ({ code, ...(item ? { package: item } : {}), ...(then ? { then } : {}), why: reason ?? note ?? message })) };
       }
@@ -1078,7 +1117,7 @@ function dispatch(argv) {
         model: values.model, attempts: number(values.attempts), iterations: number(values['max-iterations']), minutes: number(values['max-minutes']),
         maxCost: number(values['max-cost']), startLoop: values['start-loop'] === true, stopOnStuck: values['stop-on-stuck'] === true,
         judgeGating: values['judge-gating'] ?? [], acceptVerdict: values['accept-verdict'] ?? [], acceptReason: values['accept-reason'] ?? [] });
-      return { ...(values.full ? result : shortConfirm(result)), next_run: runEnvironmentChoice() };
+      return { ...(values.full ? result : shortConfirm(result)), next_run: nextRun(repo, name) };
     }
     if (action === 'rebind') {
       const result = rebindEval(repo, name, values.runtime);
@@ -1107,12 +1146,12 @@ function dispatch(argv) {
       return result;
     }
     if (action === 'check') {
-      const result = checkEval(repo, name, { case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
+      const result = checkEval(repo, name, { ...executionOptions(repo, name, values), case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
         keepLogs: values['keep-logs'] === true });
       if (!result.passed) process.exitCode = 1;
       return values.full ? result : shortCheck(result);
     }
-    const result = validateEval(repo, name);
+    const result = validateEval(repo, name, { proofProvider: changeEnvironment(repo, name, values.env) });
     if (!result.valid) process.exitCode = 1;
     return result;
   }
@@ -1121,12 +1160,14 @@ function dispatch(argv) {
     if (action === 'verify') {
       if (values.proposal !== undefined) {
         if ('input' in values || 'defer' in values) throw new Error('Use --proposal instead of --input or --defer.');
-        const result = hostProposal(repo, name, values.proposal, { verify: true, env: values.env, refresh: values.refresh, timeout, allowEnv: values['allow-env'] });
+        const result = hostProposal(repo, name, values.proposal, { verify: true, ...executionOptions(repo, name, values), refresh: values.refresh, timeout, allowEnv: values['allow-env'] });
         if (result.status !== 'verified') process.exitCode = 1;
         return result;
       }
       if (values.refresh) throw new Error('--refresh requires --proposal.');
-      const result = startRun(repo, name, { mode: 'verify', env: values.env, input: values.input, defer: values.defer, timeout, allowEnv: values['allow-env'] });
+      const execution = values.defer === undefined ? executionOptions(repo, name, values)
+        : { env: values.env, authorizeUpload: values['authorize-upload'] };
+      const result = startRun(repo, name, { mode: 'verify', ...execution, input: values.input, defer: values.defer, timeout, allowEnv: values['allow-env'] });
       if (result.status === 'blocked') process.exitCode = 1;
       return result;
     }
@@ -1144,12 +1185,14 @@ function dispatch(argv) {
     if (values['browser-origin'] !== undefined && values.env !== 'instabox') {
       throw new Error('Select --env instabox explicitly when granting --browser-origin.');
     }
-    if (values.env === undefined && values.unavailable === undefined) {
+    const execution = values.unavailable === undefined ? executionOptions(repo, name, values, true) : {};
+    if (execution.env === undefined && values.unavailable === undefined) {
       process.exitCode = 2;
       return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
     const { 'model-provider': modelProvider, 'model-source': modelSource, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
-    const result = startRun(repo, name, { ...rest, modelProvider, modelSource, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
+    delete rest['authorize-upload'];
+    const result = startRun(repo, name, { ...rest, ...execution, modelProvider, modelSource, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
       approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;

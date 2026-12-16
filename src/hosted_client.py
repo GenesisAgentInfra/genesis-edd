@@ -74,11 +74,13 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
         limit = 1 << 20
     if path.startswith('/v1/browser/') or path.endswith('/model-key') or path=='/healthz':
         limit = 8192
-    # Only re-read an existing job. A lost POST reply may already have started a VM.
+    # Retry reads only. A lost POST reply may already have started a VM.
     attempts = 3 if method=='GET' and path.startswith('/v1/jobs/') else 1
+    if method == 'GET' and path == '/v1/catalog':
+        attempts = 2
     for attempt in range(attempts):
         try:
-            with build_opener(NoRedirect).open(req,timeout=3 if path=='/v1/catalog' else 8 if path.startswith('/v1/replays/') else timeout) as response:
+            with build_opener(NoRedirect).open(req,timeout=5 if path=='/v1/catalog' else 8 if path.startswith('/v1/replays/') else timeout) as response:
                 length = response.headers.get('Content-Length')
                 if length is not None and int(length)>limit:
                     raise ValueError('Response too large')
@@ -233,7 +235,7 @@ class CloudJobBlocked(RuntimeError):
 
 
 def cloud_options(options, services=None):
-    if not isinstance(options, dict):
+    if not isinstance(options, dict) or 'proof' in options:
         raise CloudJobBlocked('metadata_invalid')
     mode = options.get('mode', 'eval')
     if mode not in ('verify', 'check', 'eval'):
@@ -257,6 +259,39 @@ def cloud_options(options, services=None):
                        for k in ('capability_sha256', 'routes_sha256'))):
             raise CloudJobBlocked('binding_incomplete')
     return dict(mode=mode, source='cloud', runtime='instabox', service_bindings=bindings)
+
+
+def validate_proof(proof, mode):
+    if mode != 'eval':
+        raise CloudJobBlocked('unsupported_cloud_configuration')
+    if (not isinstance(proof, dict) or proof.get('kind') not in
+            ('runtime_probe', 'package_probe', 'package_patch', 'package_fixture')
+            or not isinstance(proof.get('context_sha256'), str)
+            or not re.fullmatch('[0-9a-f]{64}', proof['context_sha256'])):
+        raise CloudJobBlocked('proof_invalid')
+    keys = {'kind', 'context_sha256'}
+    if proof['kind'] in ('package_patch', 'package_fixture'):
+        keys.add('fixture')
+        if not isinstance(proof.get('fixture'), str) or not proof['fixture']:
+            raise CloudJobBlocked('proof_invalid')
+    if proof['kind'] == 'package_fixture':
+        keys.add('steps')
+        if not isinstance(proof.get('steps'), list) or not all(isinstance(s, str) and s for s in proof['steps']):
+            raise CloudJobBlocked('proof_invalid')
+    if set(proof) != keys:
+        raise CloudJobBlocked('proof_invalid')
+
+
+def proof_request(opts):
+    # Validate before looking up runner access or attempting a model handoff.
+    if 'proof' not in opts:
+        return None
+    modern = opts.get('cloud')
+    if (not isinstance(modern, dict) or opts.get('desktop', False) is not False
+            or set(opts) - {'agent', 'steps', 'desktop', 'services', 'hosted_required', 'cloud', 'proof'}):
+        raise CloudJobBlocked('unsupported_cloud_configuration')
+    validate_proof(opts['proof'], modern.get('mode', 'eval'))
+    return opts['proof']
 
 
 def cloud_receipt(status, expected):
@@ -444,9 +479,55 @@ def cloud_payload_digest(entries):
         raise CloudJobBlocked('vm_receipt_digest_mismatch') from None
 
 
-def cloud_result(data, status, expected):
+def verify_runtime_trial(evidence, checks, service_states=None):
+    # Mirror readCase: a trial or step exception invalidates even a passing
+    # verifier. Never combine a trial with a different folder's evidence.
+    trial = evidence['result.json']
+    steps = trial.get('step_results')
+    if (trial.get('exception_info') is not None or trial.get('error')
+            or trial.get('status', 'completed') not in ('completed', 'complete', 'success')
+            or 'finished_at' in trial and not trial['finished_at']
+            or trial.get('reward_valid', True) is not True
+            or steps is not None and (not isinstance(steps, list) or any(
+                not isinstance(step, dict) or step.get('exception_info') is not None for step in steps))):
+        raise CloudJobBlocked('runtime_probe_incomplete')
+    reward = evidence.get('reward.json', {}).get('reward')
+    result = trial.get('verifier_result')
+    rewards = result.get('rewards') if isinstance(result, dict) else None
+    reported = rewards.get('reward') if isinstance(rewards, dict) else None
+    if (type(reward) not in (int, float) or reward != 1
+            or type(reported) not in (int, float) or reported != reward):
+        raise CloudJobBlocked('runtime_probe_incomplete')
+    rows = evidence.get('check-results.json', {}).get('results')
+    if not isinstance(rows, list) or len(rows) != len(checks):
+        raise CloudJobBlocked('runtime_probe_incomplete')
+    remaining = set(checks)
+    services = {}
+    for row in rows:
+        key = row.get('id') if isinstance(row, dict) else None
+        if (not isinstance(key, str) or key not in remaining or row.get('result') != 'pass' or row.get('blocked')
+                or str(row.get('evidence', '')).lstrip().lower().startswith('blocked:')
+                or key.startswith('service-') and row.get('evidence') not in ('ready', 'observed')):
+            raise CloudJobBlocked('runtime_probe_incomplete')
+        remaining.remove(key)
+        if key.startswith('service-'):
+            services[key[8:]] = row['evidence']
+    if service_states is not None and services != service_states:
+        raise CloudJobBlocked('runtime_probe_incomplete')
+
+
+def cloud_result(data, status, expected, proof=None, verified_checks=None, service_states=None):
     """Validate the artifact, bound VM receipt, mode proof and verified cleanup."""
     cloud_receipt(status, expected)
+    if proof is not None:
+        validate_proof(proof, expected['mode'])
+    if service_states is not None and (not isinstance(service_states, dict) or verified_checks is None):
+        raise CloudJobBlocked('proof_invalid')
+    if verified_checks is not None and (
+            not proof or proof['kind'] != 'runtime_probe' or not isinstance(verified_checks, list) or not verified_checks
+            or not all(isinstance(key, str) and key for key in verified_checks)
+            or len(set(verified_checks)) != len(verified_checks)):
+        raise CloudJobBlocked('proof_invalid')
     if expected.get('mode') not in ('check', 'eval') or status['stage'] != 'complete':
         raise CloudJobBlocked('result_receipt_missing')
     audit = status.get('audit', {})
@@ -455,6 +536,7 @@ def cloud_result(data, status, expected):
             or not re.fullmatch('[a-f0-9]{64}', checksum) or hashlib.sha256(data).hexdigest() != checksum):
         raise CloudJobBlocked('result_digest_mismatch')
     receipt, receipt_raw, payload, seen, expanded = None, None, [], set(), 0
+    trial_name, evidence = None, {}
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
             for member in archive:
@@ -479,12 +561,28 @@ def cloud_result(data, status, expected):
                 else:
                     digest = hashlib.sha256()
                     size = 0
+                    # A Harbor job summary is not a trial. Only buffer the
+                    # selected evidence; a verifier may precede its result.
+                    raw = None
+                    if proof is not None and parts[0] == 'harbor' and (
+                            parts[2:] == ('result.json',) or verified_checks is not None and
+                            parts[2:] in (('verifier', 'reward.json'), ('verifier', 'check-results.json'))):
+                        if trial_name is not None and trial_name != parts[1]:
+                            raise CloudJobBlocked('eval_execution_incomplete')
+                        trial_name = parts[1]
+                        raw = bytearray()
                     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                         size += len(chunk)
                         digest.update(chunk)
+                        if raw is not None:
+                            raw.extend(chunk)
                     if size != member.size:
                         raise CloudJobBlocked('invalid_job_result')
                     payload.append({'path': member.name, 'bytes': size, 'sha256': digest.hexdigest()})
+                    if raw is not None:
+                        evidence[parts[-1]] = cloud_json(raw)
+                        if not isinstance(evidence[parts[-1]], dict):
+                            raise CloudJobBlocked('invalid_job_result')
     except CloudJobBlocked:
         raise
     except Exception:
@@ -524,10 +622,20 @@ def cloud_result(data, status, expected):
             raise CloudJobBlocked('runtime_check_incomplete')
     elif type(receipt.get('harbor_exit')) is not int or receipt['harbor_exit'] != 0:
         raise CloudJobBlocked('eval_execution_incomplete')
+    if ('proof' in receipt) != (proof is not None) or receipt.get('proof') != proof:
+        raise CloudJobBlocked('vm_proof_mismatch')
+    if proof is not None:
+        forbidden = {'model', 'model_access', 'model_provider', 'screen', 'browser', 'browser_origin', 'recording', 'check_steps'}
+        if ('result.json' not in evidence or audit.get('execution', 'isolated_vm_job') != 'isolated_vm_job'
+                or receipt.get('desktop', False) is not False or 'check_steps' in audit
+                or forbidden.intersection(receipt)):
+            raise CloudJobBlocked('eval_execution_incomplete')
+        if verified_checks is not None:
+            verify_runtime_trial(evidence, verified_checks, service_states)
     return receipt
 
 
-def cloud_download(status, expected, target, runner):
+def cloud_download(status, expected, target, runner, proof=None):
     cached = target/'result.tgz'
     if cached.is_symlink():
         raise CloudJobBlocked('result_publication_conflict')
@@ -544,7 +652,7 @@ def cloud_download(status, expected, target, runner):
         except Exception:
             raise CloudJobBlocked('result_unavailable') from None
     try:
-        receipt = cloud_result(data, status, expected)
+        receipt = cloud_result(data, status, expected, proof)
     except CloudJobBlocked as error:
         row = read_cloud_state(target/'job.json')
         if row is not None:
@@ -691,7 +799,8 @@ def submit_model_key(job, digest, provider, local, runner):
 
 def main():
     task,kit,logs = map(Path,sys.argv[1:4])
-    opts = json.loads(sys.argv[5])
+    opts = cloud_json(sys.argv[5])
+    proof = proof_request(opts)
     modern = opts.get('cloud')
     if 'cloud' in opts and modern is None:
         raise CloudJobBlocked('metadata_invalid')
@@ -741,10 +850,12 @@ def main():
             status = cloud_job(payload, modern, target, services=opts.get('services', {}), runner=runner, on_status=handoff)
             job = status['job']
             last = status['stage']
+            # Keep the complete outer audit beside job.json (job + identity)
+            # and result.tgz. The ledger's stage alone never proves a trial.
+            save_cloud_state(target/'receipt.json', status)
             if last == 'blocked':
                 raise CloudJobBlocked('remote_job_blocked')
             if modern.get('mode', 'eval') in ('verify', 'check'):
-                (target/'receipt.json').write_text(json.dumps(status, indent=2))
                 if last != 'complete' or status.get('error'):
                     raise CloudJobBlocked('remote_job_failed')
                 ready = status['mode'] == 'check'
@@ -789,8 +900,9 @@ def main():
         # DELETE acknowledges a terminal result. It cannot cancel a running job.
         received = False
         try:
-            (target/'receipt.json').write_text(json.dumps(status,indent=2))
-            job_error = status['error']
+            if modern is None:
+                (target/'receipt.json').write_text(json.dumps(status,indent=2))
+            job_error = status.get('error')
             if provider and not delivered:
                 job_error = 'Temporary model access was not confirmed'
             if not job_error and status['audit'].get('machine_deleted') is not True:
@@ -818,10 +930,9 @@ def main():
                 raise CloudJobBlocked('result_receipt_missing')
             # A failed job may still have a recording, even after a cleanup error.
             try:
-                cached = target/'result.tgz'
                 if modern is not None:
                     expected = dict(cloud_options(modern), job=job, input_sha256=payload_digest)
-                    data, _ = cloud_download(status, expected, target, runner)
+                    data, _ = cloud_download(status, expected, target, runner, proof)
                 else:
                     data = request('GET',route+'/result')
             except Exception as exc:
@@ -904,6 +1015,7 @@ def packed_job(target, manifest, *, resume=False, runner=None):
         except (OSError, ValueError, KeyError):
             raise CloudJobBlocked('runner_unconfigured') from None
     status = cloud_job(payload, meta, target, runner=runner)
+    save_cloud_state(target/'receipt.json', status)
     if status['stage'] != 'complete' or status.get('error'):
         raise CloudJobBlocked('remote_job_blocked' if status['stage'] == 'blocked' else 'remote_job_failed')
     mode, job = identity['mode'], status['job']
@@ -928,16 +1040,17 @@ if __name__=='__main__':
             print(json.dumps(dict(status='blocked', code=getattr(error, 'code', 'cloud_client_failed'))))
             sys.exit(1)
         sys.exit(0)
-    elif len(sys.argv) == 4 and sys.argv[1] == '--inspect-result':
+    elif len(sys.argv) in (4, 5, 6, 7) and sys.argv[1] == '--inspect-result':
         data = sys.stdin.buffer.read(MAX_RESULT+1)
-        print(json.dumps(cloud_result(data, json.loads(sys.argv[2]), json.loads(sys.argv[3]))))
+        print(json.dumps(cloud_result(data, *map(cloud_json, sys.argv[2:]))))
         sys.exit(0)
     elif len(sys.argv) == 4 and sys.argv[1] == '--resume':
         print(json.dumps(cloud_job(None, json.loads(sys.argv[3]), Path(sys.argv[2]))))
         sys.exit(0)
     elif len(sys.argv) == 6 and sys.argv[1] == '--pack':
-        options = json.loads(sys.argv[5])
+        options = cloud_json(sys.argv[5])
         cloud_options(options.get('cloud'), options.get('services', {}))
+        proof_request(options)
         payload = bundle(Path(sys.argv[2]), Path(sys.argv[3]), options)
         with Path(sys.argv[4]).open('xb') as output:
             output.write(payload)

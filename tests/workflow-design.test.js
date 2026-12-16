@@ -65,6 +65,8 @@ test('existing projects resume a saved browser design without choosing an enviro
     live_browser: { news: { origin, access: { via: 'test_account', side_effects: 'none' } } },
   }));
   const refreshed = status('--full', '--env', 'instabox').layers.design;
+  assert.equal(refreshed.env, 'instabox');
+  assert.equal(refreshed.choice, undefined);
   assert.equal(refreshed.browser[0].binding, 'declared');
   assert.equal(refreshed.browser[0].access, 'unverified');
   assert.equal(refreshed.evidence.proof, 'unchecked');

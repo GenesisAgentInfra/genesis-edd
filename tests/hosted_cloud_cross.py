@@ -103,6 +103,33 @@ class CrossTests(unittest.TestCase):
         self.assertEqual(self.posts, 3)
         self.assertEqual(self.count, 3)
 
+    def test_model_free_eval_proofs_round_trip_through_both_artifact_validators(self):
+        synthetic = load('synthetic_artifacts', ROOT/'tests/hosted_job_synthetic.py')
+        headers = FIXTURE['request']['headers']
+        for kind, agent, fields in [
+            ('runtime_probe', 'genesis_runtime:RuntimeAgent', {}), ('package_probe', 'nop', {}),
+            ('package_patch', 'nop', dict(fixture='negative')),
+            ('package_fixture', 'genesis_fixture:FixtureAgent', dict(fixture='good', steps=[])),
+            ('package_fixture', 'genesis_fixture:FixtureAgent', dict(fixture='good', steps=['open', 'close'])),
+        ]:
+            with self.subTest(kind=kind, fields=fields):
+                proof = dict(kind=kind, context_sha256='b'*64, **fields)
+                cfg = dict(cloud=synthetic.options(), services={'gitlab': '127.0.0.2'}, hosted_required=['gitlab'],
+                           desktop=False, agent=agent, steps=len(fields.get('steps', [])) or 1, proof=proof)
+                self.assertEqual(client.proof_request(cfg), proof)
+                payload = client.bundle(self.task, self.kit, cfg)
+                submitted = cloud.validate_submission(headers, payload, lambda: self.catalog)
+                self.assertEqual(submitted.options['proof'], proof)
+                identity = dict(client.cloud_options(cfg['cloud']), input_sha256=hashlib.sha256(payload).hexdigest())
+                job = SimpleNamespace(id=synthetic.JOB, options=submitted.options, services=submitted.services, **identity)
+                identity['job'] = job.id
+                files = {'harbor/trial/result.json': b'{"verifier_result":{"rewards":{"reward":0}}}'}
+                vm = synthetic.seal(dict(identity, proof=proof, eval_count=1, runtime_ready=False, harbor_exit=0), files)
+                data, outer = synthetic.artifact(vm, files)
+                outer.update(identity)
+                self.assertEqual(server.validate_vm_artifact(data, job), vm)
+                self.assertEqual(client.cloud_result(data, outer, identity, proof), vm)
+
     def test_cloud_live_drift_blocks_every_mode_and_never_reserves_execution(self):
         self.catalog['services']['gitlab']['capability_sha256'] = 'f'*64
         for mode in ('verify', 'check', 'eval'):

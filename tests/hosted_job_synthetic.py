@@ -235,6 +235,85 @@ class ClientTests(unittest.TestCase):
             with self.assertRaisesRegex(client.CloudJobBlocked, 'metadata_invalid'):
                 client.main()
 
+    def test_invalid_proofs_never_read_access_or_start_a_legacy_job(self):
+        proof = dict(kind='runtime_probe', context_sha256='b'*64)
+        cfg = dict(proof=proof, cloud=options(), services={'gitlab': '127.0.0.2'},
+                   desktop=False, steps=1, agent='genesis_runtime:RuntimeAgent')
+        bad = [None, False, {}, dict(proof, kind='unknown'), dict(proof, context_sha256='B'*64),
+               dict(proof, context_sha256='a'*63), dict(proof, extra=True), dict(proof, steps=[]),
+               dict(proof, kind='package_probe', fixture='wrong'), dict(proof, kind='package_patch'),
+               dict(proof, kind='package_patch', fixture='negative', steps=[]),
+               dict(proof, kind='package_fixture', fixture='good'),
+               dict(proof, kind='package_fixture', steps=[]),
+               dict(proof, kind='package_fixture', fixture='good', steps=[1])]
+        changes = [dict(proof=item) for item in bad] + [
+            dict(cloud=options('verify')), dict(cloud=options('check')), dict(cloud=dict(options(), proof=proof)),
+            dict(desktop=True), dict(browser_origin='https://example.invalid'), dict(model='x'), dict(model_provider='openai')]
+        for opts in [dict(proof=proof)] + [dict(cfg, **change) for change in changes]:
+            argv = ['client', 'task', 'kit', self.temp.name, '1', json.dumps(opts)]
+            with self.subTest(opts=opts), patch.object(sys, 'argv', argv), \
+                    patch.object(client, 'access', side_effect=AssertionError('no credential access')), \
+                    patch.object(client, 'request', side_effect=AssertionError('no HTTP')), \
+                    self.assertRaises(client.CloudJobBlocked):
+                client.main()
+
+    def test_proof_attempts_persist_bound_bytes_and_recheck_the_cache_on_resume(self):
+        root = Path(self.temp.name)
+        task, kit = root/'task', root/'kit'
+        task.mkdir()
+        kit.mkdir()
+        (task/'task.toml').write_text('version = "1.0"\n')
+        proof = dict(kind='package_fixture', fixture='negative', steps=[], context_sha256='a'*64)
+        cfg = dict(proof=proof, cloud=options(), services={'gitlab': '127.0.0.2'},
+                   agent='genesis_fixture:FixtureAgent', desktop=False, steps=1)
+        jobs = {}
+        calls = []
+
+        def send(method, route, body=None, **kwargs):
+            calls.append((method, route))
+            if method == 'POST':
+                with client.tarfile.open(fileobj=io.BytesIO(body), mode='r:gz') as archive:
+                    opts = json.load(archive.extractfile('options.json'))
+                self.assertEqual(opts, dict(cfg, cloud=client.cloud_options(options())))
+                self.assertNotIn('proof', str(kwargs['metadata']).lower())
+                job = str(len(jobs)+1)*32
+                identity = dict(opts['cloud'], job=job, input_sha256=hashlib.sha256(body).hexdigest())
+                files = {'harbor/trial-'+job+'/result.json': b'{"verifier_result":{"rewards":{"reward":0}}}',
+                         'harbor/result.json': json.dumps(dict(job=job)).encode()}
+                vm = seal(dict(vm_receipt(), **identity, proof=opts['proof']), files)
+                data, outer = artifact(vm, files)
+                jobs[job] = (data, dict(outer, **identity), identity, vm)
+                return {'job': job}
+            self.assertEqual(method, 'GET')
+            return jobs[route.split('/')[3]][0 if route.endswith('/result') else 1]
+
+        def run():
+            argv = ['client', str(task), str(kit), str(root), '2', json.dumps(cfg)]
+            with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), \
+                    patch.object(client, 'request', side_effect=send):
+                client.main()
+
+        run()
+        run()
+        for n, (data, outer, identity, vm) in enumerate(jobs.values(), 1):
+            folder = root/('attempt-'+str(n))
+            state = json.loads((folder/'job.json').read_bytes())
+            self.assertEqual(dict(state['identity'], job=state['job']), identity)
+            self.assertEqual(json.loads((folder/'receipt.json').read_bytes()), outer)
+            self.assertEqual((folder/'result.tgz').read_bytes(), data)
+            self.assertEqual(json.loads((folder/'remote/instabox.json').read_bytes()), vm)
+            self.assertEqual(client.cloud_result(data, outer, identity, proof), vm)
+            self.assertEqual(json.loads((folder/'harbor-job/result.json').read_bytes())['job'], state['job'])
+        self.assertEqual(len(jobs), 2)
+        (root/'attempt-1/result.tgz').write_bytes(jobs['2'*32][0])
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'result_digest_mismatch'):
+            run()
+        proof['context_sha256'] = 'c'*64
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'job_binding_mismatch'):
+            run()
+        self.assertEqual(sum(method == 'POST' for method, _ in calls), 2)
+        self.assertEqual(sum(route.endswith('/result') for _, route in calls), 2)
+
     def test_running_client_has_a_single_submit_lock(self):
         def send(method, *a, **k):
             if method == 'POST':
@@ -365,6 +444,19 @@ class ClientTests(unittest.TestCase):
                 client.main()
         self.assertEqual(calls, [('POST', '/v1/jobs'), ('GET', '/v1/jobs/'+JOB)])
 
+    def test_catalog_retries_one_transient_read_but_not_authentication(self):
+        with patch.object(client, 'build_opener') as opener, patch.object(client.time, 'sleep'):
+            open_request = opener.return_value.open
+            open_request.side_effect = TimeoutError('private')
+            with self.assertRaises(client.RunnerTransportError):
+                client.request('GET', '/v1/catalog', runner=RUNNER)
+            self.assertEqual(open_request.call_count, 2)
+            open_request.reset_mock()
+            open_request.side_effect = client.HTTPError('https://example.invalid', 401, 'Unauthorized', {}, None)
+            with self.assertRaisesRegex(client.RunnerTransportError, 'HTTP 401'):
+                client.request('GET', '/v1/catalog', runner=RUNNER)
+            self.assertEqual(open_request.call_count, 1)
+
     def test_transport_never_retries_a_post_even_with_idempotency_key(self):
         with patch.object(client, 'build_opener') as opener:
             opener.return_value.open.side_effect = TimeoutError('private')
@@ -397,6 +489,49 @@ class ClientTests(unittest.TestCase):
             data, outer = artifact(vm, **kwargs)
             with self.assertRaisesRegex(client.CloudJobBlocked, 'invalid_job_result'):
                 client.cloud_result(data, outer, expected)
+
+    def test_runtime_verification_requires_the_same_trial_and_exact_successful_service_checks(self):
+        proof = dict(kind='runtime_probe', context_sha256='a'*64)
+        expected = dict(client.cloud_options(options()), job=JOB, input_sha256=status()['input_sha256'])
+        checks = ['start', 'reply', 'service-gitlab']
+        rows = [dict(id=key, result='pass', evidence='ready' if key == 'service-gitlab' else key) for key in checks]
+        trial = dict(exception_info=None, verifier_result={'rewards': {'reward': 1}})
+        result = 'harbor/one/result.json'
+        reward = 'harbor/one/verifier/reward.json'
+        report = 'harbor/one/verifier/check-results.json'
+
+        def inspect(files, ok=False):
+            raw = {k: json.dumps(v).encode() for k, v in files.items()}
+            vm = seal(vm_receipt(proof=proof), raw)
+            data, outer = artifact(vm, raw)
+            self.assertEqual(client.cloud_result(data, outer, expected, proof), vm)
+            if ok:
+                self.assertEqual(client.cloud_result(data, outer, expected, proof, checks), vm)
+            else:
+                with self.assertRaises(client.CloudJobBlocked):
+                    client.cloud_result(data, outer, expected, proof, checks)
+
+        good = {report: dict(results=rows), result: trial, reward: dict(reward=1)}
+        inspect(good, ok=True)
+        inspect({**good, report: dict(results=[dict(rows[-1], evidence='observed'), *rows[:2]])}, ok=True)
+        for changes in [dict(exception_info={'exception_type': 'Cancelled'}), dict(step_results=[dict(exception_info={})]),
+                        dict(status='failed'), dict(finished_at=None), dict(reward_valid=False),
+                        dict(verifier_result=None), dict(verifier_result={'rewards': {'reward': 0}})]:
+            with self.subTest(trial=changes):
+                inspect({**good, result: dict(trial, **changes)})
+        for value in [True, '1', 0, None]:
+            with self.subTest(reward=value):
+                inspect({**good, reward: dict(reward=value)})
+        for invalid in [rows[:-1], rows + [rows[-1]], [rows[0], rows[0], rows[2]],
+                        [*rows[:2], dict(rows[-1], id='service-other')],
+                        [*rows[:2], dict(rows[-1], result='fail')], [*rows[:2], dict(rows[-1], evidence='route')],
+                        [dict(rows[0], blocked='unavailable'), *rows[1:]]]:
+            with self.subTest(rows=invalid):
+                inspect({**good, report: dict(results=invalid)})
+        for member in (reward, report):
+            other = good.copy()
+            other[member.replace('/one/', '/two/')] = other.pop(member)
+            inspect(other)
 
     def test_check_rejects_every_missing_reordered_failed_or_drifted_step(self):
         expected = {k:status('check')[k] for k in ('job','mode','source','runtime','input_sha256','service_bindings')}

@@ -35,6 +35,7 @@ function portable(t, names = ['queue', 'slack', 'web', 'stripe'], { record = tru
   writeFileSync(path.join(harness, 'environment/Dockerfile'), 'FROM scratch\n');
   writeFileSync(path.join(harness, 'environment/standin.py'), standinServer());
   if (record) writeFileSync(path.join(harness, 'environment/record.py'), read('skills/write-eval/assets/record.py'));
+  if (runtime?.dependencies?.some((d) => d.provider === 'stub')) writeFileSync(path.join(harness, 'environment/model_stub.py'), read('src/harbor/model_stub.py'));
   if (runtime) writeFileSync(path.join(harness, 'environment/record_http.py'), read('src/harbor/record_http.py'));
   const standins = names.map((name) => {
     const config = mockSource(name) ? JSON.parse(read(mockSource(name))) :
@@ -245,4 +246,38 @@ test('formal hosted eval binds only official services and stops on stale catalog
   const third = portable(t, ['slack', 'queue']);
   live.services.slack = { ...slack, service_version: 'revised' };
   assert.throws(() => stageHostedEval(third.task, { ...options, baseline }), { code: 'binding_mismatch' });
+});
+
+test('sealed synthetic runtime dependencies do not become Twin bindings, fixture ledgers or paid model access', (t) => {
+  const runtime = { interface: { kind: 'cli' }, dependencies: [
+    { kind: 'model', provider: 'stub', env: 'SYNTHETIC_CHAT' },
+    { kind: 'infrastructure', provider: 'redis', env: 'CACHE' },
+    { kind: 'infrastructure', provider: 'postgres', env: 'DATABASE' },
+  ] };
+  for (const services of [[], ['slack'], ['web', 'notion', 'resend', 'slack']]) {
+    const { task, kit, file } = portable(t, services, { runtime });
+    const twins = services.filter((name) => name !== 'web');
+    const catalog = () => ({ version: 1, status: 'available', services: Object.fromEntries(twins.map((name) =>
+      [name, versionedService({ ...localCatalog(kit).services[name], kind: 'twin' })])) });
+    const result = stageHostedEval(task, { uploadAuthorized: true, catalog });
+    assert.deepEqual(Object.keys(result.cloud.service_bindings), twins.sort());
+    assert.deepEqual(result.custom, services.includes('web') ? ['web'] : []);
+    const doc = parse(read(file));
+    assert.equal(doc.networks.default.internal, true);
+    assert.equal(doc.services.main.environment.SYNTHETIC_CHAT, 'http://edd-model:8080/v1');
+    for (const name of ['edd-model', 'edd-postgres', 'edd-redis']) {
+      assert.equal(doc.services.main.depends_on[name].condition, 'service_healthy');
+      assert.equal(doc.services[name].volumes, undefined);
+      assert.ok(!Object.hasOwn(result.hosts, name));
+    }
+  }
+  const { task, kit, file } = portable(t, ['slack'], { runtime });
+  const original = read(file);
+  const doc = parse(original);
+  doc.services['edd-model'].volumes = ['.:/evidence'];
+  writeFileSync(file, stringify(doc));
+  assert.throws(() => stageInstaBox(task, { cloudServices: ['slack'] }), /generated/);
+  writeFileSync(file, original);
+  writeFileSync(path.join(kit, 'environment/model_stub.py'), 'changed');
+  assert.throws(() => stageInstaBox(task, { cloudServices: ['slack'] }), /synthetic model stub/);
 });

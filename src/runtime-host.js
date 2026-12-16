@@ -2,6 +2,7 @@
 // a successful Runner probe promotes it into the project's reusable kit.
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { changeEnvironment } from './change-environment.js';
 import { requireSpec } from './eval.js';
 import { applicationSnapshot, digest, localPath, readJSON } from './project.js';
 import { prepareProject, saveRuntimeRecord } from './prepare.js';
@@ -9,7 +10,7 @@ import { beginAttempt, feedback, instructions, maxAttempts, parseAgentJSON, prop
 import { mapContextFromHandoff } from './map-context.js';
 import { inspectRuntime } from './runtime-inspect.js';
 import { runtimeProblem } from './runtime-harness.js';
-import { recordVerification } from './runtime-receipt.js';
+import { recordVerification, verifyEnvironment } from './runtime-receipt.js';
 import { ignoreRecords, runRuntimeTasks } from './run.js';
 
 const stateFile = (repo, name) => localPath(repo, `.genesis/edd/${name}/verification/agent.json`);
@@ -41,7 +42,7 @@ function readProposal(repo, file) {
   return parseAgentJSON(readFileSync(source, 'utf8'));
 }
 
-export function hostProposal(repo, name, file, { verify = false, env, timeout, allowEnv, harness, refresh } = {}) {
+export function hostProposal(repo, name, file, { verify = false, env, authorizeUpload, timeout, allowEnv, harness, refresh } = {}) {
   const handoff = requireSpec(repo, name);
   const proposal = readProposal(repo, file);
   const review = proposalFor(inspectRuntime(repo, { name, handoff }), proposal);
@@ -50,7 +51,8 @@ export function hostProposal(repo, name, file, { verify = false, env, timeout, a
   const options = { name, handoff, proposal: review.declaration, candidate: verify, harness: verify ? !refresh : harness, refresh };
   // A proposal has no authority to update the project, even if --dry-run was omitted.
   if (!verify) return { ...prepareProject(repo, { ...options, dryRun: true }), ...analysis };
-  if (env !== 'docker') throw runtimeProblem('runtime_environment_required', 'Review the proposal and explicitly select --env docker.');
+  env ??= changeEnvironment(repo, name);
+  verifyEnvironment(env, authorizeUpload, allowEnv);
   const prepared = prepareProject(repo, { ...options, dryRun: true });
   if (!prepared.digest) return prepared;
   if (prepared.refresh?.conflicts.length) throw runtimeProblem('runtime_harness_changed', 'Resolve the conflicts in the refresh preview first.');
@@ -72,7 +74,7 @@ export function hostProposal(repo, name, file, { verify = false, env, timeout, a
       input_file: path.relative(repo, localPath(repo, file)), input_kind: 'proposal', input_digest: digest(review.probe) };
     const record = (outcome) => recordVerification(repo, name, { ...receipt, ...outcome });
     let started = false;
-    let outcome = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, probe: review.probe, disposable: true,
+    let outcome = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, env, authorizeUpload, receipt, probe: review.probe, disposable: true,
       beforeRun() { started = true; save(current); record({ status: 'blocked', stage: 'incomplete', execution_status: 'blocked' }); } });
     if (outcome.status === 'verified') {
       const preview = prepareProject(repo, { ...options, dryRun: true });

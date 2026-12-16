@@ -36,7 +36,8 @@ export const checkServiceBindings = bindingDrift;
 function fetchCloudCatalog() {
   if (runnerTools().gaps.length) return { status: 'unconfigured' };
   const r = spawnSync('python3', ['-I', '-B', path.join(ROOT,'src/hosted_client.py'), '--catalog'], {
-    encoding: 'utf8', timeout: 4000, maxBuffer: 1 << 20, stdio: ['ignore', 'pipe', 'ignore'],
+    // Allow one bounded retry for a transient catalog GET, never a job POST.
+    encoding: 'utf8', timeout: 12_000, maxBuffer: 1 << 20, stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (r.status !== 0) return { status: 'unavailable' };
   try { return readCloudCatalog(JSON.parse(r.stdout)); } catch { return { status: 'invalid' }; }

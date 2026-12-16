@@ -134,12 +134,11 @@ for (const index of ['/', '/start']) test(`a two-page replay starting at ${index
   assert.equal(capture.status, 0, capture.stderr || capture.stdout);
   const { digest } = JSON.parse(capture.stdout);
   const pins = ['--replay', digest, '--origin', origin, '--cache', 'cache'];
-  assert.equal(cli('environment', '--env', 'docker', ...pins).status, 'environment_pending');
+  assert.equal(cli('environment', ...pins).web_replay.status, 'snapshot_required');
   const raw = path.join(repo, 'case.json');
   writeFileSync(raw, JSON.stringify({ ...JSON.parse(readFileSync(raw)), web_replay: { origin, digest } }));
   assert.equal(save().dependencies[0].mode, 'frozen');
   const before = readFileSync(file);
-  assert.equal(cli('environment', '--env', 'docker', '--cache', 'cache').status, 'bindings_checked');
   const selection = cli('environment', ...pins);
   assert.equal(selection.status, 'selection_required');
   for (const { command } of selection.choice.options) {
@@ -147,7 +146,9 @@ for (const index of ['/', '/start']) test(`a two-page replay starting at ${index
       assert.equal(command[command.indexOf(flag) + 1], pins[pins.indexOf(flag) + 1]);
     }
   }
-  const result = cli('environment', '--env', 'docker', ...pins);
+  assert.equal(cli('environment', '--env', 'docker', '--cache', 'cache').status, 'bindings_checked');
+  const result = cli('environment', ...pins);
+  assert.equal(result.env, 'docker');
   assert.equal(result.status, 'bindings_checked', JSON.stringify(result));
   assert.equal(result.executable, false);
   assert.deepEqual(result.browser, []);

@@ -1,4 +1,4 @@
-// A choice belongs to the requested run. Never infer it from installed tools,
+// An explicit choice belongs to the change. Never infer it from installed tools,
 // a ticket, a previous run, or an author's fixture proofs.
 export function runEnvironmentChoice(command) {
   const options = [
@@ -9,11 +9,11 @@ export function runEnvironmentChoice(command) {
   return { decision: 'run_environment', by: 'user', question: 'Where would you like to run this eval?', options };
 }
 
-export function presentRunSuggestion(status, backend) {
+export function presentRunSuggestion(status, backend = status.layers?.machine?.backend) {
   const next = status.suggestion;
   const words = next?.command;
   if (words?.[0] !== 'run' || words[1] !== 'start' || words.includes('--unavailable')) return status;
-  if (backend) return words.includes('--env') ? status
+  if (backend) return words.includes('--env') || words.includes('--authorize-upload') ? status
     : { ...status, suggestion: { ...next, command: [...words, '--env', backend] } };
   // An unfinished run, missing approval or a blocked dependency takes priority.
   if (status.continuation?.state !== 'continue') return status;
