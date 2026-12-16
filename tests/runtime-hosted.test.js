@@ -140,3 +140,53 @@ test('CLI: a mixed proposal uses hosted Twins, sealed custom mock and synthetic 
   assert.equal(repeated.json.env, 'instabox');
   assert.ok(!existsSync(local));
 });
+
+test('refreshing the model binding keeps the original probe and package rules; traffic is receipt-bound', (t) => {
+  const { repo, put, file, proposal, status, run, dir, local } = project(t);
+  const source = readJSON(file(proposal));
+  const dep = { kind: 'model', provider: 'stub', env: 'WRITER_URL' };
+  source.runtime.dependencies = [dep];
+  put(proposal, source);
+  const original = run();
+  assert.equal(original.status, 'verified', JSON.stringify(original));
+  assert.equal(original.services, undefined);
+  assert.deepEqual(original.unobserved, ['edd-model']);
+  newEval(repo, CHANGE, { journey: true });
+  const checks = `.genesis/edd/${CHANGE}/evals/journey/tests/checks.json`;
+  const snapshot = readFileSync(file(checks));
+  const revised = `${dir}/revised.json`;
+  Object.assign(dep, { alias: 'writer', basePath: '', tokenEnv: 'WRITER_TOKEN', recordRequests: true });
+  put(revised, source);
+  const preview = hostProposal(repo, CHANGE, revised, { refresh: true });
+  assert.deepEqual(preview.refresh.conflicts, []);
+  assert.deepEqual(preview.refresh.rebind, ['journey']);
+  assert.equal(status().status, 'verified');
+  assert.equal(changeRuntime(repo, CHANGE).digest, original.runtime_digest);
+  const options = { verify: true, env: 'instabox', refresh: true };
+  assert.throws(() => hostProposal(repo, CHANGE, revised, options), { code: 'upload_not_authorized' });
+  const verified = hostProposal(repo, CHANGE, revised, { ...options, authorizeUpload: true });
+  assert.equal(verified.status, 'verified', JSON.stringify(verified));
+  assert.equal(verified.input_digest, original.input_digest);
+  assert.equal(verified.runtime_digest, preview.digest);
+  assert.equal(verified.services['edd-model'], 'ready');
+  assert.deepEqual(status().unobserved, ['edd-model']);
+  assert.deepEqual(status().services, { 'edd-model': 'ready' });
+  assert.ok(existsSync(file(original.cloud_result_file)));
+  assert.deepEqual(readFileSync(file(checks)), snapshot);
+  const row = readJSON(file(`${dir}/latest.json`));
+  put(`${dir}/latest.json`, { ...row, services: { 'edd-model': 'observed' } });
+  assert.equal(status().status, 'stale');
+  assert.ok(!existsSync(local));
+});
+
+test('a model traffic requirement blocks promotion when only readiness is proven', (t) => {
+  const { repo, put, file, proposal, run } = project(t);
+  const source = readJSON(file(proposal));
+  source.runtime.dependencies = [{ kind: 'model', provider: 'stub', env: 'MODEL_URL', recordRequests: true }];
+  source.runtime.probeChecks.observed = ['edd-model'];
+  put(proposal, source);
+  const result = run();
+  assert.equal(result.stage, 'services', JSON.stringify(result));
+  assert.equal(result.gaps[0].code, 'runtime_service_unused');
+  assert.equal(changeRuntime(repo, CHANGE), null);
+});

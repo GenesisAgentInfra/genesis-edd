@@ -15,6 +15,8 @@ bindings. `confidence.test.js`, `loop-confidence.test.js` and
 `business-counterexamples.test.js` distinguish actual business evidence from
 technical readiness, missing observations and formal signoff.
 
+`model-stub.test.js` checks private model aliases, synthetic bindings and
+redacted observations from the real loopback handler without Docker or a model.
 `runtime-agent.test.js` covers read-only inspection, host and managed proposals,
 repair limits, a loopback model stub, technical probes and Python/Dockerfile adapters.
 `prepare.test.js` covers offline runtime detection, declaration validation,

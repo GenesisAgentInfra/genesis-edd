@@ -100,7 +100,11 @@ if __name__ == "__main__":
         ok = replied and matches(json.loads(reply['stdout']), expected['expect'])
         results.append({'id': 'expect', 'result': 'pass' if ok else 'fail', 'evidence': 'json-match'})
     for service in expected.get('services', []):
-        state = service_status(Path('/evidence/services') / f'{service}.jsonl')
+        if service == 'edd-model':
+            usage = model_report(expected['model'])
+            state = 'evidence' if usage is None else 'observed' if usage['requests'] else 'ready'
+        else:
+            state = service_status(Path('/evidence/services') / f'{service}.jsonl')
         results.append({'id': f'service-{service}', 'result': 'pass' if state in ('ready', 'observed') else 'fail',
                         'evidence': state})
     out = Path("/logs/verifier")

@@ -9,7 +9,8 @@ import { changeRuntime } from './prepare.js';
 import { runtimeBindings, unboundEnv } from './runtime-contract.js';
 import dockerignore from '@balena/dockerignore';
 import { checkHarness, runtimeHarness, runtimeAgent, runtimeProblem, writeHarness } from './runtime-harness.js';
-import { deferReasons, probeInput, probeJob, recordVerification, runtimeProof, saveProbeEvidence, verifyEnvironment } from './runtime-receipt.js';
+import { probeVerifier } from './model-stub.js';
+import { deferReasons, probeInput, probeJob, probeCoverage, probeServices, recordVerification, runtimeProof, saveProbeEvidence, verifyEnvironment } from './runtime-receipt.js';
 import { composeText } from './compose.js';
 import { stageApplication, stageDaytonaTask } from './daytona.js';
 import { matchesDesktopMovie } from './desktop.js';
@@ -3412,16 +3413,17 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
   const stop = (stage, gaps) => ({ ...receipt, ...(call?.proof ? { cloud_job: probeJob(call) } : {}), ...runtimeBlocked(stage, gaps) });
   const directory = path.join(scratch, id);
   const item = { id, directory };
-  const services = harness.standins.map(({ name }) => name);
+  const services = probeServices(harness, runtime);
+  const model = runtime.dependencies?.find((dep) => dep.kind === 'model' && dep.recordRequests);
   const probeChecks = business ? undefined : runtime.probeChecks;
   const checks = ['start', 'reply', ...(probeChecks ? ['shape'] : []), ...(business ? ['expect'] : []), ...services.map((id) => `service-${id}`)].map((key) => ({ id: key, role: 'gating' }));
   mkdirSync(path.join(directory, 'environment'), { recursive: true });
   writeFileSync(path.join(directory, 'task.toml'), taskToml(name, id, business ? 'Evaluate a JSON reply' : 'Verify application startup and one JSON exchange'));
   writeFileSync(path.join(directory, 'instruction.md'), request);
   writeFileSync(path.join(directory, 'environment/docker-compose.yaml'), composeText(harness.standins, harness.launch.standin_image, true, false, runtime));
-  for (const id of services) writeJSON(path.join(directory, `environment/standins/${id}.json`), {});
-  writeJSON(path.join(directory, 'tests/checks.json'), { checks, services, cwd: harness.launch.cwd, start: harness.launch.start, input: digest(request).slice(7), http: harness.launch.http, probeChecks, expect });
-  copyFileSync(path.join(ROOT, 'src/harbor/verify_runtime.py'), path.join(directory, 'tests/verify_runtime.py'));
+  for (const { name } of harness.standins) writeJSON(path.join(directory, `environment/standins/${name}.json`), {});
+  writeJSON(path.join(directory, 'tests/checks.json'), { checks, services, model, cwd: harness.launch.cwd, start: harness.launch.start, input: digest(request).slice(7), http: harness.launch.http, probeChecks, expect });
+  writeFileSync(path.join(directory, 'tests/verify_runtime.py'), probeVerifier(Boolean(model)));
   writeFileSync(path.join(directory, 'tests/test.sh'), '#!/bin/sh\nexec python3 -I "$(dirname "$0")/verify_runtime.py"\n', { mode: 0o755 });
   const host = hostEnvironment(tree, [item], options);
   const hosted = options.env === 'instabox';
@@ -3491,7 +3493,7 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
     try { Object.assign(receipt, saveProbeEvidence(options.repo, name, call, checks.map(({ id }) => id), receipt.services)); }
     catch { return stop('evidence'); }
   }
-  return { ...receipt, status: 'verified', execution_status: 'completed' };
+  return { ...receipt, ...probeCoverage(runtime, receipt.services), status: 'verified', execution_status: 'completed' };
 }
 
 export function startRun(repo, name, options = {}) {
