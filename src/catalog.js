@@ -193,6 +193,10 @@ export function localCatalog(kit, { hashes = true } = {}) {
       result.issues.push({ service: '*', reason: 'Invalid stand-in file name.' });
       continue;
     }
+    if (service === 'gitlab') {
+      result.issues.push({ service, reason: 'GitLab is available only from the Cloud catalog; a local definition cannot claim this service.' });
+      continue;
+    }
     const directory = files.get(file);
     try {
       let raw;

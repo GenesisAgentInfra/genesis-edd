@@ -118,6 +118,7 @@ test('a blocked plan writes nothing, valid stages persist, and loss of an instal
   const { repo, root } = readyProject(t, { check: false });
   const options = { journey: true, caseFile: 'case.json' };
   const brief = newEval(repo, CHANGE, { journey: true, caseBrief: true });
+  assert.match(brief.authoring.evidence_review, /extra effect or recipient/);
   const covers = brief.success_path.map((s) => s.id);
   const file = path.join(repo, 'case.json');
   const spec = { instruction: 'Look up the hours', world: 'A page for the library', expected: 'Return its hours', services: ['web'] };

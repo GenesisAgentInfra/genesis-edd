@@ -1,5 +1,20 @@
 # Tests
 
+`hosted-job.test.js` covers the three Cloud modes, explicit upload authorization,
+frozen receipt bindings, offline packaging, ambiguous submission recovery and
+downloaded Check/Eval proof validation. It runs Python standard-library helpers
+with synthetic responses. Set GENESIS_EDD_SYNTHETIC_CLOUD_ROOT to a separate
+Cloud checkout to also compare its public catalog vectors, protocol fixture,
+validators and ledger with the client;
+the optional comparison never starts a server or invokes a Cloud provider.
+
+`install-smoke.test.js`, `workflow-intent.test.js`, `evaluate-only.test.js`
+and `twin-only.test.js` exercise installed launchers and independent entry
+points. `hosted-mixed.test.js` checks portable service placement and baseline
+bindings. `confidence.test.js`, `loop-confidence.test.js` and
+`business-counterexamples.test.js` distinguish actual business evidence from
+technical readiness, missing observations and formal signoff.
+
 `runtime-agent.test.js` covers read-only inspection, host and managed proposals,
 repair limits, a loopback model stub, technical probes and Python/Dockerfile adapters.
 `prepare.test.js` covers offline runtime detection, declaration validation,

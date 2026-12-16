@@ -1,10 +1,11 @@
 import { parallelActive, parallelRunInputs } from './parallel.js';
+import { confidenceOf, evalEligibility, executionStrength, recordedAttempts } from './confidence.js';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { codeState, digest, genesisReview, gitStatus, ignoredArtifacts, isGenerated, readJSON, requireProject, uncommittedArtifacts } from './project.js';
 import { appendDecision, readDecisions } from './records.js';
-import { exportFacts, readExportLog } from './spec.js';
+import { exportFacts, frozenSpec, readExportLog, specRequirements } from './spec.js';
 import {
   casesDigests, checksConfirmation, confirmationById, confirmationMatch, confirmationOf, confirmedDigests, digestsAt, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   isLive, legacyPackages, matchFiles, networkUndeclared, packagesBetween, samePackage, validateEval,
@@ -29,6 +30,20 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 // in (spec, package, kit, confirmation, baseline, loop, ledger, machine or
 // code) and whose work or decision it is (owner). Facts ride along.
 const gap = (code, layer, message, owner = 'agent', kind = 'artifact', facts = {}) => ({ code, kind, owner, layer, message, ...facts });
+// Trial failures remain observations of their code, but technical modes have
+// no eval business result. Neither kind can supply an acceptance.
+const evalObservations = (runs) => runs.filter((run) => evalEligibility(run).reasons.every((reason) => reason === 'trial'));
+const nonEvalGap = (run) => {
+  const eligibility = evalEligibility(run);
+  return eligibility.eligible ? null : gap(eligibility.reasons.includes('trial') ? 'trial_not_acceptable' : 'run_not_eval', 'loop',
+    `${run.run_id} cannot supply eval acceptance (${eligibility.reasons.join(', ')}).`, 'agent', 'technical', { run: run.run_id, eligibility });
+};
+const evidenceGap = (run, comparison) => {
+  const confidence = confidenceOf(run, comparison);
+  return confidence.status === 'passed' ? null : gap('eval_evidence_incomplete', 'loop',
+    `${run.run_id} has no complete passing eval evidence (${confidence.blocked_by.join(', ') || confidence.status}).`,
+    'agent', 'technical', { run: run.run_id, status: confidence.status, blocked_by: confidence.blocked_by, business_failures: confidence.business_failures });
+};
 
 // Who can record a final review: a reviewer in a context of its own, a
 // person, a Genesis review, or the agent that changed the code itself.
@@ -41,8 +56,6 @@ const allManual = (evals) => {
   return Boolean(lines?.total) && lines.manual === lines.total;
 };
 const NO_GATING = 'No package of this change has a gating check: every THEN line is in scenario.manual, for the user to judge. A run passes only on gating checks, so no run of this change can pass and no loop on it can be accepted.';
-// What an acceptance in the light tier rests on.
-const LIGHT_STRENGTH = 'Light tier: the packages ran with the network sealed, no model was called, and each check ran once. That shows only that code whose result is fixed holds in these scenarios.';
 // A loop allows one failed final run; the second one stops it.
 const FAILED_FINALS_STOP = 2;
 
@@ -60,16 +73,6 @@ const historyText = ({ finals = null, unknown = null } = {}) => [
     ? ` Those attempts are of ${plural(unknown.full_runs + unknown.partial_runs, 'run')}, ${unknown.partial_runs} of them partial.` : ''}`] : []),
 ].join(' ');
 
-// How strongly a passing run rests on its attempts, from a fixed formula: k is
-// the fewest attempts with evidence among the gating checks of packages with
-// a live dependency, and a check that fails with chance p passes all k with
-// chance (1 - p)^k, shown for p = 1/2 and p = 1/10. Packages without a live
-// dependency ran once and are left out, except under a plan written before
-// run plans, where every package ran the plan's number. No model is asked.
-// In the light tier the sentence is fixed: what it ran under, and what that
-// shows. history, when given, is { finals, unknown } of the change: its final
-// runs over every loop and the unknown attempts on the run's code, which the
-// sentence then counts too.
 // The strength statement with the lines whose weaker or stronger checks the
 // user accepted when confirming them, each named.
 export function withAcceptedVerdicts(strength, accepted) {
@@ -86,31 +89,8 @@ export function withAcceptedVerdicts(strength, accepted) {
 }
 
 export function strengthOf(run, compare, tier = 'full', history = null) {
-  const core = (() => {
-    if (tier === 'light') return { attempts: null, pass_all_chance: null, single_sample: false, sentence: LIGHT_STRENGTH };
-    const environment = run?.environment_ref ?? {};
-    const plan = planOf(run);
-    const uniform = Boolean(plan?.uniform) && (plan.attempts ?? 1) > 1;
-    const subject = uniform ? 'The gating checks' : 'The gating checks of packages with a live dependency';
-    const considered = (compare ?? []).filter((entry) => entry.role === 'gating' && (uniform || isLive(environment.dependencies?.[entry.case])));
-    if (!considered.length) {
-      return { attempts: null, pass_all_chance: null, single_sample: false,
-        sentence: 'No package declares a live dependency, so each check ran once. That stands for later runs only while those packages give the same result every time.' };
-    }
-    const k = Math.min(...considered.map((entry) => (entry.after_counts ? entry.after_counts.pass + entry.after_counts.fail
-      : environment.attempts_by_case?.[entry.case] ?? environment.attempts ?? 1)));
-    const percent = (value) => (value < 0.01 ? 'less than 1%' : `${Math.round(value * 100)}%`);
-    // "an 81% chance", "a 73% chance".
-    const chance = (value) => `${/^(8\d?|11|18)%/.test(percent(value)) ? 'an' : 'a'} ${percent(value)} chance`;
-    const half = 0.5 ** k;
-    const tenth = 0.9 ** k;
-    const sentence = k === 1
-      ? `${subject} each had 1 attempt with evidence: a single sample. A check that fails half the time passes it with ${chance(half)}; one that fails one time in ten, with ${chance(tenth)}. That does not show the checks always hold.`
-      : `${subject} each had ${k} attempts with evidence, and none failed. A check that fails half the time passes all ${k} with ${chance(half)}; one that fails one time in ten, with ${chance(tenth)}. That does not show the checks always hold.`;
-    // Kept to four significant digits, so a record shows 0.729, not 0.7290000000000001.
-    const kept = (value) => Number(value.toPrecision(4));
-    return { attempts: k, pass_all_chance: { fails_half: kept(half), fails_one_in_ten: kept(tenth) }, single_sample: k === 1, sentence };
-  })();
+  const plan = planOf(run);
+  const core = executionStrength(run, compare, tier, { uniform: Boolean(plan?.uniform) && (plan.attempts ?? 1) > 1 });
   if (!history) return core;
   const extra = historyText(history);
   return { ...core, finals_of_change: history.finals ? { total: history.finals.total, failed: history.finals.failed, unverified: history.finals.unverified } : null,
@@ -254,7 +234,7 @@ const without = (value, key) => Object.fromEntries(Object.entries(value).filter(
 // made while it was the loop of loop.json (ofLoop), with a run record that
 // can be read. Full runs count toward the budget and can be accepted;
 // partial ones are a quick look.
-const loopRuns = (all, loop) => all.filter((run) => ofLoop(run, loop) && usableRun(run));
+const loopRuns = (all, loop) => all.filter((run) => ofLoop(run, loop) && usableRun(run) && evalEligibility(run).eligible);
 const fullRuns = (runs) => runs.filter((run) => (run.scope ?? 'full') === 'full');
 const byStart = (a, b) => `${a.started_at}${a.run_id}`.localeCompare(`${b.started_at}${b.run_id}`);
 
@@ -491,6 +471,14 @@ const baselinePatchOf = (repo, name, base, start) => {
   return existsSync(file) ? file : null;
 };
 
+// Both confirmation guidance and loop start must choose the same recoverable
+// start code. Before the first pin, the baseline itself is the start code;
+// newer edits in the working directory are part of the candidate.
+export function baselineCodeGaps(repo, name, base, pin) {
+  return (pin ? [offStart(repo, name, base, pin), pinnedCodeGap(repo, name, pin, base)]
+    : [baselineCodeGap(repo, name, base)]).filter(Boolean);
+}
+
 // The gating checks of a comparison, as `<case>\n<check>`.
 const gatingKeys = (compare) => new Set(compare.filter((entry) => entry.role === 'gating').map((entry) => `${entry.case}\n${entry.check}`));
 
@@ -557,13 +545,7 @@ export function loopInputs(repo, name, { latest = false } = {}) {
       // no number of attempts cannot run in a loop on it: the number is the user's.
       undecidedIds = undecidedLive(base, evals.cases.filter((item) => item.integration?.state === 'ready'));
       if (undecidedIds.length) gaps.push(startUndecided(base, undecidedIds, checksConfirmation(repo, name, evals.spec).current));
-      // Until a loop of this change is accepted, a new loop keeps the start
-      // code of the first unaccepted one; otherwise its start code is the
-      // code its baseline ran on. Either must be possible to rebuild.
-      const elsewhere = pin ? offStart(repo, name, base, pin) : null;
-      if (elsewhere) gaps.push(elsewhere);
-      const unrecoverable = pin ? pinnedCodeGap(repo, name, pin, base) : baselineCodeGap(repo, name, base);
-      if (unrecoverable) gaps.push(unrecoverable);
+      gaps.push(...baselineCodeGaps(repo, name, base, pin));
     }
     // A loop starts only on the user's confirmation of the packages as they are.
     const confirmed = confirmationGaps(repo, name, evals, base, undecidedIds.length > 0);
@@ -594,6 +576,7 @@ export function loopInputs(repo, name, { latest = false } = {}) {
       'agent', 'artifact', { cases: legacy }));
   }
   // Nor on a change no run can pass.
+  if (base && !evalEligibility(base).eligible) gaps.push(nonEvalGap(base));
   if (!loop && allManual(evals)) gaps.push(gap('gating_missing', 'package', `${NO_GATING} A loop does not start on it.`, 'user', 'business'));
   if (code.changed === null) {
     gaps.push(gap('git_missing', 'machine', 'Every run records its code as a commit plus a patch, which needs Git, and this project is not a Git repository.', 'user', 'technical'));
@@ -740,7 +723,7 @@ function recordedEnd(loop, decisions) {
 // The final runs of the change over all its loops and Spec exports, and how
 // many failed (a lost one counts as failed) or left evidence missing.
 function finalsOfChange(repo, all) {
-  const finals = all.filter((run) => run.side === 'head' && run.role === 'final');
+  const finals = all.filter((run) => run.side === 'head' && run.role === 'final' && evalEligibility(run).eligible);
   return { total: finals.length, failed: finals.filter((run) => run.verdict === 'fail' || isLost(run)).length,
     unverified: finals.filter((run) => run.verdict === 'unverified').length,
     runs: finals.map((run) => ({ run_id: run.run_id, loop_started_at: run.loop?.started_at ?? null, spec: run.spec_snapshot?.sha256 ?? null, verdict: run.verdict,
@@ -758,7 +741,7 @@ function unknownAttempts(repo, runsDirectory, all, code, gating) {
   const found = { attempts: 0, unknown: 0, full_runs: 0, partial_runs: 0, runs: [] };
   if (!code) return found;
   const runs = new Set();
-  for (const run of all) {
+  for (const run of evalObservations(all)) {
     if (isLost(run) || codeIdentity(run.code_snapshot, repo) !== code) continue;
     const before = found.attempts;
     for (const item of run.cases ?? []) {
@@ -1057,6 +1040,24 @@ const manualOf = (runs, run) => {
   try { return readJSON(path.join(runs, run.run_id, 'compare.json')).manual ?? []; } catch { return []; }
 };
 
+// Current declarations are labeled separately from recorded run evidence.
+// A changed export/package cannot be presented as the historical mapping.
+function confidenceFor(repo, name, run, { evals = validateEval(repo, name), reviews = [], acceptance = null } = {}) {
+  const frozen = frozenSpec(repo, name).handoff;
+  const cases = evals.cases.map((item) => {
+    const source = `.genesis/edd/${name}/evals/${item.id}/tests/checks.json`;
+    try { return { ...readJSON(path.join(repo, source)), id: item.id, source }; }
+    catch { return { id: item.id, source, status: 'unreadable' }; }
+  });
+  const matches = frozen?.id === run?.spec_snapshot?.sha256 && evals.cases.every((item) => samePackage(digestsAt(run, item.id),
+    { task: item.task_digest ?? null, run: item.run_digest ?? null }));
+  const directory = path.join(eddDirectory(repo, name), 'runs');
+  const requirements = frozen ? specRequirements(frozen.handoff.specs ?? []) : [];
+  return confidenceOf(run, run ? compareOf(directory, run) : [], { cases, requirements,
+    excluded: frozen?.handoff.excluded ?? [], mappingStatus: matches ? 'current' : 'unmatched',
+    manual: run ? manualOf(directory, run) : [], reviews, acceptance });
+}
+
 // Whether the CLI wrote the report of a run: reports/<run>.md, with Result and
 // Changes taken from the records. Every other section is the agent's free
 // notes, and nothing waits for them.
@@ -1096,7 +1097,7 @@ function commitFacts(repo, name, snapshot, codeMatches) {
 function acceptedElsewhere(repo, name) {
   let record = null;
   try { record = existsSync(acceptedFile(repo, name)) ? readJSON(acceptedFile(repo, name)) : null; } catch { return null; }
-  if (!isRecord(record) || !nonempty(record.spec?.sha256) || !nonempty(record.run_id)) return null;
+  if (!isRecord(record) || !nonempty(record.spec?.sha256) || !nonempty(record.run_id) || !evalEligibility(record).eligible) return null;
   let spec = null;
   try { spec = validateEval(repo, name).spec; } catch { return null; }
   if (!spec || record.spec.sha256 !== spec) return null;
@@ -1138,6 +1139,7 @@ function acceptedElsewhere(repo, name) {
     same_build_failures: [],
     accepted: true, acceptance: { run_id: record.run_id, by, ref, at, local_records: false, code_matches: codeMatches },
     situation, ended: null, stop: null, declined: null, abandoned: null, strength: isRecord(record.strength) ? record.strength : null,
+    confidence: isRecord(record.confidence) ? record.confidence : null,
     review: null, reviews: Array.isArray(record.reviews) ? record.reviews : [], map_scope: record.map_scope ?? null, disputes: Array.isArray(record.disputes) ? record.disputes : [],
     tests: Array.isArray(record.project_tests) ? record.project_tests : [],
     final_runs_of_change: record.final_runs_of_change ?? null,
@@ -1195,7 +1197,7 @@ export function loopStatus(repo, name) {
   const decisions = readDecisions(root).entries;
   const records = loopRecords(loop, decisions);
   const baseRecord = all.find((run) => run.run_id === loop.baseline) ?? null;
-  const base = baseRecord && (baseRecord.side === 'base' || (loop.repair_from === baseRecord.run_id && parallelDisposition(baseRecord) === 'repair')) && !isLost(baseRecord) ? baseRecord : null;
+  const base = baseRecord && (baseRecord.side === 'base' || (loop.repair_from === baseRecord.run_id && parallelDisposition(baseRecord) === 'repair')) && !isLost(baseRecord) && evalEligibility(baseRecord).eligible ? baseRecord : null;
   const ours = loopRuns(all, loop);
   const runs = fullRuns(ours);
   const latest = runs.at(-1) ?? null;
@@ -1274,7 +1276,7 @@ export function loopStatus(repo, name) {
   // check that passed and failed on the code of one of this loop's runs, with
   // the loop's packages, in a run of this loop among others, stops the loop
   // for good.
-  const pool = sameCodeResults(repo, runsDirectory, loop.spec, all);
+  const pool = sameCodeResults(repo, runsDirectory, loop.spec, evalObservations(all));
   const nowCode = codeIdentity(now, repo);
   const role = (wanted) => new Set(keys.filter((key) => key.role === wanted).map((key) => `${key.case}\n${key.check}`));
   const gating = role('gating');
@@ -1658,7 +1660,13 @@ export function loopStatus(repo, name) {
   const unchecked = blocking.length ? [] : evals.cases.filter(waitsForCheck).map((item) => item.id);
   // The user's acceptance stays when a package changes after it, but they hear of it.
   const afterAcceptance = holds && acceptedRun ? packagesBetween(acceptedRun, nowDigests) : [];
-  if (afterAcceptance.length) warnings.push(`The eval packages changed after the accepted run ${acceptedRecord.run_id}: ${afterAcceptance.join(', ')}. The acceptance stays as it was given.${light ? ' It was given in the light tier: the packages ran with the network sealed, and each check ran once.' : ''}`);
+  if (afterAcceptance.length) {
+    const counts = Object.values(acceptedRun.environment_ref?.attempts_by_case ?? {});
+    const once = counts.length > 0 && counts.every((value) => value === 1);
+    warnings.push(`The eval packages changed after the accepted run ${acceptedRecord.run_id}: ${afterAcceptance.join(', ')}. The acceptance stays as it was given.${light
+      ? once ? ' It was given in the light tier: the packages ran with the network sealed, and each check ran once.'
+        : ` It was given in the light tier; the recorded attempt counts per package are ${counts.length ? counts.join(', ') : 'unavailable'}.` : ''}`);
+  }
   // A run after the acceptance that reported model use does not withdraw it,
   // but the user hears of it.
   const trippedLater = holds && acceptedRun ? tripped.filter((run) => run.started_at > acceptedRun.started_at).map((run) => run.run_id) : [];
@@ -1835,7 +1843,7 @@ export function loopStatus(repo, name) {
     const fixedPlan = loopEntry?.run_plan ?? plan ?? {};
     const samePlanAs = (run) => ((fixedPlan.agent ?? null) === null || (run.environment_ref?.agent ?? null) === fixedPlan.agent)
       && (run.environment_ref?.model ?? null) === (fixedPlan.model ?? null);
-    const passedBefore = !latest && readyCases.length && nowCode ? all.filter((run) => run.side === 'head' && usableRun(run) && (run.scope ?? 'full') === 'full'
+    const passedBefore = !latest && readyCases.length && nowCode ? all.filter((run) => run.side === 'head' && usableRun(run) && evalEligibility(run).eligible && (run.scope ?? 'full') === 'full'
       && run.spec_snapshot?.sha256 === loop.spec && run.started_at < loop.started_at && run.verdict === 'pass' && settled(run) && run.execution_status === 'completed'
       && identityOf(run) === nowCode && !packagesBetween(run, nowDigests).length && !gatingFailuresOf(run).length
       && samePlanAs(run)).at(-1) ?? null : null;
@@ -1964,7 +1972,7 @@ export function loopStatus(repo, name) {
       return { case: id, check, then: then ?? null, role: kind, before, after, before_counts: beforeCounts ?? null, after_counts: afterCounts ?? null, verdict, label: verdictLabel(entry, fixed) };
     }));
     add('strength', [{ sentence: strength.sentence, tier, attempts: strength.attempts, pass_all_chance: strength.pass_all_chance, finals_of_change: strength.finals_of_change ?? null, unknown_attempts: strength.unknown_attempts ?? null }]);
-    add('manual', manual.map((entry) => ({ ...entry, final_attempts: needed ? plan?.attempts ?? 1 : 1 })));
+    add('manual', manual.map((entry) => ({ ...entry, final_attempts: recordedAttempts(accepting, entry.case).attempts })));
     add('self_review_lines', selfReviewOf(confirmed.latest));
     // The judged lines the loop's checks confirmation made gating, which the
     // acceptance holds like any gating line, with their proofs.
@@ -2025,8 +2033,9 @@ export function loopStatus(repo, name) {
 
   // At most one suggestion; the agent decides the path.
   const runCommand = unchecked.length ? command('eval', 'check') : command('run', 'start');
+  const acceptingEvidenceGap = accepting ? evidenceGap(accepting, compareOf(runsDirectory, accepting)) : null;
   const suggestion = (() => {
-    if (phase === 'ended' || phase === 'done' || situation.code === 'spec_invalid') return null;
+    if (phase === 'ended' || phase === 'done' || situation.code === 'spec_invalid' || acceptingEvidenceGap) return null;
     if (accepting) {
       // A finding is no gate, but the suggestion does not pass over it.
       const found = [...new Set(reviewFindings(valid).map((entry) => entry.finding))];
@@ -2090,7 +2099,9 @@ export function loopStatus(repo, name) {
     situation: situation.code === 'ended' ? { code: 'ended', reason: ended?.reason ?? null } : situation,
     ended, stop: stopNext ? { code: stopNext.reason, ...without(stopNext, 'reason') } : null,
     declined: declined ? decisionFacts(declined) : null, abandoned: abandoned ? decisionFacts(abandoned) : null,
-    strength, ...(accepting ? { proofs: { unproven: lostProof.unproven.map((row) => ({ case: row.case, then: row.then, ...(row.status === 'manual' ? { judge_gating: true } : {}) })) } } : {}),
+    strength, confidence: confidenceFor(repo, name, accepting ?? (holds ? acceptedRun : null) ?? latest ?? all.findLast((run) => ofLoop(run, loop)) ?? null,
+      { evals, reviews: holds ? acceptedRecord.reviews ?? [] : valid, acceptance: holds ? acceptedRecord : null }),
+    ...(accepting ? { proofs: { unproven: lostProof.unproven.map((row) => ({ case: row.case, then: row.then, ...(row.status === 'manual' ? { judge_gating: true } : {}) })) } } : {}),
     review, reviews: records.reviews.map(reviewSummary), map_scope: scopeOfMap, disputes: records.disputes.map(disputeSummary), tests: records.tests,
     final_runs_of_change: history.finals, ...(history.unknown ? { unknown_attempts: history.unknown } : {}),
     gates: null, obligations, must_show, warnings, suggestion,
@@ -2104,6 +2115,7 @@ export function loopStatus(repo, name) {
       ...(situation.code === 'spec_invalid' ? [gap('spec_changed', 'spec', situation.message, situation.owner)] : []),
       ...(phase !== 'done' && !accepting && !endGap(status) ? [gap('nothing_to_accept', 'loop', 'No run of this loop can be accepted now: only a passing run of the loop\'s plan on the code as it is now can be.', 'agent')] : []),
       ...(accepting && !valid.length ? [reviewMissing(accepting)] : []),
+      ...(acceptingEvidenceGap ? [acceptingEvidenceGap] : []),
       ...(lostProof?.unproven.length ? [gap('line_unproven', 'package', lostProof.text, 'agent', 'artifact', { cases: [...new Set(lostProof.unproven.map((row) => row.case))],
         ...(lostProof.judged.length ? { judged: lostProof.judged } : {}) })] : []),
     ],
@@ -2302,6 +2314,8 @@ export function writeReport(repo, name, options = {}) {
   const compare = compareOf(runsDirectory, run);
   const fixed = flipKeys(compare);
   const manual = manualOf(runsDirectory, run);
+  const confidence = confidenceFor(repo, name, run);
+  const strength = strengthOf(run, compare, run.tier ?? status.loop.tier);
   // A final run is compared with its screen run, whose code it ran again.
   const all = readRuns(runsDirectory);
   const screen = run.role === 'final' && run.final_of ? all.find((entry) => entry.run_id === run.final_of && usableRun(entry)) ?? null : null;
@@ -2336,6 +2350,18 @@ No check verifies these lines; the user judges them at acceptance:
 | --- | --- | --- |
 ${manual.map((entry) => `| ${entry.case} | ${cell(entry.then)} | ${cell(entry.reason)} |`).join('\n')}
 ` : ''}
+## Confidence
+
+${strength.sentence}
+
+Mode: ${cell(confidence.eligibility.mode)} (${confidence.eligibility.source}); evidence: ${confidence.status}. Mapping: ${confidence.mapping.entries.length} declared scenario/package links (${confidence.mapping.status}); exclusions: ${confidence.exclusions.length}. These counts do not count executions or passing requirements.
+
+| Case | Recorded attempts | Source | Execution |
+| --- | --- | --- | --- |
+${confidence.execution.cases.map((entry) => `| ${cell(entry.case)} | ${entry.attempts ?? 'unknown'} | ${cell(entry.source ?? 'missing')} | ${entry.status}${entry.reason ? ` (${cell(entry.reason)})` : ''} |`).join('\n')}
+
+Manual observations and final reviews are not formal signoff. Formal signoff is recorded separately by loop accept.
+
 ## Changes
 
 Eval package and project kit files changed since ${from}:
@@ -2400,7 +2426,7 @@ ${blocked.map((entry) => `- ${entry.case}/${entry.check} (${entry.role}): ${entr
 // text saying what is missing when a line has no proof.
 function runProofs(repo, name, evals, loop, run, tier, judgeGating = []) {
   const found = readRuns(path.join(eddDirectory(repo, name), 'runs')).find((item) => item.run_id === loop.baseline) ?? null;
-  const base = found && !isLost(found) ? found : null;
+  const base = found && !isLost(found) && evalEligibility(found).eligible ? found : null;
   const proofs = lineProofs(repo, name, evals, { base, head: { task_digest: run.task_digest ?? {}, run_digest: run.run_digest ?? {} } });
   const light = tier === 'light';
   const gatingJudges = Array.isArray(judgeGating) ? judgeGating.map(String) : [];
@@ -2507,18 +2533,21 @@ function firstCandidate(repo, name, id) {
   const directory = path.join(root, 'runs');
   const all = readRuns(directory);
   const run = all.find((entry) => entry.run_id === id);
+  if (run && !evalEligibility(run).eligible) throw blocked('Only eval runs can be reviewed or accepted.', [nonEvalGap(run)]);
   if (!run?.parallel) return null;
   verifyCandidateRecord(repo, name, run);
   if (run.loop) return null;
   const joined = parallelRunInputs(repo, name);
-  const latest = all.findLast((entry) => entry.parallel?.join === run.parallel.join && entry.scope === 'full');
+  const latest = all.findLast((entry) => entry.parallel?.join === run.parallel.join && entry.scope === 'full' && evalEligibility(entry).eligible);
   if (latest?.run_id !== run.run_id || parallelDisposition(run) !== 'review' || !joined || joined.join !== run.parallel.join) {
     throw blocked('Only a passing full run of the current candidate and eval can be reviewed or accepted.', [gap('candidate_not_passing', 'loop', 'Submit and run the current candidate against the frozen eval.')]);
   }
   const confirmation = checksConfirmation(repo, name, joined.spec).current;
   if (!confirmation || confirmation.id !== run.parallel.plan || confirmation.id !== run.checks_confirmation?.id) throw new Error('The run did not execute the currently reviewed plan.');
   const compare = compareOf(directory, run);
-  const failures = failuresOf(sameCodeResults(repo, directory, joined.spec, all), run, gatingKeys(compare), repo);
+  const incomplete = evidenceGap(run, compare);
+  if (incomplete) throw blocked('Only complete passing eval evidence can be reviewed or accepted.', [incomplete]);
+  const failures = failuresOf(sameCodeResults(repo, directory, joined.spec, evalObservations(all)), run, gatingKeys(compare), repo);
   if (failures.length) throw blocked('This code also failed a gating check.', [gap('unstable', 'code', 'An earlier failure on the same code and eval still counts.', 'agent', 'artifact', { failures })]);
   return { run, root, directory, compare, confirmation };
 }
@@ -2534,13 +2563,14 @@ function acceptCandidate(repo, name, candidate, options) {
   const previous = existsSync(file) ? readJSON(file) : null;
   if (previous?.run_id === run.run_id) return { file, accepted: previous, reused: true };
   const accepted = {
-    schema_version: '1.3', change: name, run_id: run.run_id, parallel: run.parallel,
+    schema_version: '1.3', change: name, run_id: run.run_id, mode: evalEligibility(run).mode, parallel: run.parallel,
     spec: run.spec_snapshot, baseline: null, code_digest: run.code_snapshot.digest, code_digest_of: 'content', commit: run.code_snapshot.commit,
     task_digest: run.task_digest, checks_confirmation: run.checks_confirmation, checks: compare, proofs: proofs.lines,
     manual: manualOf(directory, run), review, strength: strengthOf(run, compare, run.tier),
     run_plan: planOf(run), tier: run.tier, accepted: { by: options.by.trim(), ref: options.ref.trim(), at: new Date().toISOString() },
     ...(previous ? { earlier: [...(previous.earlier ?? []), without(previous, 'earlier')] } : {}),
   };
+  accepted.confidence = confidenceFor(repo, name, run, { reviews: [review], acceptance: accepted });
   writeFileSync(file, JSON.stringify(accepted, null, 2) + '\n');
   appendDecision(root, { type: 'candidate_accept', join: run.parallel.join, run_id: run.run_id, ...accepted.accepted });
   return { file, accepted, must_show: { manual: accepted.manual, review: reviewSummary(review) }, warnings: [] };
@@ -2897,10 +2927,14 @@ export function acceptLoop(repo, name, options = {}) {
   if (run?.code_changed_during_run) gaps.push(gap('code_changed_during_run', 'code', `The code changed while ${run.run_id} executed, so no one version of the code passed.`, 'agent', 'artifact', { run: run.run_id }));
   if (run?.packages_changed_during_run) gaps.push(gap('packages_changed_during_run', 'package', `The eval packages changed while ${run.run_id} executed, so no one version of them passed.`, 'agent', 'artifact', { run: run.run_id }));
   const compare = run ? compareOf(runsDirectory, run) : [];
+  if (run?.verdict === 'pass') {
+    const incomplete = evidenceGap(run, compare);
+    if (incomplete) gaps.push(incomplete);
+  }
   // A failure of a gating check on the same code, packages, agent and model,
   // in any run before or after this one, a partial or a base run or a trial
   // included, is never cancelled by this pass.
-  const failures = run && run.verdict === 'pass' ? failuresOf(sameCodeResults(repo, runsDirectory, loop.spec, all), run, gatingKeys(compare), repo) : [];
+  const failures = run && run.verdict === 'pass' ? failuresOf(sameCodeResults(repo, runsDirectory, loop.spec, evalObservations(all)), run, gatingKeys(compare), repo) : [];
   if (failures.length) {
     const byCheck = new Map();
     for (const entry of failures) {
@@ -3003,7 +3037,7 @@ export function acceptLoop(repo, name, options = {}) {
   const chain = Array.isArray(loop.previous) ? loop.previous : [];
   const earlierUsage = earlierLoops(repo, name, [...chain, without(loop, 'previous')], loop.spec, all);
   const record = {
-    schema_version: '1.3', change: name, run_id: run.run_id, loop_started_at: status.loop.started_at,
+    schema_version: '1.3', change: name, run_id: run.run_id, mode: evalEligibility(run).mode, loop_started_at: status.loop.started_at,
     spec: run.spec_snapshot, baseline: run.baseline,
     baseline_unavailable_reason: run.baseline_unavailable_reason, commit: run.code_snapshot.commit,
     uncommitted_files: run.code_snapshot.changed_files ?? [], code_digest: run.code_snapshot.digest,
@@ -3080,6 +3114,7 @@ export function acceptLoop(repo, name, options = {}) {
     accepted: { by: options.by.trim(), ref: options.ref.trim(), at: new Date().toISOString() },
     ...(earlier.length ? { earlier } : {}),
   };
+  record.confidence = confidenceFor(repo, name, run, { evals: evalsNow, reviews, acceptance: record });
   writeFileSync(accepted, `${JSON.stringify(record, null, 2)}\n`);
   const { budget } = status.loop;
   // The run's place among the full runs the budget counts, as its report

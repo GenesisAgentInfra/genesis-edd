@@ -1,12 +1,15 @@
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { eventProblem } from './external-events.js';
+import { eventProblem as scheduledEventProblem } from './standin.js';
+import { composeText } from './compose.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'yaml';
-import { usesHostedProvider, serviceExecution } from './mock-catalog.js';
+import { usesHostedProvider, serviceExecution, standinImage } from './mock-catalog.js';
 import { ROOT, localPath } from './project.js';
+import { cloudBlocked, cloudJobOptions } from './hosted-job.js';
 
 const assets = path.join(ROOT, 'skills/write-eval/assets');
 const usesTwin = (name) => serviceExecution(name).cloud.provider === 'twins';
@@ -31,7 +34,30 @@ function routeLabel(route) {
 
 // Offline comparison only. The VM separately checks its live catalog. Like its
 // routes_sha256 check, ignore object key order but preserve route precedence.
-export function hostedCompatibility(kit, names, environment) {
+export function hostedCompatibility(kit, names, environment, { evalCompose } = {}) {
+  // Only the formal Eval path can route record-bound replies to a Twin. This
+  // is a diagnostic, not authorization: staging still checks the full copy.
+  const replies = Boolean(evalCompose?.services?.slack && evalCompose.configs?.record?.file ===
+    '${GENESIS_EDD_HARNESS}/environment/record.py');
+  return checkHosted(kit, names, environment, replies);
+}
+
+// Record boundaries belong to the shared caller input, not to the seed. Use
+// the same schedule checks as eval sync, without exposing case or seed data.
+function recordReplyProblem(environment, seed) {
+  const task = path.dirname(environment);
+  try {
+    const { journey_case: journey } = JSON.parse(readFileSync(localPath(task, 'tests/checks.json'), 'utf8'));
+    if (readFileSync(localPath(task, 'instruction.md'), 'utf8') !== journey.instruction.trim() + '\n') {
+      return 'requires the generated shared instruction.md.';
+    }
+    return scheduledEventProblem('slack', seed.events, seed.collections, journey);
+  } catch {
+    return 'requires a readable shared journey and instruction.md.';
+  }
+}
+
+function checkHosted(kit, names, environment, slackRecordReplies) {
   const gaps = [];
   for (const service of new Set(names)) {
     if (!usesHostedProvider(service)) continue;
@@ -64,7 +90,11 @@ export function hostedCompatibility(kit, names, environment) {
         continue;
       }
       if (seed && Object.keys(seed).some((key) => !['collections','events'].includes(key))) issue('needs a seed with collections only or declared external events.');
-      if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => usesTwin(n)), { provider: true }) ||
+      if (slackRecordReplies && service === 'slack' && Array.isArray(seed?.events) &&
+          seed.events.some((rule) => rule?.type === 'thread_reply')) {
+        const problem = recordReplyProblem(environment, seed);
+        if (problem) issue('has invalid Slack record replies. ' + problem);
+      } else if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => usesTwin(n)), { provider: true }) ||
           seed.events.some((rule) => rule.when.service !== service))) issue('has invalid or unsupported external events.');
       const collections = { ...config.collections, ...seed?.collections };
       for (const [name, items] of Object.entries(collections)) {
@@ -117,10 +147,42 @@ export function runnerTools() {
   return { harbor: 'harbor 0.27.0', docker: null, cpus: 1, gaps };
 }
 
+// Retaining containers is opt-in. Compare the portable Compose structure with
+// the generator rather than trusting a command prefix or a service label.
+function mixedProviders(dir, doc, names, cloudServices, loopback) {
+  const official = names.filter(usesHostedProvider);
+  if (!Array.isArray(cloudServices) || !official.length || cloudServices.length !== official.length ||
+      !official.every((name) => cloudServices.includes(name))) {
+    throw new Error('cloudServices must explicitly select all and only the official Cloud services, once each.');
+  }
+  if (loopback && !official.includes(loopback)) throw new Error('A mixed loopback provider must be a Cloud service.');
+  if (names.some((name) => !/^[a-z][a-z0-9_-]*$/.test(name))) throw new Error('Invalid stand-in service name.');
+  const main = doc.services.main;
+  const standins = names.map((name) => ({ name, config: { sdk_loopback: name === loopback } }));
+  const runtime = doc.configs?.http ? { interface: { kind: 'http', port: main.environment?.PORT } } : undefined;
+  const expected = parse(composeText(standins, standinImage, Boolean(doc.configs?.record), false, runtime,
+    { intervals: Boolean(doc.volumes?.intervals) })
+    .replaceAll('${GENESIS_EDD_REPO}', './.edd-source').replaceAll('${GENESIS_EDD_HARNESS}', './.edd-kit'));
+  // Project bindings and runtime variables are already frozen by the caller.
+  expected.services.main.environment = main.environment;
+  if (!isDeepStrictEqual(doc, expected) || !main.environment || Array.isArray(main.environment) ||
+      typeof main.environment !== 'object' || Object.values(main.environment).some((value) => typeof value !== 'string')) {
+    throw new Error('Mixed staging requires a generated portable Compose copy with standard standin.py services and a sealed network.');
+  }
+  const inputs = Object.values(doc.configs).map(({ file }) => file);
+  inputs.push(path.join(main.build.context, main.build.dockerfile));
+  if (!inputs.every((input) => lstatSync(localPath(dir, input), { throwIfNoEntry: false })?.isFile())) {
+    throw new Error('Mixed staging requires a portable copy with its generated build and stand-in files.');
+  }
+  return official;
+}
+
 // Only transform the portable copy. Keep the kit and original checks intact.
-export function stageInstaBox(task, { screen = false, modelProvider } = {}) {
-  const dir = path.join(task, 'environment');
-  const file = path.join(dir, 'docker-compose.yaml');
+export function stageInstaBox(task, options = {}) {
+  const { screen = false, modelProvider, cloudServices, slackRecordReplies = false } = options;
+  const mixed = Object.hasOwn(options, 'cloudServices');
+  const file = mixed ? localPath(path.resolve(task), 'environment/docker-compose.yaml') : path.join(task, 'environment/docker-compose.yaml');
+  const dir = path.dirname(file);
   if (!existsSync(file)) throw new Error('The hosted runner needs a generated Compose task.');
   const doc = parse(readFileSync(file, 'utf8'), { merge: true });
   const main = doc.services?.main;
@@ -132,6 +194,10 @@ export function stageInstaBox(task, { screen = false, modelProvider } = {}) {
   if (names.length && main.network_mode !== undefined && !names.includes(loopback)) {
     throw new Error('A loopback provider must reference a generated service.');
   }
+  const providers = mixed ? mixedProviders(dir, doc, names, cloudServices, loopback) : names;
+  if (typeof slackRecordReplies !== 'boolean' || (slackRecordReplies && (!mixed || !providers.includes('slack') || !doc.configs.record))) {
+    throw new Error('slackRecordReplies must be a boolean. Enabling it requires explicit cloudServices including Slack and a generated recorder.');
+  }
   for (const name of names) {
     const service = doc.services[name];
     if (!/^[a-z][a-z0-9_-]*$/.test(name) || service.command?.[1] !== '/opt/standin.py' ||
@@ -139,23 +205,37 @@ export function stageInstaBox(task, { screen = false, modelProvider } = {}) {
         doc.configs?.[name+'-seed']?.file !== './standins/'+name+'.json') {
       throw new Error('Unsupported custom service '+name+'. Use the standard stand-in kit.');
     }
+    if (!providers.includes(name)) {
+      service.volumes = [`./.edd-custom/${name}:/evidence/services`];
+      continue;
+    }
     if (usesHostedProvider(name)) {
-      const seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
-      if (Object.keys(seed).some((key) => key !== 'collections' && !(key === 'events' && usesTwin(name)))) {
+      let seed;
+      try {
+        seed = JSON.parse(readFileSync(path.join(dir, 'standins', name+'.json')));
+      } catch (error) {
+        if (!mixed) throw error;
+        throw new Error('Unreadable hosted seed for ' + name + '.');
+      }
+      if ((mixed && (!seed || typeof seed !== 'object' || Array.isArray(seed))) ||
+          Object.keys(seed).some((key) => key !== 'collections' && !(key === 'events' && usesTwin(name)))) {
         throw new Error('Hosted seeds must contain collections only or validated twin events.');
       }
     }
     hosts[name] = name === loopback ? '127.0.0.1' : '127.0.0.' + (Object.keys(hosts).length+2);
     delete doc.services[name];
+    if (mixed) delete main.depends_on[name];
     delete doc.configs[name+'-config'];
     delete doc.configs[name+'-seed'];
   }
   if (names.length) {
-    const conflicts = hostedCompatibility(path.join(dir, '.edd-kit'), names, dir);
+    const conflicts = checkHosted(path.join(dir, '.edd-kit'), providers, dir, slackRecordReplies);
     if (conflicts.length) throw new Error(conflicts.map(({ reason }) => reason).join(' ') +
       ' Restore the shipped service definitions. For a project-specific protocol, use a separately named stand-in or run locally with Docker.');
-    delete doc.configs.standin;
-    delete main.depends_on;
+    if (providers.length === names.length) {
+      delete doc.configs.standin;
+      delete main.depends_on;
+    }
     delete main.network_mode;
     delete doc.volumes;
     main.extra_hosts = hosts;
@@ -183,7 +263,9 @@ export function stageInstaBox(task, { screen = false, modelProvider } = {}) {
 export function hostedCall(item, target, logs, options, steps) {
   const attempts = options.attempts ?? 1;
   const access = options.modelAccess;
+  const cloud = options.cloud === undefined ? undefined : cloudJobOptions(options.cloud, Object.keys(item.hosts));
   const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
+    ...(cloud ? { cloud } : {}),
     ...(options.browserOrigin ? { browser_origin: options.browserOrigin } : {}),
     ...(access ? { model_provider: access.provider } : {}),
     hosted_required: Object.keys(item.hosts).filter((name) => usesHostedProvider(name)) };
@@ -192,4 +274,29 @@ export function hostedCall(item, target, logs, options, steps) {
     command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args),
       ...(access ? [JSON.stringify({ source: access.source, repo: options.modelRepo, node: process.execPath })] : [])],
     env: {}, unset: options.withheld ?? [] };
+}
+
+// Modern three-mode entry. No Docker or Harbor binary is needed on the
+// client: packaging only reads the already reviewed portable task and kit.
+export function cloudJobCall(item, target, logs, options = {}, steps = 1) {
+  if (options.browserOrigin || options.modelAccess && options.cloud?.mode !== 'eval') throw cloudBlocked('unsupported_cloud_configuration');
+  const cloud = cloudJobOptions(options.cloud, Object.keys(item.hosts ?? {}));
+  return hostedCall({ ...item, hosts: item.hosts ?? {} }, target, logs,
+    { timeout: 5, desktop: false, ...options, cloud }, steps);
+}
+
+export function cloudPackageCall(task, kit, output, options = {}) {
+  const cloud = cloudJobOptions(options.cloud, Object.keys(options.services ?? {}));
+  return ['python3', '-I', path.join(ROOT, 'src/hosted_client.py'), '--pack', task, kit, output,
+    JSON.stringify({ desktop: false, ...options, cloud })];
+}
+
+// Query-only recovery. The caller supplies the frozen input identity; this
+// entry cannot construct a payload or issue POST, even if no ledger exists.
+export function cloudResumeCall(stateDirectory, identity, { upload_authorized = false } = {}) {
+  const cloud = cloudJobOptions({ ...identity, upload_authorized });
+  if (!/^[a-f0-9]{32}$/.test(identity?.job ?? '')) throw cloudBlocked('receipt_identity_invalid');
+  if (!/^[a-f0-9]{64}$/.test(identity?.input_sha256 ?? '')) throw cloudBlocked('input_identity_invalid');
+  return ['python3', '-I', path.join(ROOT, 'src/hosted_client.py'), '--resume', stateDirectory,
+    JSON.stringify({ ...cloud, job: identity.job, input_sha256: identity.input_sha256 })];
 }

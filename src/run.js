@@ -18,6 +18,7 @@ import { modelSelection, requireModelSource } from './model-plan.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
+import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, listFiles, localPath, readJSON, requireProject, writeJSON } from './project.js';
@@ -2082,7 +2083,7 @@ export function callbackObservations(directory, stages, verifiers = [path.join(d
 
 // What a Harbor call left: every attempt with its results, read from the
 // trial folders, and the package's combined results, written beside them.
-function readCase(call, item, checks, result) {
+export function readCase(call, item, checks, result) {
   const { target, logs, attempts } = call;
   const job = path.join(logs, 'harbor');
   // Each trial's result.json is read once. Unless the private browser
@@ -3628,7 +3629,11 @@ function recordRun(repo, name, options, held, joined = null) {
       message: `This change is held to the light tier, where a line the change fixes is proved able to fail by its real failure before the change, so an existing project records a baseline that runs, not --unavailable ${options.unavailable}. An unavailable baseline is allowed in the full tier, which the user can confirm with \`eval confirm --tier full\`.` }]);
   }
   const spec = { id: name, sha256: evals.spec };
-  const prepared = changeRuntime(repo, name, { check: options.atStart || options.unavailable ? null : 'candidate' });
+  let liveCatalog;
+  const catalogForRun = () => liveCatalog ??= cloudCatalog();
+  const runtimeCatalog = backend === 'instabox' && !options.unavailable &&
+    changeRuntime(repo, name)?.runtime.services?.some((entry) => entry.service_version) ? catalogForRun() : undefined;
+  const prepared = changeRuntime(repo, name, { check: options.atStart || options.unavailable ? null : 'candidate', catalog: runtimeCatalog });
   if (joined && joined.runtime !== prepared?.digest) throw new Error('The joined runtime changed before the run started.');
   const all = readRuns(runs);
   const earlier = all.filter((run) => run.spec_snapshot?.sha256 === spec.sha256);
@@ -4141,7 +4146,7 @@ function recordRun(repo, name, options, held, joined = null) {
     }
   }
   const rebuilt = options.atStart ? rebuildStart(repo, name, pin, held) : null;
-  if (rebuilt && prepared) changeRuntime(repo, name, { check: 'candidate', source: rebuilt.tree });
+  if (rebuilt && prepared) changeRuntime(repo, name, { check: 'candidate', source: rebuilt.tree, catalog: runtimeCatalog });
   // A package builds from the rebuilt code with the kit as it is now.
   if (rebuilt) overlayCurrent(repo, rebuilt.tree);
   // The code this run executes: the rebuilt start code, whose snapshot is the
@@ -4372,7 +4377,7 @@ function recordRun(repo, name, options, held, joined = null) {
   // machine. Older packages keep the VM's original compatibility checks.
   const stagedCases = executes ? order.filter((item) => item.journey_case?.stages) : [];
   if (stagedCases.length) {
-    const catalog = backend === 'instabox' ? cloudCatalog() : null;
+    const catalog = backend === 'instabox' ? catalogForRun() : null;
     const handoff = requireSpec(repo, name).handoff;
     for (const item of stagedCases) {
       const result = inspectStages(harnessDirectory, handoff, item.journey_case, catalog, true);
@@ -4391,10 +4396,19 @@ function recordRun(repo, name, options, held, joined = null) {
     for (const item of order) {
       try {
         const staged = stageDaytonaTask(item, { scratch, tree: rebuilt?.tree ?? repo, files: rebuilt?.files, harness: harnessDirectory });
-        remoteTasks.set(item.id, { directory: staged, ...(backend === 'instabox'
-          ? { hosts: stageInstaBox(staged, { screen: Boolean(browserOrigin), modelProvider: modelAccess?.provider }), browserOrigin } : {}) });
+        const task = { directory: staged };
+        if (backend === 'instabox') {
+          if (browserOrigin) {
+            task.hosts = stageInstaBox(staged, { screen: true, modelProvider: modelAccess?.provider });
+            task.browserOrigin = browserOrigin;
+          } else {
+            Object.assign(task, stageHostedEval(staged, { catalog: catalogForRun, modelProvider: modelAccess?.provider,
+              baseline: hostedBaselineBindings(base, item.id), uploadAuthorized: options.env === 'instabox' }));
+          }
+        }
+        remoteTasks.set(item.id, task);
       } catch (error) {
-        throw blocked(`Cannot prepare the ${backend} task.`, repo, name, [{ code: `${backend}_staging_failed`, kind: 'technical', owner: 'agent',
+        throw blocked(`Cannot prepare the ${backend} task.`, repo, name, [{ code: error.status === 'blocked' ? error.code : `${backend}_staging_failed`, kind: 'technical', owner: 'agent',
           layer: 'package', case: item.id, message: error.message }]);
       }
     }
@@ -4497,6 +4511,7 @@ function recordRun(repo, name, options, held, joined = null) {
       const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
       return harborCall(harborCommand(), task, path.join(directory, item.id),
         { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, browserOrigin: remoteTasks.get(item.id)?.browserOrigin,
+          cloud: remoteTasks.get(item.id)?.cloud,
           model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
@@ -4685,6 +4700,9 @@ function recordRun(repo, name, options, held, joined = null) {
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
     environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), ...(modelAccess ? { model_provider: modelAccess.provider, model_source: modelAccess.source } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
+      ...(executes && backend === 'instabox' && !browserOrigin ? { mode: 'eval',
+        cloud_bindings: Object.fromEntries(ran.map(({ id }) => [id, remoteTasks.get(id).cloud.service_bindings])),
+        compose_services: Object.fromEntries(ran.map(({ id }) => [id, remoteTasks.get(id).custom])) } : {}),
       ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
       attempts_by_case: executes ? Object.fromEntries(ran.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
       dependencies: Object.fromEntries(ready.map((item) => [item.id, item.dependencies])),

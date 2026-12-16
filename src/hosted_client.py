@@ -1,9 +1,11 @@
 """Credential-separated client for the Genesis runner. Standard library only."""
 import io
+import gzip
 import hashlib
 import json
 import os
 import re
+import stat
 import math
 import subprocess
 import sys
@@ -44,7 +46,7 @@ def access():
     return cfg['url'],cfg['ticket']
 
 
-def request(method, path, body=None, *, screen=None, runner=None, timeout=60):
+def request(method, path, body=None, *, screen=None, runner=None, timeout=60, metadata=None):
     origin, ticket = runner if runner is not None else access()
     # Both the API and the desktop must use the exact configured HTTPS
     # origin. Reject ambiguous authorities before either URL parser sees it.
@@ -54,6 +56,10 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60):
     if not url.hostname or url.port == 0:
         raise ValueError('Expected a trusted HTTPS origin')
     headers = {'Authorization':'Bearer '+ticket.strip(), 'Content-Type':'application/gzip'}
+    if metadata is not None:
+        if method != 'POST' or path != '/v1/jobs':
+            raise ValueError('Invalid job metadata destination')
+        headers.update(metadata)
     if screen:
         if path != '/v1/browser/jobs' or method != 'POST':
             raise ValueError('Invalid screen request')
@@ -182,7 +188,21 @@ def browser_control(operation, message):
 
 def bundle(task, kit, opts):
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf,mode='w:gz') as archive:
+    # Stable bytes let a restarted client compare the exact uploaded input.
+    # Transport-only fields and consent are never interpreted by the task.
+    transport = opts.get('cloud')
+    if 'cloud' in opts and transport is None:
+        raise CloudJobBlocked('metadata_invalid')
+    opts = {k: v for k, v in opts.items() if k != 'cloud'}
+    if transport is not None:
+        opts['cloud'] = cloud_options(transport, opts.get('services', {}))
+    with gzip.GzipFile(fileobj=buf, mode='wb', filename='', mtime=0) as zipped, tarfile.open(fileobj=zipped,mode='w') as archive:
+        def add(file, name):
+            info = archive.gettarinfo(str(file), name)
+            info.uid = info.gid = info.mtime = 0
+            info.uname = info.gname = ''
+            with file.open('rb') as source:
+                archive.addfile(info, source)
         for root, name in [(task,'task'),(kit,'kit')]:
             for f in sorted(root.rglob('*')):
                 rel = f.relative_to(root)
@@ -192,17 +212,362 @@ def bundle(task, kit, opts):
                     continue
                 if not f.is_file() or f.is_symlink() or any(part.startswith('.env') for part in rel.parts):
                     raise ValueError('Unexpected job input')
-                archive.add(f,arcname=name+'/'+rel.as_posix(),recursive=False)
-        if opts['desktop']:
+                add(f,name+'/'+rel.as_posix())
+        if opts.get('desktop'):
             for file in ('genesis_desktop.py','desktop_recorder.py'):
-                archive.add(HERE/'harbor'/file,arcname='kit/'+file,recursive=False)
-        raw = json.dumps(opts).encode()
+                add(HERE/'harbor'/file,'kit/'+file)
+        raw = json.dumps(opts,sort_keys=True,separators=(',',':')).encode()
         meta = tarfile.TarInfo('options.json')
         meta.size = len(raw)
         archive.addfile(meta,io.BytesIO(raw))
     if buf.tell()>MAX:
         raise ValueError('Job exceeds 32 MiB')
     return buf.getvalue()
+
+
+class CloudJobBlocked(RuntimeError):
+    def __init__(self, code):
+        self.code = code
+        self.status = 'blocked'
+        super().__init__('Cloud execution blocked: '+code)
+
+
+def cloud_options(options, services=None):
+    if not isinstance(options, dict):
+        raise CloudJobBlocked('metadata_invalid')
+    mode = options.get('mode', 'eval')
+    if mode not in ('verify', 'check', 'eval'):
+        raise CloudJobBlocked('unsupported_mode')
+    if options.get('source', 'cloud') != 'cloud':
+        raise CloudJobBlocked('unsupported_source')
+    if options.get('runtime', 'instabox') != 'instabox':
+        raise CloudJobBlocked('unsupported_runtime')
+    if options.get('upload_authorized') is not True:
+        raise CloudJobBlocked('upload_not_authorized')
+    bindings = options.get('service_bindings', {})
+    keys = {'kind', 'service_version', 'capability_sha256', 'routes_sha256'}
+    if (not isinstance(bindings, dict) or services is not None and set(bindings) != set(services)):
+        raise CloudJobBlocked('binding_incomplete')
+    for name, row in bindings.items():
+        if (not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9]*(?:-[a-z0-9]+)*', name)
+                or not isinstance(row, dict) or set(row) != keys
+                or row['kind'] not in ('native', 'twin') or not isinstance(row['service_version'], str)
+                or not row['service_version']
+                or any(not isinstance(row[k], str) or not re.fullmatch('[0-9a-f]{64}', row[k])
+                       for k in ('capability_sha256', 'routes_sha256'))):
+            raise CloudJobBlocked('binding_incomplete')
+    return dict(mode=mode, source='cloud', runtime='instabox', service_bindings=bindings)
+
+
+def cloud_receipt(status, expected):
+    keys = ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings')
+    if (not isinstance(expected, dict) or any(k not in expected for k in keys)
+            or not isinstance(expected.get('job'), str) or not re.fullmatch('[a-f0-9]{32}', expected['job'])
+            or not isinstance(expected.get('input_sha256'), str) or not re.fullmatch('[a-f0-9]{64}', expected['input_sha256'])):
+        raise CloudJobBlocked('receipt_identity_invalid')
+    cloud_options(dict(expected, upload_authorized=True))
+    if (not isinstance(status, dict) or any(k not in status or status[k] != expected[k]
+            for k in ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings'))):
+        raise CloudJobBlocked('receipt_binding_mismatch')
+    if status.get('stage') not in ('queued', 'validate', 'provision', 'boot', 'upload', 'run', 'retrieve', 'download', 'cleanup', 'complete', 'failed', 'blocked'):
+        raise CloudJobBlocked('unsupported_job_status')
+    if 'audit' in status and not isinstance(status['audit'], dict):
+        raise CloudJobBlocked('receipt_invalid')
+    if any(k in status.get('audit', {}) and status['audit'][k] != expected[k]
+           for k in ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings')):
+        raise CloudJobBlocked('receipt_binding_mismatch')
+    return status
+
+
+def save_cloud_state(file, state):
+    # No raw task bytes, credentials or provider messages enter the ledger.
+    with tempfile.NamedTemporaryFile(mode='w', dir=file.parent, prefix='.cloud-', delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(state, stream, sort_keys=True, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+            temporary.replace(file)
+            directory = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def read_cloud_state(file):
+    try:
+        with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20 or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise CloudJobBlocked('job_state_invalid')
+            row = json.load(stream)
+        if not isinstance(row, dict) or row.get('format') != 'genesis.cloud-job/1':
+            raise CloudJobBlocked('job_state_invalid')
+        return row
+    except FileNotFoundError:
+        return None
+    except CloudJobBlocked:
+        raise
+    except Exception:
+        raise CloudJobBlocked('job_state_invalid') from None
+
+
+def cloud_job(payload, options, target, *, services=None, runner=None, send=None, pause=None, on_status=None):
+    """Submit once, or read the same durable job. Never retry an uncertain POST.
+
+    Modern callers explicitly select this protocol; a response that lacks the
+    frozen identity is blocked and never falls back to the legacy protocol.
+    The run ticket remains outside the package and state file.
+    """
+    identity = cloud_options(options, services)
+    runner = access() if runner is None else runner
+    send = request if send is None else send
+    pause = time.sleep if pause is None else pause
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        raise CloudJobBlocked('job_state_invalid')
+    file = target/'job.json'
+    identity['input_sha256'] = hashlib.sha256(payload).hexdigest() if payload is not None else options.get('input_sha256')
+    if not isinstance(identity['input_sha256'], str) or not re.fullmatch('[a-f0-9]{64}', identity['input_sha256']):
+        raise CloudJobBlocked('input_identity_invalid')
+    scope = dict(origin=runner[0], principal_sha256=hashlib.sha256(runner[1].strip().encode()).hexdigest())
+    # Advisory locks release on process death, so restart can safely resume GET.
+    import fcntl
+    with os.fdopen(os.open(target/'job.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CloudJobBlocked('job_busy') from None
+        row = read_cloud_state(file)
+        if row is not None:
+            if row.get('identity') != identity or row.get('scope') != scope:
+                raise CloudJobBlocked('job_binding_mismatch')
+            job = row.get('job')
+            if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
+                raise CloudJobBlocked('outcome_unknown')
+            if options.get('job', job) != job:
+                raise CloudJobBlocked('job_binding_mismatch')
+        else:
+            if payload is None:
+                raise CloudJobBlocked('known_job_required')
+            row = dict(format='genesis.cloud-job/1', identity=identity, scope=scope, state='submitting',
+                       idempotency_key=os.urandom(16).hex())
+            # The durable write happens before the only POST. Even a crash
+            # between it and the send conservatively leaves outcome unknown.
+            save_cloud_state(file, row)
+            headers = {'X-Genesis-Mode': identity['mode'], 'X-Genesis-Source': identity['source'],
+                       'X-Genesis-Runtime': identity['runtime'], 'Idempotency-Key': row['idempotency_key'],
+                       'X-Genesis-Service-Bindings': json.dumps(identity['service_bindings'], sort_keys=True, separators=(',', ':'))}
+            try:
+                accepted = send('POST', '/v1/jobs', payload, runner=runner, metadata=headers)
+                job = accepted.get('job') if isinstance(accepted, dict) else None
+                if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
+                    raise CloudJobBlocked('invalid_job_id')
+            except BaseException:
+                row.update(state='outcome_unknown', error='outcome_unknown')
+                save_cloud_state(file, row)
+                raise CloudJobBlocked('outcome_unknown') from None
+            row.update(job=job, state='accepted')
+            save_cloud_state(file, row)
+        expected = dict(identity, job=job)
+        while True:
+            try:
+                status = cloud_receipt(send('GET', '/v1/jobs/'+job, runner=runner), expected)
+            except BaseException as error:
+                code = error.code if isinstance(error, CloudJobBlocked) else 'status_unavailable'
+                row.update(state='blocked', error=code)
+                save_cloud_state(file, row)
+                raise CloudJobBlocked(code) from None
+            # Persist only protocol fields and bounded, public evidence hashes.
+            row.update(state=status['stage'], receipt={k: status[k] for k in expected}, error=None)
+            row['receipt']['stage'] = status['stage']
+            save_cloud_state(file, row)
+            if on_status is not None:
+                on_status(status)
+            if status['stage'] in ('complete', 'failed', 'blocked'):
+                return status
+            pause(1.2)
+
+
+def publish_cloud_tree(source, destination):
+    """Idempotently publish validated files after a download/restart, without overwrites."""
+    if destination.is_symlink():
+        raise CloudJobBlocked('result_publication_conflict')
+    if source.is_dir():
+        if destination.exists() and not destination.is_dir():
+            raise CloudJobBlocked('result_publication_conflict')
+        destination.mkdir(parents=True, exist_ok=True)
+        for entry in source.iterdir():
+            publish_cloud_tree(entry, destination/entry.name)
+        source.rmdir()
+    elif destination.exists():
+        if not destination.is_file() or source.read_bytes() != destination.read_bytes():
+            raise CloudJobBlocked('result_publication_conflict')
+        source.unlink()
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(destination)
+
+
+def publish_cloud_attempt(staged, logs, target, attempts):
+    # Each VM owns a separate Harbor job root (including result.json and
+    # config.json). Only trial directories belong in the combined reader.
+    # Keep the individual roots for diagnosis; replay must be byte-identical.
+    for entry in staged.iterdir():
+        parent = target/'harbor-job' if attempts > 1 and entry.is_file() else logs/'harbor'
+        publish_cloud_tree(entry, parent/entry.name)
+
+
+def cloud_json(raw):
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise CloudJobBlocked('invalid_job_result')
+            value[key] = item
+        return value
+    def invalid(_):
+        raise CloudJobBlocked('invalid_job_result')
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+
+
+def cloud_payload_digest(entries):
+    try:
+        raw = json.dumps(sorted(entries, key=lambda item: item['path']), sort_keys=True, separators=(',', ':'),
+                         ensure_ascii=False, allow_nan=False).encode('utf-8')
+        return hashlib.sha256(raw).hexdigest()
+    except (TypeError, ValueError, UnicodeError, KeyError):
+        raise CloudJobBlocked('vm_receipt_digest_mismatch') from None
+
+
+def cloud_result(data, status, expected):
+    """Validate the artifact, bound VM receipt, mode proof and verified cleanup."""
+    cloud_receipt(status, expected)
+    if expected.get('mode') not in ('check', 'eval') or status['stage'] != 'complete':
+        raise CloudJobBlocked('result_receipt_missing')
+    audit = status.get('audit', {})
+    checksum = audit.get('result_sha256')
+    if (not isinstance(data, bytes) or len(data) > MAX_RESULT or not isinstance(checksum, str)
+            or not re.fullmatch('[a-f0-9]{64}', checksum) or hashlib.sha256(data).hexdigest() != checksum):
+        raise CloudJobBlocked('result_digest_mismatch')
+    receipt, receipt_raw, payload, seen, expanded = None, None, [], set(), 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+            for member in archive:
+                parts = Path(member.name).parts
+                expanded += member.size
+                normalized = Path(member.name).as_posix()
+                if (not member.isfile() or not parts or Path(member.name).is_absolute() or '..' in parts
+                        or normalized != member.name or normalized in seen or len(seen) >= 10000
+                        or member.size < 0 or expanded > MAX_RESULT):
+                    raise CloudJobBlocked('invalid_job_result')
+                seen.add(normalized)
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise CloudJobBlocked('invalid_job_result')
+                if member.name == 'instabox.json':
+                    if member.size > 1 << 20:
+                        raise CloudJobBlocked('invalid_job_result')
+                    receipt_raw = stream.read((1 << 20) + 1)
+                    if len(receipt_raw) != member.size:
+                        raise CloudJobBlocked('invalid_job_result')
+                    receipt = cloud_json(receipt_raw)
+                else:
+                    digest = hashlib.sha256()
+                    size = 0
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                        size += len(chunk)
+                        digest.update(chunk)
+                    if size != member.size:
+                        raise CloudJobBlocked('invalid_job_result')
+                    payload.append({'path': member.name, 'bytes': size, 'sha256': digest.hexdigest()})
+    except CloudJobBlocked:
+        raise
+    except Exception:
+        raise CloudJobBlocked('invalid_job_result') from None
+    if (not isinstance(receipt, dict) or any(k not in receipt or receipt[k] != expected[k]
+            for k in ('job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings'))):
+        raise CloudJobBlocked('vm_receipt_binding_mismatch')
+    digest = receipt.get('result_sha256')
+    receipt_checksum = hashlib.sha256(receipt_raw).hexdigest() if isinstance(receipt_raw, bytes) else None
+    if (not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest)
+            or digest != cloud_payload_digest(payload) or receipt_checksum != audit.get('vm_receipt_sha256')
+            or audit.get('receipt_path') != 'instabox.json'):
+        raise CloudJobBlocked('vm_receipt_digest_mismatch')
+    if audit.get('cleanup_verified') is not True or audit.get('machine_deleted') is not True:
+        raise CloudJobBlocked('machine_cleanup_unverified')
+    if receipt.get('error') or status.get('error'):
+        raise CloudJobBlocked('vm_execution_failed')
+    count = 0 if expected['mode'] == 'check' else 1
+    ready = expected['mode'] == 'check'
+    if (type(receipt.get('eval_count')) is not int or receipt['eval_count'] != count
+            or receipt.get('runtime_ready') is not ready
+            or type(audit.get('eval_count')) is not int or audit['eval_count'] != count
+            or audit.get('runtime_ready') is not ready):
+        raise CloudJobBlocked('mode_execution_mismatch')
+    if ready:
+        steps = receipt.get('check_steps')
+        names = ('package_extracted', 'pinned_harbor_runtime_installed', 'docker_daemon_ready',
+                 'requested_services_prepared', 'requested_services_seeded')
+        if (not isinstance(steps, list) or len(steps) != len(names)
+                or not all(isinstance(step, dict) for step in steps)
+                or tuple(step.get('name') for step in steps) != names
+                or any(step.get('status') != 'complete' for step in steps)
+                or steps[1].get('harbor_version') != '0.27.0'
+                or steps[3].get('services') != sorted(expected['service_bindings'])
+                or steps[4].get('services') != sorted(expected['service_bindings'])
+                or audit.get('check_steps') != steps):
+            raise CloudJobBlocked('runtime_check_incomplete')
+    elif type(receipt.get('harbor_exit')) is not int or receipt['harbor_exit'] != 0:
+        raise CloudJobBlocked('eval_execution_incomplete')
+    return receipt
+
+
+def cloud_download(status, expected, target, runner):
+    cached = target/'result.tgz'
+    if cached.is_symlink():
+        raise CloudJobBlocked('result_publication_conflict')
+    if cached.exists():
+        if not cached.is_file() or cached.stat().st_size > MAX_RESULT:
+            raise CloudJobBlocked('result_publication_conflict')
+        data = cached.read_bytes()
+    else:
+        checksum = status.get('audit', {}).get('result_sha256')
+        if not isinstance(checksum, str) or not re.fullmatch('[a-f0-9]{64}', checksum):
+            raise CloudJobBlocked('result_receipt_missing')
+        try:
+            data = request('GET', '/v1/jobs/'+expected['job']+'/result', runner=runner)
+        except Exception:
+            raise CloudJobBlocked('result_unavailable') from None
+    try:
+        receipt = cloud_result(data, status, expected)
+    except CloudJobBlocked as error:
+        row = read_cloud_state(target/'job.json')
+        if row is not None:
+            row.update(state='blocked', error=error.code)
+            save_cloud_state(target/'job.json', row)
+        raise
+    if not cached.exists():
+        # Interrupted downloads never leave a partial authoritative cache.
+        with tempfile.NamedTemporaryFile(dir=target, prefix='.cloud-result-', delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+                temporary.replace(cached)
+                directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return data, receipt
 
 
 def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=None, job_error=None, screen=False, model_provider=None):
@@ -327,12 +692,19 @@ def submit_model_key(job, digest, provider, local, runner):
 def main():
     task,kit,logs = map(Path,sys.argv[1:4])
     opts = json.loads(sys.argv[5])
+    modern = opts.get('cloud')
+    if 'cloud' in opts and modern is None:
+        raise CloudJobBlocked('metadata_invalid')
+    if modern is not None:
+        cloud_options(modern, opts.get('services', {}))
+        if opts.get('browser_origin') or opts.get('model_provider') and modern.get('mode', 'eval') != 'eval':
+            raise CloudJobBlocked('unsupported_cloud_configuration')
     # A connected browser has its own trusted display. Recording an empty
     # container desktop would publish a second, misleading movie.
     if opts.get('browser_origin'):
         opts = dict(opts, desktop=False)
     provider = opts.get('model_provider')
-    runner = access() if provider else None
+    runner = access() if provider or modern is not None else None
     if provider:
         local = json.loads(sys.argv[6])
         if (opts.get('browser_origin') or provider not in ('openai','anthropic')
@@ -344,9 +716,46 @@ def main():
     payload_digest = hashlib.sha256(payload).hexdigest()
     for n in range(1,int(sys.argv[4])+1):
         target = logs/('attempt-'+str(n))
-        target.mkdir()
+        target.mkdir(exist_ok=modern is not None)
         screen = opts.get('browser_origin')
-        if screen:
+        delivered = failed = False
+        def handoff(status):
+            nonlocal delivered, failed
+            if provider and status['stage'] == 'run' and not delivered and not failed:
+                marker = target/'model-key.json'
+                previous = read_cloud_state(marker)
+                if previous:
+                    delivered = previous.get('state') == 'accepted'
+                    failed = not delivered
+                    return
+                state = dict(format='genesis.cloud-job/1', state='submitting')
+                save_cloud_state(marker, state)
+                try:
+                    delivered = submit_model_key(status['job'], payload_digest, provider, local, runner)
+                    state['state'] = 'accepted' if delivered else 'unavailable'
+                except Exception:
+                    failed = True
+                    state['state'] = 'outcome_unknown'
+                save_cloud_state(marker, state)
+        if modern is not None:
+            status = cloud_job(payload, modern, target, services=opts.get('services', {}), runner=runner, on_status=handoff)
+            job = status['job']
+            last = status['stage']
+            if last == 'blocked':
+                raise CloudJobBlocked('remote_job_blocked')
+            if modern.get('mode', 'eval') in ('verify', 'check'):
+                (target/'receipt.json').write_text(json.dumps(status, indent=2))
+                if last != 'complete' or status.get('error'):
+                    raise CloudJobBlocked('remote_job_failed')
+                ready = status['mode'] == 'check'
+                if ready:
+                    expected = dict(cloud_options(modern), job=job, input_sha256=payload_digest)
+                    cloud_download(status, expected, target, runner)
+                elif status.get('audit', {}).get('runtime_ready') is not False or type(status.get('audit', {}).get('eval_count')) is not int or status['audit']['eval_count'] != 0:
+                    raise CloudJobBlocked('mode_execution_mismatch')
+                print(json.dumps(dict(mode=status['mode'], status='complete', runtime_ready=ready, eval_eligible=False)), flush=True)
+                continue
+        elif screen:
             job = request('POST', '/v1/browser/jobs', payload, screen=screen)['job']
         else:
             job = request('POST','/v1/jobs',payload,runner=runner)['job']
@@ -360,9 +769,9 @@ def main():
             pending.write_text(json.dumps({'job':job, 'payload_sha256':payload_digest},
                                           indent=2)+'\n', encoding='utf-8')
             pending.replace(target/'submission.json')
-        last = None
-        delivered = failed = False
-        while True:
+        if modern is None:
+            last = None
+        while modern is None:
             status = request('GET',route,runner=runner)
             if provider and status['stage']=='run' and not delivered and not failed:
                 try:
@@ -404,42 +813,56 @@ def main():
                     job_error = job_error or 'Browser evidence not sealed'
                 if not observed:
                     job_error = job_error or 'Missing independent browser observations'
+            result_digest = status['audit'].get('result_sha256')
+            if modern is not None and (not isinstance(result_digest, str) or not re.fullmatch('[a-f0-9]{64}', result_digest)):
+                raise CloudJobBlocked('result_receipt_missing')
             # A failed job may still have a recording, even after a cleanup error.
             try:
-                data = request('GET',route+'/result')
+                cached = target/'result.tgz'
+                if modern is not None:
+                    expected = dict(cloud_options(modern), job=job, input_sha256=payload_digest)
+                    data, _ = cloud_download(status, expected, target, runner)
+                else:
+                    data = request('GET',route+'/result')
             except Exception as exc:
                 if job_error:
                     raise RuntimeError(job_error) from exc
                 raise
-            result_digest = status['audit'].get('result_sha256')
             if (result_digest or screen) and hashlib.sha256(data).hexdigest() != result_digest:
                 raise RuntimeError('Downloaded evidence does not match the runner receipt')
             with tempfile.TemporaryDirectory(dir=target) as folder:
                 staging = Path(folder)
                 try:
                     receive(data,staging,n,status['audit'].get('evidence_sha256'),
-                            desktop=opts['desktop'], diagnostics=None if screen else target,
+                            desktop=opts.get('desktop', False), diagnostics=None if screen else target,
                             job_error=job_error, screen=bool(screen), model_provider=provider)
                     if screen:
                         trials = [p.name for p in (staging/'harbor').iterdir() if (p/'result.json').is_file()]
                         if len(trials) != 1:
                             raise RuntimeError('Expected one trial and one independently recorded browser')
                         measurement.write_text(json.dumps(dict(measured,interrupted=False,trial=trials[0])))
-                    for entry in (staging/'harbor').iterdir():
-                        published = logs/'harbor'/entry.name
-                        published.parent.mkdir(exist_ok=True)
-                        if entry.is_dir() or not published.exists():
-                            entry.rename(published)
+                    if modern is not None:
+                        publish_cloud_attempt(staging/'harbor', logs, target, int(sys.argv[4]))
+                    else:
+                        for entry in (staging/'harbor').iterdir():
+                            published = logs/'harbor'/entry.name
+                            published.parent.mkdir(exist_ok=True)
+                            if entry.is_dir() or not published.exists():
+                                entry.rename(published)
                 finally:
                     remote = staging/target.name/'remote'
                     if remote.exists():
-                        remote.rename(target/'remote')
+                        if modern is not None:
+                            publish_cloud_tree(remote, target/'remote')
+                        else:
+                            remote.rename(target/'remote')
                     if (staging/'harbor').is_dir() and any((staging/'harbor').iterdir()):
                         (staging/'harbor').rename(target/'unpublished')
             received = True
         finally:
             try:
-                request('DELETE',route)
+                if modern is None:
+                    request('DELETE',route)
             except Exception as exc:
                 detail = str(exc) if isinstance(exc,RunnerTransportError) else type(exc).__name__
                 message = 'Runner result cleanup unverified: '+detail
@@ -448,8 +871,79 @@ def main():
                 print(message,file=sys.stderr)
 
 
+def packed_job(target, manifest, *, resume=False, runner=None):
+    """Transfer an approved archive, or recover the recorded job using GET only."""
+    meta = dict(manifest, upload_authorized=True)
+    identity = cloud_options(meta)
+    approved = manifest.get('input_sha256')
+    if not isinstance(approved, str) or not re.fullmatch('[a-f0-9]{64}', approved):
+        raise CloudJobBlocked('input_identity_invalid')
+    identity['input_sha256'] = approved
+    if target.is_symlink():
+        raise CloudJobBlocked('job_state_invalid')
+    if resume:
+        saved = read_cloud_state(target/'job.json')
+        if saved is None:
+            raise CloudJobBlocked('known_job_required')
+        if saved.get('identity') != identity:
+            raise CloudJobBlocked('job_binding_mismatch')
+        if not saved.get('job'):
+            raise CloudJobBlocked('outcome_unknown')
+        meta['job'] = saved['job']
+        payload = None
+    else:
+        with os.fdopen(os.open(target/'input.tgz', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise CloudJobBlocked('input_identity_invalid')
+            payload = source.read(MAX+1)
+        if len(payload) > MAX or hashlib.sha256(payload).hexdigest() != approved:
+            raise CloudJobBlocked('input_identity_invalid')
+    if runner is None:
+        try:
+            runner = access()
+        except (OSError, ValueError, KeyError):
+            raise CloudJobBlocked('runner_unconfigured') from None
+    status = cloud_job(payload, meta, target, runner=runner)
+    if status['stage'] != 'complete' or status.get('error'):
+        raise CloudJobBlocked('remote_job_blocked' if status['stage'] == 'blocked' else 'remote_job_failed')
+    mode, job = identity['mode'], status['job']
+    if mode == 'verify':
+        audit = status.get('audit', {})
+        if (audit.get('execution') != 'archive_verify_only' or audit.get('runtime_ready') is not False
+                or type(audit.get('eval_count')) is not int or audit['eval_count'] != 0):
+            raise CloudJobBlocked('mode_execution_mismatch')
+        result_file = None
+    else:
+        cloud_download(status, dict(identity, job=job), target, runner)
+        result_file = str(target/'result.tgz')
+    return dict(status='complete', job=job, **identity, runtime_ready=mode == 'check',
+                eval_eligible=mode == 'eval', artifact=result_file, verdict=None)
+
+
 if __name__=='__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--browser':
+    if len(sys.argv) == 4 and sys.argv[1] in ('--submit-packed', '--resume-packed'):
+        try:
+            print(json.dumps(packed_job(Path(sys.argv[2]), json.loads(sys.argv[3]), resume=sys.argv[1] == '--resume-packed')))
+        except (CloudJobBlocked, ValueError, OSError) as error:
+            print(json.dumps(dict(status='blocked', code=getattr(error, 'code', 'cloud_client_failed'))))
+            sys.exit(1)
+        sys.exit(0)
+    elif len(sys.argv) == 4 and sys.argv[1] == '--inspect-result':
+        data = sys.stdin.buffer.read(MAX_RESULT+1)
+        print(json.dumps(cloud_result(data, json.loads(sys.argv[2]), json.loads(sys.argv[3]))))
+        sys.exit(0)
+    elif len(sys.argv) == 4 and sys.argv[1] == '--resume':
+        print(json.dumps(cloud_job(None, json.loads(sys.argv[3]), Path(sys.argv[2]))))
+        sys.exit(0)
+    elif len(sys.argv) == 6 and sys.argv[1] == '--pack':
+        options = json.loads(sys.argv[5])
+        cloud_options(options.get('cloud'), options.get('services', {}))
+        payload = bundle(Path(sys.argv[2]), Path(sys.argv[3]), options)
+        with Path(sys.argv[4]).open('xb') as output:
+            output.write(payload)
+        print(json.dumps(dict(input_sha256=hashlib.sha256(payload).hexdigest(), bytes=len(payload))))
+        sys.exit(0)
+    elif len(sys.argv) == 3 and sys.argv[1] == '--browser':
         if sys.argv[2] not in ('connect', 'save', 'abort', 'status', 'revoke'):
             sys.exit(1)
         try:

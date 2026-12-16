@@ -1,0 +1,81 @@
+import { spawnSync } from 'node:child_process';
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { cloudBlocked, cloudModes, cloudServiceBindings } from './hosted-job.js';
+import { cloudPackageCall } from './instabox.js';
+import { portableTwinBindings } from './twin-only.js';
+import { assertOutsideRepo, localPath, projectRoot, ROOT } from './project.js';
+
+const client = path.join(ROOT, 'src/hosted_client.py');
+const text = { type: 'string' };
+const json = (file) => {
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > 128 * 1024) throw cloudBlocked('metadata_invalid');
+  return JSON.parse(readFileSync(file, 'utf8'));
+};
+
+function call([command, ...args], cwd) {
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 20 * 60_000, maxBuffer: 1024 * 1024 });
+  if (result.error?.code === 'ENOENT') throw cloudBlocked('python_missing');
+  if (result.error?.code === 'ETIMEDOUT') throw cloudBlocked('client_deadline');
+  let output;
+  try { output = JSON.parse(result.stdout); } catch { throw cloudBlocked('cloud_client_failed'); }
+  if (result.status !== 0 && output.status !== 'blocked') throw cloudBlocked('cloud_client_failed');
+  return output;
+}
+
+// Package preview runs offline. Only submit can send the approved bytes.
+export function cloudMain(argv) {
+  const [action] = argv;
+  if (!['pack', 'submit', 'resume'].includes(action)) throw new Error('cloud takes pack, submit or resume.');
+  const { values } = parseArgs({ args: argv.slice(1), options: { repo: text, ...(action === 'pack'
+    ? { mode: text, task: text, kit: text, request: text, agent: text, model: text, 'twin-sidecar': { type: 'boolean' } }
+    : { state: text, ...(action === 'submit' ? { 'approve-sha256': text } : {}) }) }, strict: true });
+  const repo = projectRoot(values.repo ?? '.');
+  assertOutsideRepo(repo);
+  if (action === 'pack') {
+    const { mode, agent, model } = values;
+    if (!cloudModes.includes(mode)) throw cloudBlocked('unsupported_mode');
+    if (mode !== 'eval' && (agent || model)) throw cloudBlocked('unsupported_cloud_configuration');
+    if (mode === 'eval' && !agent) throw cloudBlocked('agent_required');
+    if (!values.task || !values.kit) throw new Error('cloud pack requires --task and --kit inside the selected project.');
+    const task = localPath(repo, values.task);
+    const kit = localPath(repo, values.kit);
+    if (!lstatSync(task).isDirectory() || !lstatSync(kit).isDirectory() || !lstatSync(path.join(task, 'task.toml')).isFile()) {
+      throw cloudBlocked('package_invalid');
+    }
+    const request = values.request ? json(localPath(repo, values.request)) : {};
+    if (!request || typeof request !== 'object' || Array.isArray(request)) throw cloudBlocked('metadata_invalid');
+    if (values['twin-sidecar'] && Object.hasOwn(request, 'service_bindings')) throw cloudBlocked('twin_binding_override');
+    const { services = {}, service_bindings = {}, ...extra } = request;
+    const bindings = values['twin-sidecar'] ? portableTwinBindings(repo, values.task) : service_bindings;
+    if (Object.keys(extra).length || !services || typeof services !== 'object' || Array.isArray(services) ||
+        Object.values(services).some((host) => typeof host !== 'string' || !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host) ||
+          host.split('.').some((part) => Number(part) > 255 || String(Number(part)) !== part))) throw cloudBlocked('metadata_invalid');
+    const cloud = { mode, source: 'cloud', runtime: 'instabox', service_bindings: cloudServiceBindings(bindings, Object.keys(services)) };
+    const state = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'genesis-cloud-'));
+    // The packer needs the transport shape to encode the metadata but strips
+    // authorization from the archive. The user authorizes the digest at submit.
+    try {
+      const packed = call(cloudPackageCall(task, kit, path.join(state, 'input.tgz'), {
+        cloud: { ...cloud, upload_authorized: true }, services, hosted_required: Object.keys(services),
+        steps: 1, ...(agent ? { agent } : {}), ...(model ? { model } : {}),
+      }), repo);
+      writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ ...cloud, input_sha256: packed.input_sha256 }), { flag: 'wx', mode: 0o600 });
+      return { status: 'packed', state, task: values.task, kit: values.kit, ...cloud, ...packed, upload_authorized: false };
+    } catch (error) {
+      rmSync(state, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  if (!values.state) throw new Error(`cloud ${action} requires --state from cloud pack.`);
+  const state = path.resolve(repo, values.state);
+  if (!lstatSync(state).isDirectory()) throw cloudBlocked('job_state_invalid');
+  const manifest = json(path.join(state, 'manifest.json'));
+  if (action === 'submit' && (!/^[a-f0-9]{64}$/.test(values['approve-sha256'] ?? '') || values['approve-sha256'] !== manifest.input_sha256)) {
+    throw cloudBlocked('upload_not_authorized');
+  }
+  return call(['python3', '-I', client, `--${action}-packed`, state, JSON.stringify(manifest)], repo);
+}

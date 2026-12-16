@@ -1,0 +1,201 @@
+// Offline synthetic protocol regression. This is not real cloud acceptance.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { cloudJobCall, cloudPackageCall, cloudResumeCall } from '../src/instabox.js';
+import { cloudJobOptions, cloudJobHeaders, cloudServiceBindings, inspectCloudResult, validateCloudReceipt } from '../src/hosted-job.js';
+import { cloudVerificationStatus, verificationStatus } from '../src/runtime-receipt.js';
+
+const fixture = JSON.parse(readFileSync(new URL('./fixtures/cloud-job-protocol-v1.json', import.meta.url), 'utf8'));
+const bindings = JSON.parse(fixture.request.headers['X-Genesis-Service-Bindings']);
+const options = (mode = 'eval') => ({ mode, source: 'cloud', runtime: 'instabox', service_bindings: bindings, upload_authorized: true });
+const identity = (mode = 'eval') => ({ job: '1'.repeat(32), mode, source: 'cloud', runtime: 'instabox',
+  input_sha256: fixture.request.input_sha256, service_bindings: bindings });
+const canonical = (value) => Array.isArray(value) ? value.map(canonical)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
+const checksum = (value) => createHash('sha256').update(value).digest('hex');
+function artifact(mode = 'check', changes = {}, files = { 'vm.log': Buffer.from('synthetic local result\n') }) {
+  const expected = identity(mode);
+  const manifest = Object.entries(files).sort(([a], [b]) => a.localeCompare(b)).map(([name, bytes]) =>
+    ({ path: name, bytes: bytes.length, sha256: checksum(bytes) }));
+  const vm = { ...expected, runtime_ready: mode === 'check', eval_count: mode === 'check' ? 0 : 1,
+    ...(mode === 'check' ? { check_steps: fixture.vm_receipt_example.check_steps } : { harbor_exit: 0 }), ...changes,
+    result_sha256: checksum(JSON.stringify(canonical(manifest))) };
+  const vmRaw = Buffer.from(JSON.stringify(canonical(vm)));
+  const payload = Buffer.from(JSON.stringify(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, v.toString('base64')]))));
+  const script = `import base64, io, json, sys, tarfile
+vm = sys.stdin.buffer.readline().rstrip(bytes([10]))
+files = json.loads(sys.stdin.buffer.read())
+output = io.BytesIO()
+with tarfile.open(fileobj=output, mode='w:gz') as archive:
+    entries = [('instabox.json', vm)] + [(name, base64.b64decode(data)) for name, data in files.items()]
+    for name, data in entries:
+        member = tarfile.TarInfo(name)
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
+sys.stdout.buffer.write(output.getvalue())`;
+  const data = execFileSync('python3', ['-I', '-B', '-c', script],
+    { input: Buffer.concat([vmRaw, Buffer.from('\n'), payload]) });
+  const receipt = { ...expected, stage: 'complete', audit: { ...expected, result_sha256: checksum(data),
+    vm_receipt_sha256: checksum(vmRaw), receipt_path: 'instabox.json', machine_deleted: true, cleanup_verified: true,
+    eval_count: vm.eval_count, runtime_ready: vm.runtime_ready, ...(mode === 'check' ? { check_steps: vm.check_steps } : {}) } };
+  return { expected, vm, data, receipt };
+}
+
+test('Cloud synthetic gzip and three-mode header contract agree', () => {
+  const payload = Buffer.from(fixture.request.body_base64, 'base64');
+  assert.equal(createHash('sha256').update(payload).digest('hex'), fixture.request.input_sha256);
+  for (const mode of ['verify', 'check', 'eval']) {
+    const headers = cloudJobHeaders(options(mode), fixture.request.headers['Idempotency-Key']);
+    const expected = { ...fixture.request.headers, 'X-Genesis-Mode': mode };
+    delete expected['Content-Type'];
+    expected['X-Genesis-Service-Bindings'] = headers['X-Genesis-Service-Bindings'];
+    assert.deepEqual(headers, expected, 'headers bind the frozen metadata');
+    assert.deepEqual(JSON.parse(headers['X-Genesis-Service-Bindings']), bindings);
+  }
+});
+
+test('unknown modes, unsupported runtimes/sources, absent permission and incomplete/custom bindings block', () => {
+  for (const value of [null, false, 'cloud', []]) {
+    assert.throws(() => cloudJobOptions(value), { code: 'metadata_invalid' });
+  }
+  for (const changes of [{ mode: 'trial' }, { source: 'local' }, { runtime: 'docker' }, { upload_authorized: false },
+    { service_bindings: {} }, { service_bindings: { gitlab: { ...bindings.gitlab, kind: 'custom' } } }]) {
+    assert.throws(() => cloudJobOptions({ ...options(), ...changes }, ['gitlab']), { status: 'blocked' });
+  }
+  assert.throws(() => cloudServiceBindings({ gitlab: { ...bindings.gitlab, extra: 'secret' } }), { code: 'binding_incomplete' });
+  const opaque = { gitlab: { ...bindings.gitlab, service_version: '公开 capability revision / v1' } };
+  assert.equal(cloudServiceBindings(opaque).gitlab.service_version, opaque.gitlab.service_version);
+  for (const key of ['short', 'contains whitespace 0001', 'x'.repeat(201)]) {
+    assert.throws(() => cloudJobHeaders(options(), key), { code: 'idempotency_invalid' });
+  }
+});
+
+test('every receipt field is mandatory and exact for Verify, Check and Eval', () => {
+  for (const mode of ['verify', 'check', 'eval']) {
+    const expected = identity(mode);
+    const row = { ...expected, stage: 'complete' };
+    assert.deepEqual(validateCloudReceipt(row, expected), { status: 'complete', mode, eval_eligible: false, runtime_ready: false });
+    for (const key of Object.keys(expected)) {
+      const missing = { ...row };
+      delete missing[key];
+      assert.throws(() => validateCloudReceipt(missing, expected), { code: 'receipt_binding_mismatch' });
+      assert.throws(() => validateCloudReceipt({ ...row, [key]: key === 'service_bindings' ? {} : 'wrong' }, expected), { status: 'blocked' });
+    }
+    assert.throws(() => validateCloudReceipt(row, expected, { requireResult: true }), { code: 'result_receipt_missing' });
+    assert.throws(() => validateCloudReceipt({ ...row, audit: { mode: 'wrong' } }, expected), { code: 'receipt_binding_mismatch' });
+    assert.equal(cloudVerificationStatus({ ...row, runtime_ready: true }, expected).status, 'blocked');
+  }
+});
+
+test('the modern call carries consent only from caller options and never task metadata', () => {
+  const item = { id: 'synthetic', directory: 'task', hosts: { gitlab: '127.0.0.2' }, cloud: options() };
+  assert.throws(() => cloudJobCall(item, 'target', 'logs', { timeout: 1 }), { code: 'upload_not_authorized' });
+  const call = cloudJobCall(item, 'target', 'logs', { cloud: options('check'), timeout: 1, harness: 'kit' });
+  const args = JSON.parse(call.command.at(-1));
+  assert.equal(args.cloud.mode, 'check');
+  assert.deepEqual(args.cloud.service_bindings, bindings);
+  assert.equal(call.command.includes('docker'), false);
+  assert.equal(call.command.includes('harbor'), false);
+  const resume = cloudResumeCall('state', identity(), { upload_authorized: true });
+  assert.ok(resume.includes('--resume'));
+  assert.equal(JSON.parse(resume.at(-1)).input_sha256, fixture.request.input_sha256);
+  assert.throws(() => cloudResumeCall('state', identity()), { code: 'upload_not_authorized' });
+});
+
+test('the public evidence inspector validates gzip bytes and the independent VM receipt', () => {
+  for (const mode of ['check', 'eval']) {
+    const { data, receipt, expected, vm } = artifact(mode);
+    assert.deepEqual(inspectCloudResult(data, receipt, expected), vm);
+    assert.throws(() => inspectCloudResult(Buffer.concat([data, Buffer.from('changed')]), receipt, expected), { code: 'vm_receipt_invalid' });
+  }
+});
+
+test('Check readiness requires a downloaded bound proof and never becomes application verification or Eval', () => {
+  const { data, receipt, expected } = artifact();
+  assert.equal(cloudVerificationStatus(receipt, expected).status, 'blocked', 'status alone is insufficient');
+  assert.deepEqual(cloudVerificationStatus(receipt, expected, data), { status: 'checked', execution_status: 'complete',
+    mode: 'check', runtime_ready: true, eval_eligible: false, application_verified: false });
+  for (const audit of [{ ...receipt.audit, cleanup_verified: false }, { ...receipt.audit, machine_deleted: false }, { ...receipt.audit, eval_count: 1 },
+    { ...receipt.audit, vm_receipt_sha256: 'f'.repeat(64) }, { ...receipt.audit, check_steps: [] }]) {
+    assert.equal(cloudVerificationStatus({ ...receipt, audit }, expected, data).status, 'blocked');
+  }
+  const incomplete = artifact('check', { check_steps: [] });
+  assert.equal(cloudVerificationStatus(incomplete.receipt, incomplete.expected, incomplete.data).status, 'blocked');
+  const evalRun = artifact('eval');
+  assert.equal(cloudVerificationStatus(evalRun.receipt, evalRun.expected, evalRun.data).status, 'blocked');
+});
+
+test('the authoring ledger re-reads Cloud proof and never promotes checked to verified', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-ledger-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const { data, receipt, expected } = artifact();
+  const dir = path.join(repo, '.genesis/edd/synthetic/verification');
+  mkdirSync(dir, { recursive: true });
+  const row = { format: 'genesis.runtime-verification/1', spec: 'spec', runtime_digest: 'runtime', candidate: 'candidate',
+    env: 'cloud', status: 'checked', cloud_receipt: receipt, cloud_identity: expected, cloud_result_file: 'result.tgz' };
+  const file = path.join(dir, 'latest.json');
+  const status = () => verificationStatus(repo, 'synthetic', 'spec', { digest: 'runtime' }, 'candidate');
+  writeFileSync(path.join(repo, 'result.tgz'), data);
+  writeFileSync(file, JSON.stringify(row));
+  assert.equal(status().status, 'checked');
+  assert.equal(status().application_verified, false);
+  rmSync(path.join(repo, 'result.tgz'));
+  assert.equal(status().status, 'blocked');
+  writeFileSync(path.join(repo, 'result.tgz'), data);
+  writeFileSync(file, JSON.stringify({ ...row, cloud_identity: { ...expected, input_sha256: 'f'.repeat(64) } }));
+  assert.equal(status().status, 'blocked');
+});
+
+test('cloud-only packaging uses no Docker/Harbor and strips transport consent from the archive', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-package-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const task = path.join(root, 'task'), kit = path.join(root, 'kit'), output = path.join(root, 'input.tgz');
+  mkdirSync(task); mkdirSync(kit);
+  writeFileSync(path.join(task, 'task.toml'), 'version = "1.0"\n');
+  writeFileSync(path.join(kit, 'adapter.py'), 'print("synthetic")\n');
+  const [command, ...args] = cloudPackageCall(task, kit, output, { cloud: options('verify'), services: { gitlab: '127.0.0.2' } });
+  const result = JSON.parse(execFileSync(command, args, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } }));
+  assert.equal(result.input_sha256, createHash('sha256').update(readFileSync(output)).digest('hex'));
+  assert.ok(result.bytes > 0);
+});
+
+test('Python transport and persisted recovery use offline synthetic responses only', () => {
+  execFileSync('python3', ['-I', '-B', 'tests/hosted_job_synthetic.py'], { stdio: 'pipe' });
+});
+
+test('Client and Runner modules agree on synthetic packages, proofs, recovery and tombstones',
+  { skip: process.env.GENESIS_EDD_SYNTHETIC_CLOUD_ROOT ? false : 'Separate Cloud checkout was not supplied for this optional cross-repository test.' }, () => {
+    execFileSync('python3', ['-I', '-B', 'tests/hosted_cloud_cross.py', process.env.GENESIS_EDD_SYNTHETIC_CLOUD_ROOT], { stdio: 'pipe' });
+  });
+
+test('Cloud CLI packs all modes offline and refuses changed or unapproved upload bytes', (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-cli-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  for (const subdir of ['task', 'kit']) mkdirSync(path.join(repo, subdir));
+  writeFileSync(path.join(repo, 'task', 'task.toml'), 'version = "1.0"');
+  writeFileSync(path.join(repo, 'kit', 'adapter.py'), '# synthetic');
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [new URL('../bin/genesis-edd.js', import.meta.url).pathname,
+      'cloud', ...args, '--repo', repo], { encoding: 'utf8' });
+    return JSON.parse(result.stdout || result.stderr);
+  };
+  for (const mode of ['verify', 'check', 'eval']) {
+    const args = ['pack', '--mode', mode, '--task', 'task', '--kit', 'kit'];
+    if (mode !== 'eval') assert.equal(run(...args, '--agent', 'nop').code, 'unsupported_cloud_configuration');
+    else assert.equal(run(...args).code, 'agent_required');
+    const packed = run(...args, ...(mode === 'eval' ? ['--agent', 'nop'] : []));
+    assert.equal(packed.status, 'packed');
+    t.after(() => rmSync(packed.state, { recursive: true, force: true }));
+    const archive = path.join(packed.state, 'input.tgz');
+    assert.equal(packed.input_sha256, checksum(readFileSync(archive)));
+    assert.equal(run('submit', '--state', packed.state).code, 'upload_not_authorized');
+    assert.equal(run('resume', '--state', packed.state).code, 'known_job_required');
+    writeFileSync(archive, 'changed');
+    assert.equal(run('submit', '--state', packed.state, '--approve-sha256', packed.input_sha256).code, 'input_identity_invalid');
+  }
+});

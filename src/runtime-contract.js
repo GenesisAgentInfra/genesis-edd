@@ -2,6 +2,7 @@
 // environment, network, clock or execution of the commands being described.
 import { createHash } from 'node:crypto';
 import semver from 'semver';
+import { publicServiceBinding, validServiceBinding } from './catalog-metadata.js';
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (s) => typeof s === 'string' && s.trim() && !/[\x00-\x1f]/.test(s);
@@ -10,6 +11,8 @@ const envName = (s) => typeof s === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(
 // Generated bindings must not change how the recorder, shell or runner loads code.
 const safeBinding = (s) => envName(s) && !/^(?:PATH$|HOME$|USER$|ENV$|BASH_ENV$|SHELLOPTS$|IFS$|DISPLAY$|LD_|DYLD_|PYTHON|GENESIS_|COMPOSE_|DOCKER_|HARBOR_|CONTEXT_DIR$|MAIN_IMAGE_NAME$|NODE_OPTIONS$|NODE_PATH$|__proto__$)/i.test(s);
 const revision = (s) => typeof s === 'string' && /^sha256:[a-f0-9]{64}$/.test(s);
+const capabilitySha = (s) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const serviceVersion = (s) => typeof s === 'string' && /^[\x21-\x7e]{1,256}$/.test(s);
 const managers = ['npm', 'pnpm', 'yarn'];
 const locks = { 'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm', 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn' };
 export const lockFiles = Object.keys(locks);
@@ -59,11 +62,15 @@ export function validateDeclaration(value) {
     if (!Array.isArray(value.services)) invalid('services', 'expected a list of service declarations');
     for (const [index, service] of value.services.entries()) {
       const field = `services.${index}`;
-      fields(service, field, ['id', 'bindings', 'revision', 'version', 'capabilityDigest']);
+      fields(service, field, ['id', 'bindings', 'revision', 'version', 'capabilityDigest', 'service_version', 'capability_sha256', 'routes_sha256', 'kind']);
       if (typeof service.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(service.id) || service.id === 'main') invalid(`${field}.id`, 'expected a catalog service id');
       if ('revision' in service && !revision(service.revision)) invalid(`${field}.revision`, 'expected a sha256 digest');
       if ('version' in service && !revision(service.version)) invalid(`${field}.version`, 'expected a sha256 digest');
       if ('capabilityDigest' in service && !revision(service.capabilityDigest)) invalid(`${field}.capabilityDigest`, 'expected a sha256 digest');
+      if ('service_version' in service && !serviceVersion(service.service_version)) invalid(`${field}.service_version`, 'expected an opaque service capability version');
+      if ('capability_sha256' in service && !capabilitySha(service.capability_sha256)) invalid(`${field}.capability_sha256`, 'expected a lowercase sha256 digest');
+      if ('routes_sha256' in service && !capabilitySha(service.routes_sha256)) invalid(`${field}.routes_sha256`, 'expected a lowercase sha256 digest');
+      if ('kind' in service && !['native', 'twin', 'vm', 'kit'].includes(service.kind)) invalid(`${field}.kind`, 'expected a public catalog kind');
       if ('bindings' in service) {
         fields(service.bindings, `${field}.bindings`, ['baseUrl', 'token']);
         if (!Object.values(service.bindings).every(safeBinding)) invalid(`${field}.bindings`, 'use application variable names only, not URLs or credentials');
@@ -204,27 +211,39 @@ function resolveServices(services, catalog, missing, conflicts) {
     const field = `services.${index}`;
     if (ids.has(id)) conflicts.push({ field, message: `Declare ${id} only once.` });
     ids.add(id);
-    const entry = [1, 2].includes(catalog?.schemaVersion) && Object.hasOwn(catalog.services ?? {}, id) && catalog.services[id];
+    const entry = [1, 2, 3].includes(catalog?.schemaVersion) && Object.hasOwn(catalog.services ?? {}, id) && catalog.services[id];
+    const cloud = catalog?.schemaVersion === 3;
     const pinned = catalog?.schemaVersion === 2 || entry?.version !== undefined || entry?.capabilityDigest !== undefined;
-    if (!entry || entry.id !== id || !revision(entry.revision) || (pinned && (!revision(entry.version) || !revision(entry.capabilityDigest)))) {
-      missing.push({ field: `${field}.id`, message: `No catalog entry for ${id}. Check the service id and the available mocks.` });
+    if (!entry || entry.id !== id || (cloud ? catalog.source?.provider === 'custom' || !validServiceBinding(publicServiceBinding(entry)) :
+        !revision(entry.revision) || (pinned && (!revision(entry.version) || !revision(entry.capabilityDigest))))) {
+      missing.push({ field: `${field}.id`, message: `No complete catalog entry for ${id}. Check the service id and the available capabilities.` });
       return service;
     }
     if (service.revision && service.revision !== entry.revision) conflicts.push({ field: `${field}.revision`, message: `The ${id} provider revision is unavailable.` });
     if (service.version && service.version !== entry.version) conflicts.push({ field: `${field}.version`, message: `The ${id} service version is unavailable.` });
     if (service.capabilityDigest && service.capabilityDigest !== entry.capabilityDigest) conflicts.push({ field: `${field}.capabilityDigest`, message: `The ${id} capability contract changed.` });
+    if (service.service_version && service.service_version !== entry.service_version) conflicts.push({ field: `${field}.service_version`, message: `The ${id} service capability version changed.` });
+    if (service.capability_sha256 && service.capability_sha256 !== entry.capability_sha256) conflicts.push({ field: `${field}.capability_sha256`, message: `The ${id} capability digest changed.` });
+    for (const key of ['kind', 'routes_sha256']) {
+      if (service[key] && service[key] !== entry[key]) conflicts.push({ field: `${field}.${key}`, message: `The ${id} ${key} binding changed.` });
+    }
     if (entry.loopback && loopback) conflicts.push({ field, message: `${loopback} and ${id} cannot share the loopback port.` });
     if (entry.loopback) loopback = id;
     const bindings = {};
     for (const key of ['baseUrl', 'token']) {
       const variable = service.bindings?.[key] ?? entry.bindings?.[key];
       const at = `${field}.bindings.${key}`;
-      if (!safeBinding(variable)) invalid(at, 'expected an application variable name');
+      if (!safeBinding(variable)) {
+        if (cloud && variable === undefined) { missing.push({ field: at, message: `Declare the application variable for ${id}.${key}.` }); continue; }
+        invalid(at, 'expected an application variable name');
+      }
       if (variables.has(variable)) conflicts.push({ field: at, message: `${variable} already binds ${variables.get(variable)}.` });
       variables.set(variable, `${id}.${key}`);
       bindings[key] = variable;
     }
-    return { id, bindings, revision: entry.revision, ...(entry.version ? { version: entry.version } : {}), ...(entry.capabilityDigest ? { capabilityDigest: entry.capabilityDigest } : {}) };
+    return { id, bindings, ...(entry.revision ? { revision: entry.revision } : {}), ...(entry.version ? { version: entry.version } : {}), ...(entry.capabilityDigest ? { capabilityDigest: entry.capabilityDigest } : {}),
+      ...(entry.kind ? { kind: entry.kind } : {}), ...(entry.service_version ? { service_version: entry.service_version } : {}),
+      ...(entry.capability_sha256 ? { capability_sha256: entry.capability_sha256 } : {}), ...(entry.routes_sha256 ? { routes_sha256: entry.routes_sha256 } : {}) };
   }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 

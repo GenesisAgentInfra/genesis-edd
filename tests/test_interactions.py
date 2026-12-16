@@ -317,6 +317,15 @@ class Interactions(unittest.TestCase):
 
 
 class Timing(unittest.TestCase):
+    def test_vm_proxy_observations_do_not_require_a_dispatch_timestamp(self):
+        from checks import behavior_log
+        for extra in ({"provider_time": at(9)}, {"dispatched_at": at(2)}, {},
+                      {"provider_time": at(9), "dispatched_at": at(2)}):
+            data = {"services": {"mail": {"ledger": [{"time": at(3), **extra}]}}, "replies": []}
+            row = behavior_log(data)["services"]["mail"][0]
+            self.assertEqual(row["time"], at(3))
+            self.assertEqual({k: row[k] for k in ("provider_time", "dispatched_at") if k in row}, extra)
+
     def test_response_on_vm_clock_preserves_server_time_and_denies_ambiguous_matches(self):
         from checks import timed_ledger, judge_effect, Unknown
         row = dict(method="POST", path="/books", status=201, time=at(6))
