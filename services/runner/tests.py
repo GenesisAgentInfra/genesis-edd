@@ -196,6 +196,63 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse(server.authorized(stamp+'.'+'a'*64))
         self.assertFalse(server.authorized(''))
 
+    @patch.dict(os.environ,{'RUNNER_SIGNING_KEY':'k'*64})
+    def test_self_service_ticket_is_expiring_and_bound_to_github_user(self):
+        token, expiry = server.issue_user_ticket(123456)
+        self.assertEqual(expiry, int(token.split('.', 1)[0]))
+        self.assertTrue(server.authorized(token))
+        self.assertEqual(server.principal(token), 'github:123456')
+        self.assertEqual(server.ticket_parts(token)[1], '123456')
+        parts = token.split('.')
+        parts[1] = '654321'
+        self.assertFalse(server.authorized('.'.join(parts)))
+
+    @patch.dict(os.environ,{'GITHUB_OAUTH_CLIENT_ID':'Iv1.example123','GITHUB_OAUTH_CLIENT_SECRET':'client-secret-for-test'})
+    def test_github_token_exchange_uses_app_credentials_and_returns_only_identity(self):
+        payload = json.dumps({
+            'app': {'client_id':'Iv1.example123'},
+            'scopes':['read:user'],
+            'user': {'id':123456,'login':'sample-user'},
+        }).encode()
+        captured = {}
+
+        class Response:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): return None
+            def read(self, maximum): return payload
+
+        class Opener:
+            def open(self, request, timeout):
+                captured['request'] = request
+                captured['timeout'] = timeout
+                return Response()
+
+        with patch.object(server,'build_opener',return_value=Opener()):
+            self.assertEqual(server.github_user('gho_synthetic_test_token_1234567890'), (123456,'sample-user'))
+        request = captured['request']
+        self.assertEqual(request.full_url, 'https://api.github.com/applications/Iv1.example123/token')
+        self.assertEqual(json.loads(request.data), {'access_token':'gho_synthetic_test_token_1234567890'})
+        self.assertEqual(captured['timeout'], 8)
+        self.assertNotIn('gho_synthetic_test_token_1234567890', request.full_url)
+
+    def test_github_token_exchange_rejects_missing_configuration_and_excess_scopes(self):
+        with patch.dict(os.environ,{},clear=True), patch.object(server,'build_opener') as opener:
+            self.assertIsNone(server.github_user('gho_synthetic_test_token_1234567890'))
+            opener.assert_not_called()
+        with patch.dict(os.environ,{'GITHUB_OAUTH_CLIENT_ID':'Iv1.example123','GITHUB_OAUTH_CLIENT_SECRET':'client-secret-for-test'}):
+            class Response:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *args): return None
+                def read(self, maximum):
+                    return json.dumps({'app':{'client_id':'Iv1.example123'},'scopes':['repo'],
+                                       'user':{'id':123456,'login':'sample-user'}}).encode()
+            class Opener:
+                def open(self, request, timeout): return Response()
+            with patch.object(server,'build_opener',return_value=Opener()):
+                self.assertIsNone(server.github_user('gho_synthetic_test_token_1234567890'))
+
     def test_reserved_sandbox_is_private_single_use_and_time_limited(self):
         import reserve
         from datetime import datetime, timezone, timedelta

@@ -16,6 +16,15 @@ const json = (file) => {
   return JSON.parse(readFileSync(file, 'utf8'));
 };
 
+function login(url) {
+  const result = spawnSync('python3', ['-I', client, '--cloud-login', url ?? ''], {
+    cwd: process.cwd(), stdio: 'inherit', timeout: 20 * 60_000,
+  });
+  if (result.error?.code === 'ENOENT') throw cloudBlocked('python_missing');
+  if (result.error?.code === 'ETIMEDOUT') throw cloudBlocked('client_deadline');
+  if (result.status !== 0) process.exitCode = result.status ?? 1;
+}
+
 function call([command, ...args], cwd) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 20 * 60_000, maxBuffer: 1024 * 1024 });
   if (result.error?.code === 'ENOENT') throw cloudBlocked('python_missing');
@@ -29,7 +38,12 @@ function call([command, ...args], cwd) {
 // Package preview runs offline. Only submit can send the approved bytes.
 export function cloudMain(argv) {
   const [action] = argv;
-  if (!['pack', 'submit', 'resume'].includes(action)) throw new Error('cloud takes pack, submit or resume.');
+  if (['login', 'status', 'logout'].includes(action)) {
+    const { values } = parseArgs({ args: argv.slice(1), options: action === 'login' ? { url: text } : {}, strict: true });
+    if (action === 'login') return login(values.url);
+    return call(['python3', '-I', client, action === 'status' ? '--cloud-status' : '--cloud-logout'], process.cwd());
+  }
+  if (!['pack', 'submit', 'resume'].includes(action)) throw new Error('cloud takes login, status, logout, pack, submit or resume.');
   const { values } = parseArgs({ args: argv.slice(1), options: { repo: text, ...(action === 'pack'
     ? { mode: text, task: text, kit: text, request: text, agent: text, model: text, 'twin-sidecar': { type: 'boolean' } }
     : { state: text, ...(action === 'submit' ? { 'approve-sha256': text } : {}) }) }, strict: true });

@@ -144,7 +144,7 @@ Use this when the requirement permits a frozen source and the application can us
 
 ### Find an existing snapshot first
 
-The local cache defaults to `~/.cache/genesis-edd/web-replay`. Each entry is immutable and named by its SHA-256. Pass `--cache DIR` to use a separate directory. Use the exact approved origin and digest and inspect all required paths. Use a configured Genesis run ticket for an operator-approved shared snapshot. The private registry does not receive the case, arbitrary URLs or personal snapshots. A local hit makes no network call.
+The local cache defaults to `~/.cache/genesis-edd/web-replay`. Each entry is immutable and named by its SHA-256. Pass `--cache DIR` to use a separate directory. Use the exact approved origin and digest and inspect all required paths. Use an authenticated Genesis Cloud session for an operator-approved shared snapshot. The private registry does not receive the case, arbitrary URLs or personal snapshots. A local hit makes no network call.
 
 ```sh
 edd replay find --origin https://docs.example --path /help --path '/guide?topic=storage'

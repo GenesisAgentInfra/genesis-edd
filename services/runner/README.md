@@ -1,8 +1,6 @@
 # Hosted Genesis runner
 
-Run sealed EDD packages with Harbor on disposable InstaBox VMs. The operator
-supplies the machine account. Each client receives an expiring Genesis ticket
-and the trusted HTTPS origin. See the [run commands](../../skills/run-eval/references/runs.md#instabox).
+Run sealed EDD packages with Harbor on disposable InstaBox VMs. The operator supplies the machine account. EDD users sign in through GitHub device authorization and exchange that identity for a one-hour, user-bound Genesis ticket. Existing operator-issued tickets remain compatible. See the [run commands](../../skills/run-eval/references/runs.md#instabox).
 
 ## Read-only Web Replay
 
@@ -23,6 +21,7 @@ public HTTPS domain pointing to port 8080. Keep Twins and its database
 private. Configure the following variables through the platform secret store.
 
 - `RUNNER_ORIGIN` is the public HTTPS origin without a trailing slash.
+- `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` belong to a GitHub OAuth App with Device Flow enabled. Keep the secret in Railway only. The client ID is exposed by the public auth config endpoint. Device Flow does not need a callback URL.
 - `RUNNER_SIGNING_KEY` is an independent high-entropy secret of at least 32 bytes.
 - `INSTABOX_API_KEY` needs machine read, write and delete access. Prefer a
   dedicated workspace. Rotate before expiry.
@@ -37,10 +36,7 @@ the signing key. Rotating it invalidates all outstanding tickets.
 
 ## Scope and limits
 
-Grant tickets to trusted testers only. A ticket authorizes arbitrary code
-inside a fresh VM. The controller accepts one active job and eight starts
-per rolling hour per process. State and limits are in memory. A restart
-drops pending results. This deployment is intended for a single replica.
+GitHub sign-in is self-service; no operator invitation is required. A ticket authorizes arbitrary code inside a fresh VM. The current default allows two starts per GitHub account per rolling hour and eight starts total per runner process per rolling hour; one job can be active at a time. These limits protect the shared machine account. GitHub token checks are also capped at 30 per rolling minute per runner process. State and limits are in memory on the single replica; a restart drops pending results. This deployment is intended for one replica.
 The upload limit is 32 MiB compressed. One attempt can return up to 127 MiB
 of logs and recording data in a 128 MiB archive. The client verifies the archive
 against the controller receipt and the requested MP4 against the VM receipt.

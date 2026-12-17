@@ -1,4 +1,5 @@
 """Single-replica private-job runner. The only public listener is this authenticated API."""
+import base64
 import collections
 import hashlib
 import hmac
@@ -14,6 +15,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.request import Request as URLRequest, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
 from session import Session
 from reserve import purge_expired
 
@@ -22,16 +25,94 @@ RESULT_LIMIT = 128 << 20
 JOBS = {}
 LOCK = threading.Lock()
 STARTS = collections.deque()
+STARTS_BY_USER = {}
+AUTH_CHECKS = collections.deque()
 HOME = Path(__file__).resolve().parent
+
+
+def ticket_parts(token):
+    if not isinstance(token, str):
+        return None
+    parts = token.split('.')
+    if (len(parts) == 3 and re.fullmatch(r'[0-9]{10}', parts[0])
+            and re.fullmatch(r'[a-f0-9]{32}', parts[1])
+            and re.fullmatch(r'[a-f0-9]{64}', parts[2])):
+        return parts[0], None, parts[1], parts[2]
+    if (len(parts) == 4 and re.fullmatch(r'[0-9]{10}', parts[0])
+            and re.fullmatch(r'[1-9][0-9]{0,19}', parts[1])
+            and re.fullmatch(r'[a-f0-9]{32}', parts[2])
+            and re.fullmatch(r'[a-f0-9]{64}', parts[3])):
+        return parts[0], parts[1], parts[2], parts[3]
+    return None
 
 
 def authorized(token):
     key = os.environ.get('RUNNER_SIGNING_KEY', '')
-    if len(key) < 32 or not re.fullmatch(r'[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}', token):
+    parts = ticket_parts(token)
+    if len(key) < 32 or parts is None:
         return False
-    stamp, digest = token.rsplit('.', 1)
-    expected = hmac.new(key.encode(),stamp.encode(),hashlib.sha256).hexdigest()
-    return int(stamp.split('.')[0]) > time.time() and hmac.compare_digest(expected,digest)
+    stamp, user_id, nonce, digest = parts
+    body = '.'.join((stamp, nonce) if user_id is None else (stamp, user_id, nonce))
+    expected = hmac.new(key.encode(), body.encode(), hashlib.sha256).hexdigest()
+    return int(stamp) > time.time() and hmac.compare_digest(expected, digest)
+
+
+def principal(token):
+    parts = ticket_parts(token)
+    if parts and parts[1] is not None:
+        return 'github:' + parts[1]
+    return 'ticket:' + hashlib.sha256(token.encode()).hexdigest()
+
+
+def issue_user_ticket(user_id):
+    expiry = int(time.time()) + 3600
+    nonce = secrets.token_hex(16)
+    body = f'{expiry}.{user_id}.{nonce}'
+    signature = hmac.new(os.environ['RUNNER_SIGNING_KEY'].encode(), body.encode(), hashlib.sha256).hexdigest()
+    return body + '.' + signature, expiry
+
+
+def github_user(token):
+    client_id = os.environ.get('GITHUB_OAUTH_CLIENT_ID', '')
+    client_secret = os.environ.get('GITHUB_OAUTH_CLIENT_SECRET', '')
+    if (not isinstance(token, str) or not 20 <= len(token) <= 256
+            or not re.fullmatch(r'[A-Za-z0-9_]+', token)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.]{6,62}[A-Za-z0-9]', client_id) or len(client_secret) < 16):
+        return None
+    credentials = base64.b64encode((client_id + ':' + client_secret).encode()).decode('ascii')
+    req = URLRequest('https://api.github.com/applications/' + client_id + '/token',
+        data=json.dumps({'access_token':token}).encode(), headers={
+            'Accept': 'application/vnd.github+json', 'Authorization': 'Basic ' + credentials,
+            'Content-Type': 'application/json', 'User-Agent': 'Genesis-EDD-Cloud',
+            'X-GitHub-Api-Version': '2022-11-28',
+        }, method='POST')
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+    try:
+        with build_opener(NoRedirect).open(req, timeout=8) as response:
+            if response.status != 200:
+                return None
+            data = response.read(8193)
+        if len(data) > 8192:
+            return None
+        result = json.loads(data)
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return None
+    app = result.get('app') if isinstance(result, dict) else None
+    if not isinstance(app, dict) or app.get('client_id') != client_id:
+        return None
+    scopes = result.get('scopes')
+    user = result.get('user')
+    if (not isinstance(scopes, list) or any(not isinstance(scope, str) for scope in scopes)
+            or not set(scopes).issubset({'read:user'}) or 'read:user' not in scopes
+            or not isinstance(user, dict)):
+        return None
+    user_id, login = user.get('id'), user.get('login')
+    if (type(user_id) is not int or not 1 <= user_id <= 2**63-1
+            or not isinstance(login, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,39}', login)):
+        return None
+    return user_id, login
 
 
 def ib(*args, payload=None, timeout=90):
@@ -263,6 +344,11 @@ def prune():
                 del JOBS[k]
         while STARTS and time.monotonic()-STARTS[0]>3600:
             STARTS.popleft()
+        for user, starts in list(STARTS_BY_USER.items()):
+            while starts and time.monotonic()-starts[0]>3600:
+                starts.popleft()
+            if not starts:
+                del STARTS_BY_USER[user]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -296,6 +382,34 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         if self.path=='/healthz' and self.command=='GET':
             return self.reply(200,{'status':'ok','protocol':1,'harbor':'0.27.0'})
+        if self.path == '/v1/auth/config' and self.command == 'GET':
+            client_id = os.environ.get('GITHUB_OAUTH_CLIENT_ID', '')
+            if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.]{6,62}[A-Za-z0-9]', client_id)
+                    or len(os.environ.get('GITHUB_OAUTH_CLIENT_SECRET', '')) < 16):
+                return self.reply(200, {'status':'unavailable'})
+            return self.reply(200, {'status':'available', 'github_client_id':client_id, 'expires_in':3600})
+        if self.path == '/v1/auth/exchange' and self.command == 'POST':
+            if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.]{6,62}[A-Za-z0-9]', os.environ.get('GITHUB_OAUTH_CLIENT_ID', ''))
+                    or len(os.environ.get('GITHUB_OAUTH_CLIENT_SECRET', '')) < 16):
+                return self.reply(503, {'error':'Authentication unavailable'})
+            try:
+                body = json.loads(self.body(8192))
+            except (ValueError, json.JSONDecodeError):
+                return self.reply(400, {'error':'Invalid authentication request'})
+            if not isinstance(body, dict) or set(body) != {'github_token'}:
+                return self.reply(400, {'error':'Invalid authentication request'})
+            with LOCK:
+                now = time.monotonic()
+                while AUTH_CHECKS and now - AUTH_CHECKS[0] > 60:
+                    AUTH_CHECKS.popleft()
+                if len(AUTH_CHECKS) >= 30:
+                    return self.reply(429, {'error':'Authentication rate limit reached'})
+                AUTH_CHECKS.append(now)
+            user = github_user(body['github_token'])
+            if user is None:
+                return self.reply(401, {'error':'GitHub authorization is invalid'})
+            ticket, expiry = issue_user_ticket(user[0])
+            return self.reply(200, {'ticket':ticket, 'expires_at':expiry, 'login':user[1]})
         value = self.headers.get('Authorization','')
         token = value[7:] if value.startswith('Bearer ') and value.isascii() else ''
         match = re.fullmatch(r'/v1/jobs/([0-9a-f]{32})(/twins|/result|/screen)?',self.path)
@@ -331,12 +445,16 @@ class Handler(BaseHTTPRequestHandler):
             if not data.startswith(b'\x1f\x8b'):
                 return self.reply(400,{'error':'Expected a compressed job'})
             prune()
+            owner = principal(token)
             with LOCK:
-                if any(j.done is None for j in JOBS.values()) or len(STARTS)>=8:
+                starts = STARTS_BY_USER.setdefault(owner, collections.deque())
+                if any(j.done is None for j in JOBS.values()) or len(STARTS)>=8 or len(starts)>=2:
                     return self.reply(429,{'error':'Runner busy or hourly limit reached'})
                 job = Job(token)
                 JOBS[job.id] = job
-                STARTS.append(time.monotonic())
+                now = time.monotonic()
+                STARTS.append(now)
+                starts.append(now)
             try:
                 if browser_job:
                     job.browser = access.bind(owner, job.id, origins[0])

@@ -31,3 +31,5 @@ jobs:
       - run: python tests/run_integration.py
         env:
           DATABASE_URL: postgresql://postgres:local-ci-only@127.0.0.1:5432/postgres
+      - run: python tests.py
+        working-directory: services/runner
