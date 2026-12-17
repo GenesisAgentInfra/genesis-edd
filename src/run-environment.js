@@ -3,7 +3,7 @@
 export function runEnvironmentChoice(command) {
   const options = [
     { env: 'docker', label: 'Run locally', description: 'Use Docker and Harbor on this machine.' },
-    { env: 'instabox', label: 'Run in the cloud', description: 'Send the sealed task and build inputs to the Genesis runner on a disposable InstaBox VM. Requires a Genesis run ticket.' },
+    { env: 'instabox', label: 'Run in the cloud', description: 'Send the sealed task and build inputs to the Genesis runner on a disposable InstaBox VM. Sign in with `edd cloud login` first.' },
   ].map((item) => command ? { ...item, command: [...command, '--env', item.env],
     ...(item.env === 'instabox' && command.includes('--affected') ? { unavailable: '--affected requires local Docker. A full hosted run requires a change of scope.' } : {}) } : item);
   return { decision: 'run_environment', by: 'user', question: 'Where would you like to run this eval?', options };

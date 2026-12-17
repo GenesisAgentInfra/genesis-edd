@@ -79,17 +79,15 @@ affected pages. Never switch to local Docker without the user's explicit
 choice or substitute a simulated visit for a required live one.
 
 After reviewing and approving the upload, use `--env instabox` for a hosted run. The CLI submits one sealed package per
-attempt. The machine running the skill needs Python 3.10+ and a Genesis
-ticket. Set `GENESIS_EDD_RUNNER_URL` to the operator's trusted HTTPS origin
-and `GENESIS_EDD_RUNNER_TOKEN` to the ticket, or install the operator-issued
-JSON file at `~/.config/genesis-edd/runner.json` with mode 0600. Never put a
-ticket in the application repository. Check the staged build inputs and
+attempt. The machine running the skill needs Python 3.10+ and an authenticated Cloud session. Existing operator-issued tickets remain supported through `GENESIS_EDD_RUNNER_URL` and `GENESIS_EDD_RUNNER_TOKEN`, or `~/.config/genesis-edd/runner.json`; new users should use `edd cloud login`. Never put a ticket in the application repository. Check the staged build inputs and
 exclude secrets with `.dockerignore` before sending a project to the cloud.
 
 ```sh
 edd workflow status <change> --env instabox --repo <app>
 edd run start <change> --env instabox --trial --result --jobs 1 --repo <app>
 ```
+
+Before the first hosted run, sign in with `edd cloud login`; use `edd cloud status` to check the saved account and `edd cloud logout` to remove it from this machine (the current one-hour ticket remains valid until it expires). If the Cloud origin is not preconfigured, pass it once with `edd cloud login --url https://<cloud-origin>` or set `GENESIS_EDD_CLOUD_URL`. Login opens GitHub device authorization and saves only a one-hour Genesis ticket in `~/.config/genesis-edd/runner.json` with owner-only permissions.
 
 The hosted runner starts Harbor 0.27.0 inside a fresh VM. It supports
 generated sealed tasks with a Python adapter and no host variables. For a
@@ -202,7 +200,7 @@ Keep passwords, cookies and sign-in codes off the command line and out of chat.
 
 1. Check `edd browser status --origin https://books.example`. A current
    `saved` profile can be checked again at run time. If the service is
-   `unavailable`, verify the runner, ticket and operator policy before retrying.
+   `unavailable`, verify your Cloud session and the runner policy before retrying.
 2. For `login_required`, with the owner's consent run
    `edd browser connect --origin https://books.example --consent`.
    Run it on the owner's computer. When `opened` is true, the default

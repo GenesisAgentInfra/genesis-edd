@@ -57,6 +57,7 @@ next is the caller's choice. Decisions that are the user's take --by NAME and
 --ref REF, which record who decided and where they said so.
 
 Cloud runner for a reviewed portable Harbor task
+  cloud login [--url HTTPS_ORIGIN] | cloud status | cloud logout
   cloud pack --mode verify|check|eval --task DIR --kit DIR [--request FILE] [--twin-sidecar] [--agent NAME] [--model NAME]
       Pack offline and show the input SHA-256 and private state directory.
   cloud submit --state DIR --approve-sha256 SHA256
@@ -202,7 +203,7 @@ Private test browser
 
 Eval packages
   eval catalog [--service NAME] [--cloud]
-      List project and shipped service capabilities. --cloud reads the ticketed runner catalog.
+      List project and shipped service capabilities. --cloud reads the authenticated runner catalog.
   eval design NAME [--draft] [--case-file FILE [--write]]
       Read the offline brief or check one journey design. --write saves design.json without granting access.
   replay capture --approved (--input FILE | --origin HTTPS_ORIGIN --path TARGET ...) [--cache DIR]
@@ -399,8 +400,8 @@ Runs
       Reuse the change selection or choose --env docker for local execution.
       With no selection a real run offers both choices and exits 2. Explicit
       --env instabox authorizes this upload to the Genesis runner. Inherited
-      Cloud or --env cloud needs --authorize-upload. Never falls back to Docker.
-      A Genesis ticket is required. --env daytona uploads the selected
+      Cloud execution requires \`edd cloud login\` and --authorize-upload. Never falls back to Docker.
+      --env daytona uploads the selected
       task and its build inputs to a fresh Daytona sandbox and requires
       harbor[daytona] and Daytona credentials. --affected needs local Docker.
       Each invocation writes one record
@@ -633,7 +634,7 @@ Committed with the change: the Spec folder with its handoffs and
 exports.jsonl, the packages, spec-drafts/, baseline-expectations.json,
 review.json, confirmed.json, reports/, accepted.json, direct.json and
 direct-accepted.json.
-Local Docker runs need Harbor 0.27.0 and Docker. InstaBox uses a Genesis ticket.
+Local Docker runs need Harbor 0.27.0 and Docker. InstaBox uses a Genesis Cloud session (edd cloud login).
 Genesis Map is a separate tool, installed beside Genesis EDD and optional.
 `;
 
@@ -868,7 +869,8 @@ export function main(given) {
     : given[0]?.startsWith('--repo=') ? [...given.slice(1), given[0]] : given;
   const result = dispatch(argv);
   const [command] = argv;
-  if (['map', 'init', 'prepare', 'inspect', 'catalog', 'intake', '--version'].includes(command) || process.exitCode) return result;
+  if (['map', 'init', 'prepare', 'inspect', 'catalog', 'intake', '--version'].includes(command)
+      || command === 'cloud' && ['login', 'status', 'logout'].includes(argv[1]) || process.exitCode) return result;
   if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
   if (result.must_show !== undefined && (result.must_show === null || typeof result.must_show !== 'object' || Array.isArray(result.must_show))) return result;
   const notice = takeMapNotice();

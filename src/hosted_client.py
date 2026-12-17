@@ -16,11 +16,13 @@ from http.client import IncompleteRead
 from pathlib import Path
 from socket import EAI_AGAIN, gaierror, timeout as SocketTimeout
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
 from urllib.error import HTTPError, URLError
 
 MAX = 32 << 20
 MAX_RESULT = 128 << 20
+GITHUB_DEVICE_URL = 'https://github.com/login/device/code'
+GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token'
 HERE = Path(__file__).resolve().parent
 INTERRUPTED = (ConnectionError,TimeoutError,SocketTimeout,IncompleteRead)
 
@@ -46,15 +48,168 @@ def access():
     return cfg['url'],cfg['ticket']
 
 
+def valid_origin(origin):
+    if (not isinstance(origin, str)
+            or not re.fullmatch(r'https://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?', origin)):
+        raise ValueError('Expected a trusted HTTPS origin')
+    parsed = urlsplit(origin)
+    if not parsed.hostname or parsed.port == 0:
+        raise ValueError('Expected a trusted HTTPS origin')
+    return origin
+
+
+def cloud_origin(value=None):
+    origin = value or os.getenv('GENESIS_EDD_CLOUD_URL')
+    if not origin:
+        raise ValueError('Set GENESIS_EDD_CLOUD_URL or pass --url with the Genesis Cloud HTTPS origin')
+    return valid_origin(origin.rstrip('/'))
+
+
+def http_json(url, *, data=None, headers=None, timeout=15):
+    request_headers = {'Accept': 'application/json', 'User-Agent': 'Genesis-EDD'}
+    request_headers.update(headers or {})
+    raw = urlencode(data).encode() if data is not None else None
+    if raw is not None:
+        request_headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    req = Request(url, data=raw, headers=request_headers, method='POST' if raw is not None else 'GET')
+    try:
+        with build_opener(NoRedirect).open(req, timeout=timeout) as response:
+            if response.status != 200:
+                raise ValueError('Remote authentication request failed')
+            body = response.read(16385)
+    except (HTTPError, URLError, TimeoutError, SocketTimeout):
+        raise ValueError('Remote authentication request failed') from None
+    if len(body) > 16384:
+        raise ValueError('Remote authentication response too large')
+    try:
+        value = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError('Remote authentication response invalid') from None
+    if not isinstance(value, dict):
+        raise ValueError('Remote authentication response invalid')
+    return value
+
+
+def save_runner_profile(origin, ticket, login):
+    directory = Path.home()/'.config/genesis-edd'
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError('Cloud config directory is not owner-controlled')
+    os.chmod(directory, 0o700)
+    target = directory/'runner.json'
+    payload = json.dumps({'url': origin, 'ticket': ticket, 'login': login}, sort_keys=True) + '\n'
+    fd, temporary = tempfile.mkstemp(prefix='.runner-', dir=directory)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        os.chmod(target, 0o600)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def cloud_login(origin):
+    origin = cloud_origin(origin)
+    config = request('GET', '/v1/auth/config', runner=(origin, 'public'))
+    client_id = config.get('github_client_id') if isinstance(config, dict) else None
+    if (not isinstance(config, dict) or config.get('status') != 'available'
+            or not isinstance(client_id, str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.]{6,62}[A-Za-z0-9]', client_id)):
+        raise ValueError('Genesis Cloud self-service sign-in is not configured')
+    device = http_json(GITHUB_DEVICE_URL, data={'client_id': client_id, 'scope': 'read:user'})
+    device_code, user_code = device.get('device_code'), device.get('user_code')
+    verification_uri = device.get('verification_uri')
+    expires_in, interval = device.get('expires_in'), device.get('interval', 5)
+    if (not isinstance(device_code, str) or not isinstance(user_code, str)
+            or verification_uri != 'https://github.com/login/device'
+            or type(expires_in) is not int or not 30 <= expires_in <= 1800
+            or type(interval) is not int or not 1 <= interval <= 30):
+        raise ValueError('GitHub device authorization could not be started')
+    print('Open https://github.com/login/device and enter this one-time code:', file=sys.stderr)
+    print(user_code, file=sys.stderr, flush=True)
+    deadline = time.monotonic() + expires_in
+    token = None
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        result = http_json(GITHUB_TOKEN_URL, data={
+            'client_id': client_id,
+            'device_code': device_code,
+            'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+        })
+        if isinstance(result.get('access_token'), str):
+            token = result['access_token']
+            break
+        error = result.get('error')
+        if error == 'authorization_pending':
+            continue
+        if error == 'slow_down':
+            interval += 5
+            continue
+        if error in ('access_denied', 'expired_token'):
+            raise ValueError('GitHub device authorization was not completed')
+        raise ValueError('GitHub device authorization failed')
+    if token is None:
+        raise ValueError('GitHub device authorization expired')
+    session = request('POST', '/v1/auth/exchange', json.dumps({'github_token': token}).encode(),
+                      runner=(origin, 'public'), timeout=30)
+    if (not isinstance(session, dict) or not isinstance(session.get('ticket'), str)
+            or not re.fullmatch(r'[0-9]{10}\.[1-9][0-9]{0,19}\.[a-f0-9]{32}\.[a-f0-9]{64}', session['ticket'])
+            or not isinstance(session.get('login'), str)
+            or not re.fullmatch(r'[A-Za-z0-9-]{1,39}', session['login'])
+            or type(session.get('expires_at')) is not int
+            or session['expires_at'] != int(session['ticket'].split('.', 1)[0])
+            or not time.time() < session['expires_at'] <= time.time() + 3700):
+        raise ValueError('Genesis Cloud returned an invalid session')
+    save_runner_profile(origin, session['ticket'], session['login'])
+    return {'status': 'authenticated', 'login': session['login'], 'expires_at': session['expires_at']}
+
+
+def cloud_status():
+    try:
+        origin, ticket = access()
+        stamp = ticket.split('.', 1)[0]
+        expiry = int(stamp) if stamp.isdigit() else None
+        if expiry is not None and expiry <= time.time():
+            return {'status': 'expired', 'url': origin, 'expires_at': expiry}
+        try:
+            info = os.stat(Path.home()/'.config/genesis-edd/runner.json', follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('Use an owner-only runner configuration')
+            with os.fdopen(os.open(Path.home()/'.config/genesis-edd/runner.json', os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+                profile = json.load(stream)
+        except FileNotFoundError:
+            profile = {}
+        return {'status': 'authenticated', 'login': profile.get('login'), 'url': origin, 'expires_at': expiry}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return {'status': 'not_authenticated'}
+
+
+def cloud_logout():
+    if os.getenv('GENESIS_EDD_RUNNER_URL') or os.getenv('GENESIS_EDD_RUNNER_TOKEN'):
+        raise ValueError('Unset GENESIS_EDD_RUNNER_URL and GENESIS_EDD_RUNNER_TOKEN to log out this shell')
+    file = Path.home()/'.config/genesis-edd/runner.json'
+    try:
+        info = file.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError('Runner profile is not an owner-controlled file')
+        file.unlink()
+    except FileNotFoundError:
+        pass
+    return {'status': 'logged_out'}
+
+
 def request(method, path, body=None, *, screen=None, runner=None, timeout=60, metadata=None):
     origin, ticket = runner if runner is not None else access()
     # Both the API and the desktop must use the exact configured HTTPS
     # origin. Reject ambiguous authorities before either URL parser sees it.
-    if not re.fullmatch(r'https://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?', origin):
-        raise ValueError('Expected a trusted HTTPS origin')
-    url = urlsplit(origin)
-    if not url.hostname or url.port == 0:
-        raise ValueError('Expected a trusted HTTPS origin')
+    valid_origin(origin)
     headers = {'Authorization':'Bearer '+ticket.strip(), 'Content-Type':'application/gzip'}
     if metadata is not None:
         if method != 'POST' or path != '/v1/jobs':
@@ -64,7 +219,7 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
         if path != '/v1/browser/jobs' or method != 'POST':
             raise ValueError('Invalid screen request')
         headers.update({'X-Genesis-Browser-Origin':screen, 'X-Genesis-Screen-Consent':'yes'})
-    elif path.startswith('/v1/browser/') or path.endswith('/model-key'):
+    elif path.startswith(('/v1/browser/', '/v1/auth/')) or path.endswith('/model-key'):
         headers['Content-Type']='application/json'
     req = Request(origin+path,body,headers,method=method)
     limit = MAX_RESULT if path.endswith(('/result','/screen')) else MAX
@@ -72,7 +227,7 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
         limit = 512 << 10
     if path == '/v1/catalog':
         limit = 1 << 20
-    if path.startswith('/v1/browser/') or path.endswith('/model-key') or path=='/healthz':
+    if path.startswith(('/v1/browser/', '/v1/auth/')) or path.endswith('/model-key') or path=='/healthz':
         limit = 8192
     # Retry reads only. A lost POST reply may already have started a VM.
     attempts = 3 if method=='GET' and path.startswith('/v1/jobs/') else 1
@@ -1033,7 +1188,22 @@ def packed_job(target, manifest, *, resume=False, runner=None):
 
 
 if __name__=='__main__':
-    if len(sys.argv) == 4 and sys.argv[1] in ('--submit-packed', '--resume-packed'):
+    if len(sys.argv) == 3 and sys.argv[1] == '--cloud-login':
+        try:
+            print(json.dumps(cloud_login(sys.argv[2])))
+        except Exception as error:
+            detail = str(error) if isinstance(error, ValueError) else 'Cloud login failed'
+            print(json.dumps({'status':'blocked','code':'cloud_auth_failed','message':detail}))
+            sys.exit(1)
+    elif len(sys.argv) == 2 and sys.argv[1] == '--cloud-status':
+        print(json.dumps(cloud_status()))
+    elif len(sys.argv) == 2 and sys.argv[1] == '--cloud-logout':
+        try:
+            print(json.dumps(cloud_logout()))
+        except Exception:
+            print(json.dumps({'status':'blocked','code':'cloud_logout_failed'}))
+            sys.exit(1)
+    elif len(sys.argv) == 4 and sys.argv[1] in ('--submit-packed', '--resume-packed'):
         try:
             print(json.dumps(packed_job(Path(sys.argv[2]), json.loads(sys.argv[3]), resume=sys.argv[1] == '--resume-packed')))
         except (CloudJobBlocked, ValueError, OSError) as error:

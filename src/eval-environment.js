@@ -123,7 +123,7 @@ function browserGuide(kit, journey, needs, screen, env, profile) {
   if (profile.status === 'saved') return { ...scope, status: 'recheck_at_run', origin: screen,
     next: 'Get run-specific approval for --browser-origin. Verify the account again at run time and confirm the candidate used the approved screen and saw the required content.' };
   return { ...scope, status: 'unavailable',
-    next: 'Check the runner connection, owner ticket, private desktop and site policy with the operator.' };
+    next: 'Sign in with `edd cloud login`, then check the runner connection, private desktop and site policy.' };
 }
 
 // A named live origin is never a request to substitute a recorded page.
@@ -201,7 +201,7 @@ export function inspectEnvironment(repo, name, { env, draft = false, replay, ori
   const backend = env === 'instabox' ? preflight.cloud : preflight.local;
   const gaps = [...preflight.gaps, ...backend.gaps, ...frozen.gaps];
   if (env === 'instabox' && !['checked', 'blocked'].includes(backend.status)) {
-    gaps.push({ reason: 'Hosted catalog could not be checked. Verify the runner connection and ticket.' });
+    gaps.push({ reason: 'Hosted catalog could not be checked. Sign in with `edd cloud login` and verify the runner connection.' });
   }
   if (profile && profile.status !== 'saved') {
     gaps.push({ origin: screen, reason: profile.status === 'awaiting_owner' ? guide.next

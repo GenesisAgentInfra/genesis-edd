@@ -307,7 +307,7 @@ every allowed command with `blocked_by`, `needs` and `effect`.
 Use `edd eval catalog` to inspect project definitions and the shipped library.
 A project definition takes precedence. Select details with `--service <id>`.
 Add `--cloud` for a read-only GET against the configured runner. It uses
-the existing Genesis ticket and sends no application data. Missing access,
+the existing Genesis Cloud session and sends no application data. Missing access,
 an unavailable runner and an invalid catalog are separate from unsupported
 capabilities. Local discovery works offline without private repository access.
 A cloud provider still needs a compatible project or library definition.
