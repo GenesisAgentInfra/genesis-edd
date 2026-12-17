@@ -186,6 +186,42 @@ class HostedDownloadTests(unittest.TestCase):
         self.assertIn('result cleanup unverified: Genesis runner HTTP 503',output)
 
 
+class CloudLoginTests(unittest.TestCase):
+    @patch.dict(os.environ, {}, clear=True)
+    def test_default_cloud_and_trusted_overrides(self):
+        self.assertEqual(hosted_client.cloud_origin(), 'https://genesis-runner-production.up.railway.app')
+        os.environ['GENESIS_EDD_CLOUD_URL'] = 'https://team.example/'
+        self.assertEqual(hosted_client.cloud_origin(), 'https://team.example')
+        self.assertEqual(hosted_client.cloud_origin('https://custom.example'), 'https://custom.example')
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_device_exchange_stores_only_private_runner_profile(self):
+        expiry = int(time.time()) + 3600
+        ticket = f'{expiry}.12.' + 'a'*32 + '.' + 'b'*64
+        device = dict(device_code='synthetic', user_code='TEST-CODE', expires_in=60,
+                      verification_uri='https://github.com/login/device', interval=5)
+        with tempfile.TemporaryDirectory() as home, patch.object(Path, 'home', return_value=Path(home)), \
+                patch.object(sys, 'stderr', io.StringIO()), patch.object(time, 'sleep'), \
+                patch.object(hosted_client, 'http_json', side_effect=[device, {'error':'authorization_pending'},
+                    {'access_token':'synthetic-github', 'scope':'read:user'}]), \
+                patch.object(hosted_client, 'request', side_effect=[
+                    dict(status='available', github_client_id='testclient'),
+                    dict(ticket=ticket, login='demo', expires_at=expiry)]) as request:
+            self.assertEqual(hosted_client.cloud_status()['status'], 'not_authenticated')
+            result = hosted_client.cloud_login(None)
+            self.assertEqual(result, dict(status='authenticated', login='demo', expires_at=expiry))
+            self.assertEqual(request.call_args.args[:2], ('POST', '/v1/auth/exchange'))
+            profile = Path(home)/'.config/genesis-edd/runner.json'
+            self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(profile.read_text()), dict(url=hosted_client.DEFAULT_CLOUD_ORIGIN,
+                                                                  login='demo', ticket=ticket))
+            self.assertEqual(hosted_client.cloud_status()['login'], 'demo')
+            with patch.object(time, 'time', return_value=expiry):
+                self.assertEqual(hosted_client.cloud_status()['status'], 'expired')
+            hosted_client.cloud_logout()
+            self.assertFalse(profile.exists())
+
+
 class RunnerTests(unittest.TestCase):
     @patch.dict(os.environ,{'RUNNER_SIGNING_KEY':'k'*64})
     def test_access(self):

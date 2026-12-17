@@ -83,7 +83,7 @@ agent 会从两条路径里推荐一条，由你来选。
 | --- | --- | --- |
 | 适合 | 审阅者读得懂的小型确定性改动：规则、格式、错误处理 | 依赖外部环境或模型的行为，以及很多人长期改动的代码 |
 | 靠什么检查 | 项目自己的测试，由 CLI 运行 | 用一条完整的 happy path 验证首版候选或比较已有项目改动前后的结果 |
-| 你需要 | Git，以及一条能输出 JUnit XML 报告的测试命令 | Git。本地运行用 Docker 和 [Harbor](https://docs.harborframework.com)，云端运行用 Genesis 运行凭证 |
+| 你需要 | Git，以及一条能输出 JUnit XML 报告的测试命令 | Git。本地运行用 Docker 和 [Harbor](https://docs.harborframework.com)，云端运行先用 `genesis-edd cloud login` 登录 GitHub |
 
 走直接路径时，agent 实现改动，CLI 运行计划里列出的测试，然后由你接受或拒绝。测试在你的机器上运行，没有容器隔离，也没有网络隔离。
 
@@ -93,7 +93,7 @@ agent 会从两条路径里推荐一条，由你来选。
 
 **不初始化 EDD 也能接入。** 使用 `genesis-edd intake request.json --repo <父目录>` 解析运行配置，默认不写文件、不启动应用。参见[请求格式和本地 Docker 运行方式](skills/agent-spec/references/prepare.md#run-a-standalone-request)。只有显式启用[托管 Agent](skills/agent-spec/references/prepare.md#optional-managed-agent) 才会请求配置的模型端点。
 
-**同一个改动只需选择一次环境。** `--env instabox`（别名 `cloud`）选择[云端运行服务](skills/run-eval/references/runs.md#instabox)，需要 Genesis 运行凭证。`--env docker` 切换到本地，需要启动 Docker 并用 `uv tool install harbor==0.27.0` 安装 Harbor。`prepare <change>`、`eval environment`、`run verify`、`eval check` 和 `run start` 可以保存选择。`workflow status --env` 只预览，不改选择。云端失败不会自动改用本地。
+**同一个改动只需选择一次环境。** `--env instabox`（别名 `cloud`）选择[云端运行服务](skills/run-eval/references/runs.md#instabox)。首次运行前执行 `genesis-edd cloud login`，按照终端提示在 GitHub 确认设备码。登录有效期一小时，用 `genesis-edd cloud status` 查看本机会话，`genesis-edd cloud logout` 删除本机凭证。`--env docker` 切换到本地，需要启动 Docker 并用 `uv tool install harbor==0.27.0` 安装 Harbor。`prepare <change>`、`eval environment`、`run verify`、`eval check` 和 `run start` 可以保存选择。`workflow status --env` 只预览，不改选择。云端失败不会自动改用本地。
 
 **每次上传需单独授权。** 核对文件后，云端 `run verify` 和 `eval check` 都要加 `--authorize-upload`。例如，选好云端后用 `genesis-edd eval check <change> --authorize-upload` 验证评测包。本地证明不能替代云端证明。继承云端选择的 `run start` 也需要 `--authorize-upload`；显式执行 `run start <change> --env instabox` 仍表示授权本次上传。尚未选择环境时，`run start` 只列出选项，不启动评测。
 

@@ -21,6 +21,7 @@ from urllib.error import HTTPError, URLError
 
 MAX = 32 << 20
 MAX_RESULT = 128 << 20
+DEFAULT_CLOUD_ORIGIN = 'https://genesis-runner-production.up.railway.app'
 GITHUB_DEVICE_URL = 'https://github.com/login/device/code'
 GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token'
 HERE = Path(__file__).resolve().parent
@@ -59,9 +60,7 @@ def valid_origin(origin):
 
 
 def cloud_origin(value=None):
-    origin = value or os.getenv('GENESIS_EDD_CLOUD_URL')
-    if not origin:
-        raise ValueError('Set GENESIS_EDD_CLOUD_URL or pass --url with the Genesis Cloud HTTPS origin')
+    origin = value or os.getenv('GENESIS_EDD_CLOUD_URL') or DEFAULT_CLOUD_ORIGIN
     return valid_origin(origin.rstrip('/'))
 
 
@@ -116,6 +115,8 @@ def save_runner_profile(origin, ticket, login):
 
 
 def cloud_login(origin):
+    if os.getenv('GENESIS_EDD_RUNNER_URL') or os.getenv('GENESIS_EDD_RUNNER_TOKEN'):
+        raise ValueError('Unset GENESIS_EDD_RUNNER_URL and GENESIS_EDD_RUNNER_TOKEN before signing in')
     origin = cloud_origin(origin)
     config = request('GET', '/v1/auth/config', runner=(origin, 'public'))
     client_id = config.get('github_client_id') if isinstance(config, dict) else None
@@ -132,6 +133,7 @@ def cloud_login(origin):
             or type(expires_in) is not int or not 30 <= expires_in <= 1800
             or type(interval) is not int or not 1 <= interval <= 30):
         raise ValueError('GitHub device authorization could not be started')
+    print('Signing in to ' + origin, file=sys.stderr)
     print('Open https://github.com/login/device and enter this one-time code:', file=sys.stderr)
     print(user_code, file=sys.stderr, flush=True)
     deadline = time.monotonic() + expires_in
@@ -144,6 +146,8 @@ def cloud_login(origin):
             'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
         })
         if isinstance(result.get('access_token'), str):
+            if result.get('scope') != 'read:user':
+                raise ValueError('GitHub returned unexpected permissions')
             token = result['access_token']
             break
         error = result.get('error')
@@ -174,10 +178,15 @@ def cloud_login(origin):
 def cloud_status():
     try:
         origin, ticket = access()
+        valid_origin(origin)
+        if not isinstance(ticket, str) or not ticket.strip():
+            return {'status': 'not_authenticated'}
         stamp = ticket.split('.', 1)[0]
         expiry = int(stamp) if stamp.isdigit() else None
         if expiry is not None and expiry <= time.time():
             return {'status': 'expired', 'url': origin, 'expires_at': expiry}
+        if os.getenv('GENESIS_EDD_RUNNER_TOKEN'):
+            return {'status': 'authenticated', 'login': None, 'url': origin, 'expires_at': expiry}
         try:
             info = os.stat(Path.home()/'.config/genesis-edd/runner.json', follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:

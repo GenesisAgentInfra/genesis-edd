@@ -87,7 +87,7 @@ edd workflow status <change> --env instabox --repo <app>
 edd run start <change> --env instabox --trial --result --jobs 1 --repo <app>
 ```
 
-Before the first hosted run, sign in with `edd cloud login`; use `edd cloud status` to check the saved account and `edd cloud logout` to remove it from this machine (the current one-hour ticket remains valid until it expires). If the Cloud origin is not preconfigured, pass it once with `edd cloud login --url https://<cloud-origin>` or set `GENESIS_EDD_CLOUD_URL`. Login opens GitHub device authorization and saves only a one-hour Genesis ticket in `~/.config/genesis-edd/runner.json` with owner-only permissions.
+Before the first hosted run, sign in with `edd cloud login`; use `edd cloud status` to check the saved account and `edd cloud logout` to remove it from this machine (the current one-hour ticket remains valid until it expires). The default is Genesis Cloud. To use a trusted custom server, override it with `edd cloud login --url https://<cloud-origin>` or set `GENESIS_EDD_CLOUD_URL`. Login prints a GitHub device authorization URL and code and saves only a one-hour Genesis ticket in `~/.config/genesis-edd/runner.json` with owner-only permissions.
 
 The hosted runner starts Harbor 0.27.0 inside a fresh VM. It supports
 generated sealed tasks with a Python adapter and no host variables. For a

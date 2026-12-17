@@ -144,7 +144,11 @@ export function runnerTools() {
   } catch { /* report configuration without echoing credentials */ }
   if (!valid || typeof ticket !== 'string' || !ticket.trim()) {
     gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
-      message: 'Sign in to Genesis Cloud with `edd cloud login` before running a hosted check or eval. Set GENESIS_EDD_CLOUD_URL or pass --url if the Cloud origin is not preconfigured.' });
+      message: 'Sign in to Genesis Cloud with `edd cloud login` before running a hosted check or eval.' });
+  }
+  if (!gaps.length && /^\d{10}\./.test(ticket) && Number(ticket.slice(0, 10)) * 1000 <= Date.now()) {
+    gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
+      message: 'Your Genesis Cloud session has expired. Sign in again with `edd cloud login`.' });
   }
   return { harbor: 'harbor 0.27.0', docker: null, cpus: 1, gaps };
 }
