@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ROOT, SCHEMA, initProject, openspec, projectRoot, readJSON } from '../src/project.js';
+import { ROOT, SCHEMA, SHIPPED_SCHEMA_HASHES, SHIPPED_SKILL_HASHES, SKILLS, initProject, listFiles, openspec, projectRoot, readJSON } from '../src/project.js';
 import { confirmSpec, exportFacts, exportSpec, frozenSpec, newSpec, specInstructions, specStatus, validateSpec } from '../src/spec.js';
 import { checkWorkflow, workflowStatus } from '../src/workflow.js';
 import { actionOf, assertGapShape, assertNoRoutes, useFakeTools } from './helpers/edd.js';
@@ -1193,6 +1193,28 @@ test('init updates the released skills, their references and example files inclu
   assert.deepEqual([...result.updated].sort(), files.map((file) => `.claude/skills/${file}`).sort());
   for (const file of files) assert.equal(readFileSync(path.join(repo, '.claude/skills', file), 'utf8'), readFileSync(path.join(ROOT, 'skills', file), 'utf8'), file);
   assert.deepEqual(initProject(repo, 'new', 'claude').updated, []);
+});
+
+test('every shipped skill and schema file has its hash recorded, so a later init can tell an untouched copy from an edited one', () => {
+  const missing = [];
+  const check = (file, hashes, name) => {
+    const content = readFileSync(path.join(ROOT, file), 'utf8');
+    // The Claude directory bundle ships bin/ as cli/: .github/scripts/build-claude-directory.sh.
+    const bundled = /\.(js|mjs|json|md)$/.test(file) ? content.replace(/\bbin\/(genesis-edd(?:-evaluate|-twin)?\.js)\b/g, 'cli/$1') : content;
+    for (const hash of new Set([sha256(content), sha256(bundled)])) {
+      if (!hashes?.includes(hash)) missing.push(`${file}: add '${hash}' to ${name} in src/project.js and keep the earlier hashes`);
+    }
+  };
+  for (const skill of SKILLS) {
+    for (const file of listFiles(path.join(ROOT, 'skills', skill))) {
+      const target = path.relative(path.join(ROOT, 'skills'), file).split(path.sep).join('/');
+      // init always rewrites the launcher and runtime.json, and never LOCAL.md.
+      if (/^[^/]+\/(scripts\/(run\.mjs|runtime\.json)|LOCAL\.md)$/.test(target) || /(^|\/)(__pycache__\/|\.DS_Store$)/.test(target)) continue;
+      check(`skills/${target}`, SHIPPED_SKILL_HASHES[target], `SHIPPED_SKILL_HASHES['${target}']`);
+    }
+  }
+  check('schemas/genesis-spec/schema.yaml', SHIPPED_SCHEMA_HASHES, 'SHIPPED_SCHEMA_HASHES');
+  assert.deepEqual(missing, []);
 });
 
 test('bad names and symlink destinations cannot escape the selected project', (t) => {

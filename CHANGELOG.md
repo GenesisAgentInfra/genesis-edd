@@ -3,6 +3,14 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.19.3
+
+`init` again updates every installed skill file you have not edited. In
+projects last refreshed with 0.10.0 or 0.16.0 to 0.19.0, it listed some
+untouched files under `conflicts` and left them at the old version. Update the
+plugin and run `init` again in those projects. Files you edited still stay as
+they are and are listed.
+
 ## 0.19.2
 
 Update the pinned OpenSpec from 2.1.0 to 2.4.1 and its `tar` dependency to
