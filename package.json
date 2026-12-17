@@ -1,6 +1,6 @@
 {
   "name": "@genesis-agent-infra/edd",
-  "version": "0.19.1",
+  "version": "0.19.2",
   "private": true,
   "description": "Lightweight requirements and evaluation-driven development for coding agents",
   "type": "module",
@@ -20,8 +20,11 @@
   },
   "dependencies": {
     "@balena/dockerignore": "1.0.2",
-    "@fission-ai/openspec": "2.1.0",
+    "@fission-ai/openspec": "2.4.1",
     "semver": "7.8.6",
     "yaml": "2.8.3"
+  },
+  "overrides": {
+    "tar": "8.1.9"
   }
 }

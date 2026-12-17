@@ -375,6 +375,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:d268e3fc5783897c66f82c3bbe16aa5a65cf1e52b57e6f0ee4c3cda1eb31a21c',
   ],
   'agent-spec/references/spec-format.md': [
+    'sha256:daa1623fb6cb2d7a541e2e631380499dbfc5fc3211b0e8eb42051e58c08162b3',
     'sha256:d4cbcad1a7bd10e8464e7e383bc2548fe44139be88e73b74e016ab6a043bf79e',
     'sha256:62e7023193fddbd61a1726d388c52dc3530a68bd5578f9095d3d846f029869b2',
     'sha256:b0945ecd8c3ed0d0f7ddcfd13a0ce69433ed2a6f741981e7c3a1c46e8ff063a1',

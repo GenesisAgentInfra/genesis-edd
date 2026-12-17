@@ -879,7 +879,7 @@ export function main(given) {
 
 function dispatch(argv) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(help); return; }
-  if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.1.0' };
+  if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.4.1' };
   const [command, action, name] = argv;
   if (command === 'map') return mapTool(action, argv.slice(2));
   if (command === 'evaluate' || command === 'evaluate-only') {
