@@ -675,8 +675,9 @@ function checkedMap(repo, name, directory, context) {
 const ADVISORY_ERRORS = [/^Delta spec found at specs\//];
 const STRUCTURAL_WARNINGS = [/is not a delta section, so it is ignored/, /: scenario ".*" is missing /, /Requirement must have at least one scenario/, /Delta should include requirements/];
 // OpenSpec reports only the first line of text above a file's first "## "
-// section. In a file with Genesis frontmatter that is always line 1, the
-// frontmatter, so Genesis reads the rest of that preamble itself.
+// section, and it skips frontmatter it recognizes. Frontmatter it does not
+// recognize, such as one with a "## " comment, is what it reports instead, so
+// Genesis reads the rest of that preamble itself.
 const PREAMBLE_FINDING = /^Text above the first "## " section /;
 
 // The first line between a Genesis spec file's frontmatter and its first
@@ -974,7 +975,7 @@ export function validateSpec(repo, name) {
       // OpenSpec's preamble finding on a Genesis file is about the frontmatter
       // when Genesis found nothing else there. Otherwise Genesis's own
       // spec_format_invalid finding, with the real line, already covers it.
-      const preamble = issue.level === 'WARNING' && issue.line === 1 && PREAMBLE_FINDING.test(message) ? preambles.get(posix(issue.path ?? '')) : undefined;
+      const preamble = issue.level === 'WARNING' && PREAMBLE_FINDING.test(message) ? preambles.get(posix(issue.path ?? '')) : undefined;
       if (preamble?.extra) { covered.push(issue); continue; }
       if (preamble) { frontmatter.push(preamble.path); advisory.push(issue); continue; }
       const structural = issue.level === 'ERROR' ? !ADVISORY_ERRORS.some((pattern) => pattern.test(message)) : STRUCTURAL_WARNINGS.some((pattern) => pattern.test(message));
@@ -987,7 +988,7 @@ export function validateSpec(repo, name) {
   }
   const where = (issue) => `${issue.message}${issue.path ? ` (${issue.path}${issue.line ? `:${issue.line}` : ''})` : ''}`;
   if (frontmatter.length) {
-    warnings.push(`OpenSpec strict counts the Genesis frontmatter on line 1 of ${frontmatter.join(', ')} as text above the first "## " section, which archive would drop. Genesis keeps the frontmatter in the handoff, so the raw OpenSpec result under openspec shows valid: false and failed: 1 for any change with a Genesis spec file. Nothing needs moving.`);
+    warnings.push(`OpenSpec strict counts the Genesis frontmatter on line 1 of ${frontmatter.join(', ')} as text above the first "## " section, which archive would drop. Genesis keeps the frontmatter in the handoff, so the raw OpenSpec result under openspec shows valid: false and failed: 1. Nothing needs moving.`);
   }
   if (listed.length) {
     warnings.push(`OpenSpec strict reports ${listed.length === 1 ? 'a finding that does' : `${listed.length} findings that do`} not change what Genesis reads: ${listed.map(where).join('; ')}`);

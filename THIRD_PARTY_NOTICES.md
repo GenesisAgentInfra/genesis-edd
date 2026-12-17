@@ -2,7 +2,7 @@
 
 Genesis EDD source is licensed under Apache-2.0.
 
-OpenSpec (`@fission-ai/openspec`, pinned to 2.1.0) is an external MIT-licensed
+OpenSpec (`@fission-ai/openspec`, pinned to 2.4.1) is an external MIT-licensed
 dependency maintained by Fission AI. Its source is not vendored or modified.
 The Genesis-specific workflow, templates and skill in this repository are authored
 for this integration. OpenSpec's original package retains its own license and

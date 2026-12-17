@@ -3,6 +3,15 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.19.2
+
+Update the pinned OpenSpec from 2.1.0 to 2.4.1 and its `tar` dependency to
+8.1.9, which clears the known vulnerabilities `npm audit` listed. OpenSpec now
+skips the frontmatter of a spec file, so `spec validate` and `spec export` no
+longer warn about it. Existing exports keep their identity and stay current.
+Update the plugin, or run `npm ci --ignore-scripts` in a checkout, then run
+`init` in each project to refresh the installed skills.
+
 ## 0.18.1
 
 Declare the Resend `send_email` operation in the shipped Twin catalog fixture and
