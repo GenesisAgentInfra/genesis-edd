@@ -87,7 +87,7 @@ test('between the frontmatter and the first section only one title, HTML comment
     assert.equal(result.valid, false, label);
     const gap = assertGapShape(gapOf(result.gaps, 'spec_format_invalid'), { owner: 'agent', layer: 'spec', path: 'specs/notifications/spec.md', line, text });
     assert.equal(gap.message, `specs/notifications/spec.md:${line}: text between the frontmatter and the first "## " section belongs to no requirement, so it never becomes a check, and archive would drop it: ${JSON.stringify(text)}. Move it into a requirement, or into proposal.md or design.md.`);
-    // Genesis's own finding stands in for OpenSpec's, which names only line 1.
+    // Genesis's own finding stands in for OpenSpec's on the same text.
     assert.deepEqual(result.openspec_advisory_issues, [], label);
     assert.doesNotMatch(result.warnings.join('\n'), /frontmatter on line 1/, label);
     assert.throws(() => exportSpec(repo, NAME), (error) => codes(error.gaps).includes('spec_format_invalid'), label);
@@ -95,15 +95,28 @@ test('between the frontmatter and the first section only one title, HTML comment
   assert.equal(existsSync(path.join(repo, 'openspec/changes', NAME, 'handoffs')), false);
 });
 
-test('with only the frontmatter above the first section, the raw OpenSpec result fails the change, and Genesis says so in a warning and exports', (t) => {
+test('with only the frontmatter above the first section, the raw OpenSpec result passes the change and nothing warns of it', (t) => {
   const { repo } = authored(t);
   const result = validateSpec(repo, NAME);
   assert.equal(result.valid, true);
   assert.equal(result.ready_for_eval_design, true);
-  assert.ok(result.warnings.includes('OpenSpec strict counts the Genesis frontmatter on line 1 of specs/notifications/spec.md as text above the first "## " section, which archive would drop. Genesis keeps the frontmatter in the handoff, so the raw OpenSpec result under openspec shows valid: false and failed: 1 for any change with a Genesis spec file. Nothing needs moving.'), JSON.stringify(result.warnings));
+  assert.equal(result.openspec.items[0].valid, true);
+  assert.equal(result.openspec.summary.totals.failed, 0);
+  assert.deepEqual(result.openspec_advisory_issues, []);
+  assert.doesNotMatch(result.warnings.join('\n'), /OpenSpec strict/);
+  assert.deepEqual(codes(result.gaps), []);
+  assert.doesNotMatch(exportSpec(repo, NAME).must_show.warnings.join('\n'), /OpenSpec strict/);
+});
+
+test('frontmatter OpenSpec does not recognize fails the raw OpenSpec result, and Genesis says so in a warning and exports', (t) => {
+  const { repo } = authored(t, fixture.replace('---\n', '---\n## A comment.\n'));
+  const result = validateSpec(repo, NAME);
+  assert.equal(result.valid, true);
+  assert.equal(result.ready_for_eval_design, true);
+  assert.ok(result.warnings.includes('OpenSpec strict counts the Genesis frontmatter on line 1 of specs/notifications/spec.md as text above the first "## " section, which archive would drop. Genesis keeps the frontmatter in the handoff, so the raw OpenSpec result under openspec shows valid: false and failed: 1. Nothing needs moving.'), JSON.stringify(result.warnings));
   assert.equal(result.openspec.items[0].valid, false);
   assert.equal(result.openspec.summary.totals.failed, 1);
-  assert.deepEqual(result.openspec_advisory_issues.map((issue) => [issue.level, issue.line]), [['WARNING', 1]]);
+  assert.deepEqual(result.openspec_advisory_issues.map((issue) => [issue.level, issue.line]), [['WARNING', 1], ['WARNING', 2]]);
   assert.deepEqual(codes(result.gaps), []);
   const exported = exportSpec(repo, NAME);
   assert.match(exported.must_show.warnings.join('\n'), /frontmatter on line 1/);

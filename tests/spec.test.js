@@ -1061,7 +1061,7 @@ test('agent-spec installs for both agents and runs the pinned CLI', (t) => {
     const scripts = path.join(repo, directory, 'skills/agent-spec/scripts');
     const result = spawnSync(process.execPath, [path.join(scripts, 'run.mjs'), '--version'], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).openspec, '2.1.0');
+    assert.equal(JSON.parse(result.stdout).openspec, '2.4.1');
     assert.match(readFileSync(path.join(scripts, '.gitignore'), 'utf8'), /runtime.json/);
     assert.equal(existsSync(path.join(repo, directory, 'skills/genesis-spec')), false);
     // The installed skills point at this machine's checkout and stay out of Git.
