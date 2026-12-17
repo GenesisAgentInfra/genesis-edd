@@ -46,31 +46,35 @@ export const LOCAL_SKILL_FILE = 'LOCAL.md';
 // run, whatever they hold.
 const LAUNCHER = 'scripts/run.mjs';
 const RUNTIME = 'scripts/runtime.json';
-// Earlier shipped versions of skill and schema files. init updates an untouched
-// copy and leaves an edited skill file as it is, listed under conflicts. Add
-// the outgoing hash here whenever a shipped file changes.
-const PREVIOUS_SCHEMA_HASHES = [
+// Every shipped version of the skill and schema files, the current one
+// included. init updates an untouched copy and leaves an edited skill file as
+// it is, listed under conflicts. When a shipped file changes, add its new hash
+// and keep the earlier ones; tests/spec.test.js names the hash to add.
+export const SHIPPED_SCHEMA_HASHES = [
   'sha256:e2bb45a21bf435b68c99b13c31a6826009bd0a677a62b99fd3143ed2885abf28',
   LEGACY_SCHEMA_HASH, 'sha256:196585c6747f342958a2ebf70b2e29b312664302c0d79e6b15f658b549a2371b',
-  'sha256:2ca194edb19cc4fc87b9d6ef6c58b31f9b75ce49bdde17b970697182d70f89fc', 'sha256:49dafa3760a7df72b9ea34ae9f5eb2479b1f04d7b807146799f2cf35da07743d'];
-const PREVIOUS_SKILL_HASHES = {
-  'prepare/SKILL.md': ['sha256:74c9857002abd0645764203ca3c9e70fad5e47745c313259c378f6267042875e', 'sha256:3d85c328219b64478766b3afbaccd9f6b922f046c4b2a8116db2fcd540e2ca93'],
-  'evaluate-only/SKILL.md': ['sha256:424b8411bfa21493dee32d5d627d0e4d58640799185c30516b13ecb61503de26'],
-  'edd-entry/SKILL.md': ['sha256:e87c1290652b6f12549194dce94139203e9eb55db34195b2dc1e1a7b1b04bfff'],
+  'sha256:2ca194edb19cc4fc87b9d6ef6c58b31f9b75ce49bdde17b970697182d70f89fc', 'sha256:49dafa3760a7df72b9ea34ae9f5eb2479b1f04d7b807146799f2cf35da07743d',
+  'sha256:c0f58fc04ff11c60d986d0ab207779941b84cc2096167ffdf278e8883e4fd5da'];
+export const SHIPPED_SKILL_HASHES = {
+  'prepare/SKILL.md': ['sha256:74c9857002abd0645764203ca3c9e70fad5e47745c313259c378f6267042875e', 'sha256:3d85c328219b64478766b3afbaccd9f6b922f046c4b2a8116db2fcd540e2ca93', 'sha256:ee872730e953b4fb9541fb4fcec090bc39d7c40b4c9ebd1116a393e28c8abcdd'],
+  'evaluate-only/SKILL.md': ['sha256:424b8411bfa21493dee32d5d627d0e4d58640799185c30516b13ecb61503de26', 'sha256:02ac39b0e0068a461188ae4c6ef5f5afaf1de6f1580a51ccbbaedd8899be82d9'],
+  'edd-entry/SKILL.md': ['sha256:e87c1290652b6f12549194dce94139203e9eb55db34195b2dc1e1a7b1b04bfff', 'sha256:f0606933d493af9ae0d7d1fa5025b101314c672e91d166dc803f8103d648d7ff'],
   'write-eval/scripts/authoring.py': [
     'sha256:7f19e28e32dcab52164507bcb8fafa3248a1c490dd0ebbd2e5834fd47a2cd76f',
     'sha256:06b69d3c80567fe7b2e0a9849ec5301c03637c66d86eba97233819257fdec93d',
     'sha256:7dceb29cf35a4687d53d146ffe2f22ccacfe19bc5563034d1b6a963a8b02402c',
     'sha256:05d3ab0f45b599459929a5ca22656a63647cc9161e0ef48387d9751df818bc48',
+    'sha256:f3b2dab279a0ba7baa64e50cfdef227a2a226dbe1de1b3283d6e2ed41aaf1a53',
   ],
-  'write-eval/assets/protocols/resend.py': ['sha256:07ee75b48a54a0f25238b1c99ee0f72af136e6720a34bb133acecc8696836e86'],
-  'agent-spec/references/prepare.md': ['sha256:744b8db3e685dbd14bdd17bfad3db6ec44b555e9da11a10098a50519155deef7', 'sha256:29418e3c5f4ff435534d6ec277297a78ed76b38c17ca2047facbe08f9da2b749', 'sha256:3f3d9f86f4273a165499f265fa24bbaf2e50031f88286621e5694cecc30f5839', 'sha256:194f557ab7ef397598c26897e8976f00be5a277e9ff4f292b428f61b9030bb53'],
+  'write-eval/assets/protocols/resend.py': ['sha256:07ee75b48a54a0f25238b1c99ee0f72af136e6720a34bb133acecc8696836e86', 'sha256:bfb348f72303af347c137d84c29aebd46f92ec39909a8e822a6e7d58f388e800'],
+  'agent-spec/references/prepare.md': ['sha256:744b8db3e685dbd14bdd17bfad3db6ec44b555e9da11a10098a50519155deef7', 'sha256:29418e3c5f4ff435534d6ec277297a78ed76b38c17ca2047facbe08f9da2b749', 'sha256:3f3d9f86f4273a165499f265fa24bbaf2e50031f88286621e5694cecc30f5839', 'sha256:194f557ab7ef397598c26897e8976f00be5a277e9ff4f292b428f61b9030bb53', 'sha256:ed8adc9ff0421b25bc01ecfc9572c9f9c5d0ab52025b5f4b9c04078a5c3e74de'],
   'write-eval/scripts/finish.mjs': [
     'sha256:84c981137e48744d90940b7aa213e8e88c0e635557e2b0a96707daa3f1c41d5e',
     'sha256:b503f0233a9a64939d387c49145285cbaf574b59237164205ed869f9a808f921',
     'sha256:81b1122c1c7bbc231bc5eb622d36c9630927e9f8a12f809777c1571593c98cec',
     'sha256:10645fcf59c48ddf963c4313041656248f08031f17926fea46102ef13cc939a6',
     'sha256:bae03c4f9d7f58043e9b0acf9487bc8c5c48004f4b30c2f4c985164015cbea3a',
+    'sha256:166f1af3fbb44e684e8ec1ab5b675fc5101b311a375c0aaa5e1c719e9bea1404',
   ],
   'run-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'write-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
@@ -83,6 +87,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:ff15f612f6b367c168f6f607fd46764c71afd6b2bec40167b2a5be317eac3852',
     'sha256:2c0df670cbe1dc7816ac590c9ff5181133216cdf8935fc8c31ba3998c0124db5',
     'sha256:dfb2179c841b3269c20852061153dd9e8e7aae38449a049f77a860a7e7bdab0e',
+    'sha256:77d084661a1702e68321c5f73033a3bf8e56edc0f4e9fedca92e1f45111ee8ca',
   ],
   'write-eval/assets/checks.py': [
     'sha256:c0c30fbaf363bf03e9fd2ab509e8f83583899e611be99609287a8ea6e6481cbc',
@@ -92,15 +97,17 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:adac6e57dffd92747afc658c9d3e7f7cc7b145cacd359fe4266bcb8052d9fbae',
     'sha256:cf7f1fe74b5ce0af24124b8ae95b33cfbb31189f6d5047188738ca1dcacbadf5',
     'sha256:cfe221ed7f10bce4f8645bf2bd541e97abeecc2b4c233f315277f27fccb1519a',
+    'sha256:f0ea994097bfdb6a687c7a915f3bdb3bec051ba54aefb6ed1561c205f69b8e6e',
+    'sha256:9508a586164bcd34e7e3f9bd4a3ad975edf1d94e039f5a9f7b28cc49d1211fc7',
   ],
-  'loop-and-implement/references/continuation.md': ['sha256:2b6d8f448c62feb8fa7c7bd198f66d6bda26565737d4d2d8b9f0cf6fcd852ac1'],
-  'write-eval/assets/protocols/google_calendar.py': ['sha256:c32fe77fa5829b2b6463510b1e2123c2c21b1cc39597426b440b91fdd08c0087'],
-  'write-eval/assets/standins/google-calendar.json': ['sha256:3364e263019ad1f93ca5feac61768d7ca7f528fa745bc63c011b93b8d5bf1d4e'],
+  'loop-and-implement/references/continuation.md': ['sha256:2b6d8f448c62feb8fa7c7bd198f66d6bda26565737d4d2d8b9f0cf6fcd852ac1', 'sha256:5b8d7ca7c15e7a82b5a143b604ae5433409d34170554e7e11d012eaac8bf441a'],
+  'write-eval/assets/protocols/google_calendar.py': ['sha256:c32fe77fa5829b2b6463510b1e2123c2c21b1cc39597426b440b91fdd08c0087', 'sha256:b32ed1c6f455e12ff0063ca5ba1d7ca1b4d6be7381648b4ba31abb601d4ce5fa'],
+  'write-eval/assets/standins/google-calendar.json': ['sha256:3364e263019ad1f93ca5feac61768d7ca7f528fa745bc63c011b93b8d5bf1d4e', 'sha256:441d9d9bb4e98be969c00a746c96c6694fea3a68ebf61c2bfdfb2ea4ca3a26b7'],
   'write-eval/assets/native.json': [
     'sha256:ee90bd9689253f3ce5365883d89e431b0185ac6f6fc502dc7c4591dca797b297',
     'sha256:9b418e7266d823d980cace72baffc739cc33a7539f35b6d8d14e758f2773a702',
-    'sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae'],
-  'write-eval/assets/protocols/onedrive.py': ['sha256:72b1c175b9f08f13add108d2c74f08451bdb54c455a6ae1839c5843fedcc093a'],
+    'sha256:1ceca48754ef9bb61f03d2314fd3fa97cb48fb76fbd45ac2a4b2e307fae093ae', 'sha256:85dc37b9a7a5f87d215d4b1fa53f521e4e62693b396b68062dea57d6e6561b65'],
+  'write-eval/assets/protocols/onedrive.py': ['sha256:72b1c175b9f08f13add108d2c74f08451bdb54c455a6ae1839c5843fedcc093a', 'sha256:d0436cf3cec54a7316ad90b844a737a03da632c3334b8dce50607959aa5428b2'],
   'write-eval/assets/hosted.json': [
     'sha256:64764305ff6a7525af6402c961c7ab4f464de4cbffde337018b361e27dddbc3f',
     'sha256:f687c7bdcfa49ab19269e65054cc095de8fef6eb8f3f24502d60fdabd8663714',
@@ -112,9 +119,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:6cd60d037c7f0f6585f7fe366fbf7fc4699ab4134230e7f380413f5175cca448',
     'sha256:81994fcd9d81d9b0a4eefa57e89f4f8f17e92cbf36f7b83e87b51b605d0f1055',
     'sha256:863cf443f475cabcf2b2c4aeaf5fd6d1f2d99a1a0d415c32d7495305ed617c54',
-    'sha256:60cd08989c3ee08f9f1833c0e45911ae33dc795fb6e5d34964f7b54474ce85d8'],
-  'write-eval/assets/standins/slack.json': ['sha256:d958fe7516b71e98035c8dae5f3c6b828f986e53f3eeebdc1711984a3bc23a44'],
-  'write-eval/assets/protocols/slack.py': ['sha256:2e7069dd6051fab3b6e0ebe61d5a3d0c0375a84b41b8b91e027393e2f512ed17'],
+    'sha256:60cd08989c3ee08f9f1833c0e45911ae33dc795fb6e5d34964f7b54474ce85d8', 'sha256:ee6d848aea4e6f16a63690f2da940cd18b8b72f86382b53a5f1d77c9eb89af22'],
+  'write-eval/assets/standins/slack.json': ['sha256:d958fe7516b71e98035c8dae5f3c6b828f986e53f3eeebdc1711984a3bc23a44', 'sha256:55591bac51ddc65c83a9dfc54d6d10b8955239ef6fcc20ef806f90707ede2bd8'],
+  'write-eval/assets/protocols/slack.py': ['sha256:2e7069dd6051fab3b6e0ebe61d5a3d0c0375a84b41b8b91e027393e2f512ed17', 'sha256:45990a5665ac314cdc63e039a1bfebc6ef926bffe6656b97c506c5b326e14e3a'],
   'write-eval/assets/standin.py': [
     'sha256:684633ec4a5312de0a20c488a2eed5fb660cf76705ba1e4ee87916388a16e749',
     'sha256:535f8c8743ab7161fe7028057ea4b2d3e5aedc4414dbe3124bc64ff35da8242b',
@@ -129,6 +136,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:693d599450684ef3b2d7d2eb1e7293d71deae7c1b18eda2df9a780dd702352e3',
     'sha256:14a0e48fc99376509ee01586fbc8393d6e48a151639bf5775a7f0185b0880c33',
     'sha256:db32e2fbf9bf90d3db79da9fd5cdabfa5f540b4c9f71a8a1e97e6b75739d91fd',
+    'sha256:1bc0e1118f0ad64f7a2ea9c94c0fad62bfbbe5545b722805c7ba0284af15f0bb',
   ],
   'agent-spec/SKILL.md': [
     'sha256:395ef3aa8d4ec7bf84983d445380548464896fb081b687d1ca409ba551fb7e0e',
@@ -160,11 +168,13 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:77b83502c895970be863bf5483d1a52a87c97fa21af1c616677ec3798da7798b',
     'sha256:e9381136d3b41c67607dcf64a8b4d1284c6ca8d7b2705f6ec3632f584e511182',
     'sha256:bdc1df0e5eda66ac3114b304253f337600ab09d00fde6a8a592dde1f62ba794c',
+    'sha256:e2870f446ac267949f8e426a94c006fd04c8b9f8949262eedbc563626c50cc57',
   ],
   'agent-spec/references/commands.md': [
     'sha256:745a643300658ff0e60e56b5abc44b072a53ed1503f8047db69e3da4a5eaef8e',
     'sha256:bac692effb2c406d815a8698fe9858137ec9787cc334691eea7bf92d521e717b',
     'sha256:99f6ffa7cb5f0095d49426190c93db09a71490aa8552d2c15fc980d54d5bdd40',
+    'sha256:1aae82a5dc56239981c964785651321e48bbef15b86a1559bb5402bb8b1015ed',
   ],
   'agent-spec/scripts/run.mjs': [
     'sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858','sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
@@ -178,6 +188,8 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:29c4a147502fc2e574ffe52181e8b9f5286fc5f695973e2fdba2c5ecda0e6eec',
     'sha256:548fb18088e2aaf2a93e33b1474d17a96391ebb60a730ac6c0c5aead81efd431',
     'sha256:fccef6050736924d6b808227c427b79d11ee725dcaa55e4a65885963ee0e5697',
+    'sha256:ef3276a87a688f9d431f8f2f262fdfc8ad5a659bed7cc3a5c14afeb6e9d593da',
+    'sha256:a813f7603246e29b15d840429d5e7b9d5fd4af477d92e863ebbb3fe16de07f3f',
   ],
   'write-eval/SKILL.md': [
     'sha256:14997b142e8d53c25fe758365c2ce84ecf4085f8cf68ec6078126a37977c5de0',
@@ -213,6 +225,9 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:a421aa7b9438e0d21bc3f53394c218737bd7c5d778f8d09ddc631246e7e046da',
     'sha256:101fcb732ae8bf68564489750788cc4d9ed9e485f90b1228f0237b4d6bf6948d',
     'sha256:0a3714d4144005f1ada7ff950925ac541593917cedeabdfec009bdc73c15d57d',
+    'sha256:1ed06282ea640b4773e6e7581f48e7a46dd71c7618f34600fd78ccf8c5627dd1',
+    'sha256:1bc183edfdb5b09e4e34958dcb4e693002622ab4d9d952a8ef375546fdb7aceb',
+    'sha256:c8a77765f0b8b991481c9a1c63fa967019404316b236f813024892481fea84cc',
   ],
   'write-eval/references/task-package.md': [
     'sha256:45ea9802b29191f985ea5b88227ebdd8ba6099355d80e3e90a68d2cdf97791df',
@@ -223,6 +238,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:dea77886d0dcacefcd6d266851449d411ad24f73566d45cadcc8f68c893d0de7',
     'sha256:52b957ab9d7a30eecfb9b60c456ca02dc7cfe7dfead3cee4bd0b51e6a29717a8',
     'sha256:bc571913cb181720cbd34a344ba6228072740c3f59aff181c2f95e3bbb81b5e4',
+    'sha256:ea62ef4402544e26eca0fe3113155e35977364afd9a7c38235d7c57b55bba080',
   ],
   'run-eval/references/runs.md': [
     'sha256:4df9326436efdd2fb2575c6adf6b1a52d988868deef36223a021ab93e0b30dac',
@@ -239,6 +255,11 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:1920ab143fdcb5610bb6ab13428df70ea047631618180420cd7165c0abc91497',
     'sha256:c3c33a382d2d04228575c8a4904042c0fbce56df8a34f14a7b37f316aec755d7',
     'sha256:bbdeb88a8ed9b5e54fb25aaff3c8fcb6970f80625c2442e1621a3e0fb10e51ed',
+    'sha256:b24148ee2d8d809d5344c90154a0cd14f1953a7eb6e1209256d62459a8d3a824',
+    'sha256:88d861bf9def16f9c938f8bf5a0cac346e5263ccbd6c51239feb7f7fbc6cdb3f',
+    'sha256:ee19a22e0441f26231108be5d1f0d35f5b89f31a33a4b17176da0bcaf4d142a4',
+    'sha256:e5bb1fab3b7a8937a795efac91102fc80d2a961cb35886865ca2ef71b5e8405f',
+    'sha256:ba3e3c6028f1e040263402db1ece5ddb3764076ac7534c7fe548dc6cd01dff78',
   ],
   'run-eval/SKILL.md': [
     'sha256:9e6975435e163bcec1c9c062ba3f25c2ee0647d70800524ee8c4940b628efb6d',
@@ -271,6 +292,10 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:85ad7412ec1aa7bfa2fc8a5767b7458c505933cdda9523df3e1fc522ef990d63',
     'sha256:6b86b9bbd4ca640ae6afc9014346fa5e6a78799f59b27df49fe30f3b28affb69',
     'sha256:b802180b32d50045260d1f670b70a5ea289464db9fc97b6347ee5eb2e151ea8b',
+    'sha256:67641312be1ea9e81af4afdb351d4aae906ac5118e140e5d480a956fca317acf',
+    'sha256:e62f33f0f928073af7ac07a99204a0e78869d551b750013c9d4bf2023bbf8e57',
+    'sha256:9c283524a275715c64a2b5b89787cca4d196bd48b9127027cb3f0f1b8cac3661',
+    'sha256:bc4353bdf18b99ed03d1279ca7f2c08452de6375eb7fb20ba3b82e115a5cc14b',
   ],
   'run-eval/references/run-records.md': [
     'sha256:0f2bafd0cf20299e5ab7d0f28ffbdbc657450d986d56cd708352ec1e761c5c61',
@@ -288,6 +313,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:325d17e9c105d7141149bfcefc48e21ab98e1908544de82d8550e83b05594458',
     'sha256:36657260b4cdba8ad3c65c2f24727af579edf19a4afd6580fc3d40173b2910d8',
     'sha256:53469c8e5e872b8c56f68753175a1e03e3e2285a2ea4946d5e31267b4ca70b84',
+    'sha256:2505541b804ca6f5549b558e44e64b4f1125f7c54a513bd88ac2b2c5a281d026',
   ],
   'write-eval/references/harbor.md': [
     'sha256:df3b41925cc26d102f58608537d27f901152fa8bab0e8c72d39dfa59045a2d87',
@@ -303,13 +329,15 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:0c761ca769a691e019e8ff40be54f21fb4a16c332151d16afe3a16ee23bcbd1b',
     'sha256:f7414979e0e734aac83bcda8a55b45e9e720088d9e371821867121cf5a58b9fb',
     'sha256:8d27f41985463ee7203835c22e9b05af3d38807f7a830eedc698a2130df9c3f4',
+    'sha256:e57a77eb29aef02dd877b2de29d5927610032cce596f50a0c2c782467737da6b',
   ],
   'write-eval/examples/reportbot/README.md': [
     'sha256:bf5dd52a3ba5841323e7eac5907e852d8855fe6d3f277b9fd91ee112d8ee01f2',
     'sha256:769c96e74910964b847d3ac0abc8fb1368b1a7c65b12e02902a31e3ca1e226c1',
     'sha256:21c120695f0e346e9f4f934e412d5e9f924be18e283b370bde89a851ced88386',
+    'sha256:c8a1fc3e942ad2aa7994c300dc9354754b8dc517e807c239f96fb2b22a45823f',
   ],
-  'write-eval/assets/genesis.sh': ['sha256:c990c8dd5f3c582fc48b6012ad0b5a54ea5e4ff1e2af1fb511ccb826bfd1e366'],
+  'write-eval/assets/genesis.sh': ['sha256:c990c8dd5f3c582fc48b6012ad0b5a54ea5e4ff1e2af1fb511ccb826bfd1e366', 'sha256:0c8166cc0cc0c1e955744c5eaafcfd695d23ff65b56b26e35eea5614c1d1cf5e'],
   'write-eval/references/verifier.md': [
     'sha256:2f9393ac13542d785b075e0e74aef44f5cf99b0f5a62ebaabc9a8380e828e998',
     'sha256:e39ea228b886880a82e39b1289db236ac8f454ed489219a0efe4739a2792d95a',
@@ -319,6 +347,7 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:8af35f32c10e3621dfce1efbef09cb63ed29e8e123beb04c1e28ba7c5be23cc0',
     'sha256:7348afd20706b8f67b32387d5aa856a9fe7cead800d3bf7ee23e98de20ec6dee',
     'sha256:7c50e4e4605bdb7c10fef763a0bfc435581f2a1167cd5e16c0b6cbd3dcf3497d',
+    'sha256:3eadbaae0f78eb8d5c5cd183077102c03148cfec9aa19bdc5479abb3aac84b74',
   ],
   'write-eval/references/environment.md': [
     'sha256:31d92b5e480d9774d76b8e1f19b4a4c44f2116de0ede302ecf06a6b79c0be318',
@@ -333,6 +362,8 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:3c0edfe8d6e27f1616383b99dc7363cbeee0a21b6f5354e8194848014709523a',
     'sha256:a6c94d4caf466172ea52c3b0fbbefc0a2515f9b1abb76d3f1d88051d3a579d5e',
     'sha256:36f276b1f48e7688a87b0d1b22206cbf14442e4b3b1473cf4a39ce15b170e5cf',
+    'sha256:e72b6f87dbe135539cd9e0c0d6c753802665796af50981894e630285c8239aa5',
+    'sha256:631639bca1832991d74de46840d3ed3c811af7ee5c06e54a275e87ddde3c7494',
   ],
   'loop-and-implement/SKILL.md': [
     'sha256:82098bbbe760871e6266740aa4bc2e99fe56a668ea64671031ecf189869dbdfc',
@@ -360,19 +391,24 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:925e75baf7076dbc83b9e4377d99f7d8b8f01b2640c22b5642e32ab16d567128',
     'sha256:c17c1f7a57aa5e34d6612716b068d6bfc271abf1dc4341820c7a10a5e159e5e2',
     'sha256:5c7f55d66ada5f2c0425bf2828ffb60003ef995c7a972a0708e91d1f30a5b18b',
+    'sha256:050e1763bc049fa4d822742aefaec86fccd75f001c561cf8b3cec86dd08679e8',
   ],
   'loop-and-implement/references/loop.md': [
     'sha256:0cb1255bfbebe071950ce6b7c858a00c5c8e2de919091743af7186d6fc5ba78d',
     'sha256:601bdbaa4ff3013e81b2308ef77230984f7a4f3a67f434762130665a7e4d21a5',
+    'sha256:a1f65b15114103bd534f256bb46e8943e1e69e51c39809ea9f1c9c2d1d42efad',
+    'sha256:a178de2e25ce842e5824fca6d698247b4d8879abc83905e12b1c13717b9c71e7',
   ],
   'loop-and-implement/references/direct.md': [
     'sha256:7638e14388654e1c6853dbfadcb650faa85a51b6dcbf0fa67caf25b7ddc5512a',
+    'sha256:09c82ce3fd74db16bc4673a7690cdb9d314d92cdba5adb345da22efc7a4d4ca6',
   ],
   'loop-and-implement/references/causes.md': [
     'sha256:3f5b896818485b047912cbf99ee6f37e8595d9b8c9fa3a18d987c9c4eae5e6f1',
     'sha256:fed6186d87e5e8b7682cb726639ae9337248b3284834f4a5ba4f5c3df64005a3',
     'sha256:846036f466d4294c74adeac22c87a3ebf0432e4f8845b5d1f32ecd929fe8ce18',
     'sha256:d268e3fc5783897c66f82c3bbe16aa5a65cf1e52b57e6f0ee4c3cda1eb31a21c',
+    'sha256:1769917fee1a6d3955abbdfefe56a31bb4a0d408b77273e3b5246c9f9214457d',
   ],
   'agent-spec/references/spec-format.md': [
     'sha256:daa1623fb6cb2d7a541e2e631380499dbfc5fc3211b0e8eb42051e58c08162b3',
@@ -389,12 +425,15 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:0bc27e727a654b52135b5be91f11f7ecbe1f64389f96032d3dba379e2d20433a',
     'sha256:63a6e7013708eb4bd17bb526eef4e0fb67e7cbb76f0d3d8635b3bb5dd05650d4',
     'sha256:046434294c30f6545f45a9c44b93addd5c3d2f39321b7ab4f34225652fc8b784',
+    'sha256:935372f648e41ccc6fd9481608832349e12a048089c65ab7bc5c8d487afbad38',
   ],
   'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/checks.json': [
     'sha256:45dc740258bd10610c08cf72d899d076bc69a8563652eb1fd0ef641de375f7b2',
+    'sha256:fcb1f5988e2bbca8266f62f76973d216567ec8cc34d50d7f38aa7b43b1a5a869',
   ],
   'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/checks.json': [
     'sha256:1d8f1d55c8505c1ee7df003995e12d4131d7e6622eea9d5caeb4ddb19329d472',
+    'sha256:59efe7fbf63841e3f7383725229af1aaf918ed2d3889610c548a53b88d0f873f',
   ],
   'write-eval/references/review.md': [
     'sha256:b2cfcf238fc8c17f05eb8f2ae8682d6e53f322a71c92d0f05c0c78b1583be487',
@@ -407,36 +446,140 @@ const PREVIOUS_SKILL_HASHES = {
     'sha256:147fcbf4a62c3714eabee7fe46daefe76c5768ecfab608a8d125ac23b7a6bfbb',
     'sha256:f64b5116b8ee41732d3df4e6b80ed326659c88f4e8d0542cd356adb8d1cdce8f',
     'sha256:ea47939b85864a1c62a620316fd4fd0d839e982129b9c35373ea05fb96acc26a',
+    'sha256:af21283fe56292997212c79095d25e5d464919fb7a43f59be1dcbc064e90c31b',
   ],
   'write-eval/examples/reportbot/.dockerignore': [
     'sha256:0ed2f109490a48faf8bc3ade6f4c152a59d80479a2726fd162176d1d8f92caab',
+    'sha256:3c90756caec7e8f52cf0e07d1dfbd51adabb330298f7061bec3069f6a86fcc4c',
   ],
   'write-eval/examples/reportbot/.genesis/edd/harness/PROJECT.md': [
     'sha256:5ef24bc440703b6b72446c9b7037493d1e74845df7e39a351d38cd4b5392a4cf',
     'sha256:d694a4c67af93a019c5a4ad56ef325ee7dea52b20419ffaa23928978d481fa5d',
+    'sha256:897795b78c51898417c51aa56192e5f0464ac1569227dd755139f014de885fb4',
   ],
   'write-eval/examples/reportbot/.genesis/edd/harness/reportbot_agent.py': [
     'sha256:6c0434fbfee538ee2b8a9a00f8f880daff80b19f394bd561e9cfbf350d15ce2c',
+    'sha256:7052a7bdcedc74857a9e905a0f6875be7c60c25943a91cb188f48b7fb079267a',
   ],
-  'loop-and-implement/references/review-and-accept.md': ['sha256:4881ba4fbc89e891726a9bf89c99bcded27c1cb20fcdf78f2f7cc33576f32a4e'],
+  'loop-and-implement/references/review-and-accept.md': ['sha256:4881ba4fbc89e891726a9bf89c99bcded27c1cb20fcdf78f2f7cc33576f32a4e', 'sha256:8ee8bf0e40581d63dd88f18b9e94c45083f86df8feabc85c61ebad2c6245f7e9'],
   'run-eval/references/confirming.md': [
     'sha256:88cae066d97bc83856a5bc19d9dae43562e355b8d7b30bd0553edf9c6e2e140d',
-    'sha256:03688ee58f29e3467a04819b6a4799457b0be21fee424455650ec327bd1f7587'],
+    'sha256:03688ee58f29e3467a04819b6a4799457b0be21fee424455650ec327bd1f7587', 'sha256:a433c61287eb9c2a3bcf8fffa606d6d5380c2f0218a4f83b18a69fcd56cc98d8'],
   'write-eval/references/harbor-live.md': [
     'sha256:e431bc2a9550608b088171c711797e4a611e574506c85eb884e678ef0f3a46b0',
-    'sha256:ffd1787289d49a54e97434b119d19903c0051e19584837830c65ea9d0510a1eb', 'sha256:ad0ab35f17bf0c4484e5302ba089635e13ad713a09a1a520e1b5ccf2eba72269'],
-  'write-eval/references/judgment.md': ['sha256:27ae7ddc636f1fe4dd27a49d0b8f12cf04ac3a8c81a20675412a46efc03f1c56', 'sha256:26af2e15747206ddb922e94b0e9f5aae82916e009522ea9af528c4970dcdaf27'],
+    'sha256:ffd1787289d49a54e97434b119d19903c0051e19584837830c65ea9d0510a1eb', 'sha256:ad0ab35f17bf0c4484e5302ba089635e13ad713a09a1a520e1b5ccf2eba72269', 'sha256:6355ce37a59b9b1ab6a583ab010b9e3bc676080c00fc2fd5a3cc53d7c1e0978e'],
+  'write-eval/references/judgment.md': ['sha256:27ae7ddc636f1fe4dd27a49d0b8f12cf04ac3a8c81a20675412a46efc03f1c56', 'sha256:26af2e15747206ddb922e94b0e9f5aae82916e009522ea9af528c4970dcdaf27', 'sha256:3aa4bcb725841bdfdc3015fa4ee03d981b793e1e7fa0c4ff205f76fb7bbddb97'],
   'write-eval/references/prove.md': [
     'sha256:d5a04f95c66f46862fa90abe0489f41c5dede29f0d0dd5b913fe0ac88df8ca04',
     'sha256:64fbafbcb349ca1ed34992a6dc629fdc97f5337716c351a31fc2a05e4b3c2494',
-    'sha256:4d82f45cb02a7f097b6c53e624e7cc48a19dbe99bd0209e8e9f5d311a92314dd','sha256:2c32279298153c5cd2556c0b931b1f0497d60e3b865700ac48a0bc0fa02f42a4', 'sha256:c358df997fbb254df06bab03a8600bd3120a6710951b3ab91273feb59879f286'],
-  'write-eval/references/readiness.md': ['sha256:4bf856b03e32ef3b4d5bb351f01a7ca2b3dc1160241066de4b1994de257f0554', 'sha256:4c9e03839ab27a5984d57aa70f89cf1d48b9f1d93976e90e583be95327803eec'],
+    'sha256:4d82f45cb02a7f097b6c53e624e7cc48a19dbe99bd0209e8e9f5d311a92314dd','sha256:2c32279298153c5cd2556c0b931b1f0497d60e3b865700ac48a0bc0fa02f42a4', 'sha256:c358df997fbb254df06bab03a8600bd3120a6710951b3ab91273feb59879f286', 'sha256:944535adf780dceff6bdf60cf7edfd69a20b8ba27e1ce1fc0d204ea6408070aa'],
+  'write-eval/references/readiness.md': ['sha256:4bf856b03e32ef3b4d5bb351f01a7ca2b3dc1160241066de4b1994de257f0554', 'sha256:4c9e03839ab27a5984d57aa70f89cf1d48b9f1d93976e90e583be95327803eec', 'sha256:ae49363d2e1ef77b6e8ecd52550df90a0b71c320c8c991fb2715d18cfff9ed56'],
   'write-eval/assets/record.py': [
     'sha256:0a5f053724d5188a314331f363bd4888aa02c862a4fba51b0d70aff8214c20cb',
     'sha256:252aec60cc26399135b89515322ffe72eecefe22b87ca6d00bc6f5029141b84b',
     'sha256:19b5e74712f520823085076fef08446d94e071fdfd828fb51f042a38ce558014',
+    'sha256:432920fb673d7f286b0cc7f0dfacc85c001a3bd13f5361fc92558e6996e0cb7f',
   ],
-  'write-eval/references/harbor-images.md': ['sha256:5a4c2c03a552ef9f3dcbe73e4c768949dae6edb878e91ef93f3795576b51f5e3'],
+  'write-eval/references/harbor-images.md': ['sha256:5a4c2c03a552ef9f3dcbe73e4c768949dae6edb878e91ef93f3795576b51f5e3', 'sha256:89b5fa92333c381ee45d107d7ea26701d12922def6ff17e18b9c2b6f4fa66a1d'],
+  'agent-spec/agents/openai.yaml': ['sha256:9e2c376f8fb93ece10245f06551a51bfc2ae6e5f9d489e70ebb529a17315e88e'],
+  'agent-spec/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'edd-entry/agents/openai.yaml': ['sha256:4c3fe91d9bf71dd4d8065563fe71e50889d8f980a0f360ee17c20f82fd871233'],
+  'edd-entry/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'evaluate-only/agents/openai.yaml': ['sha256:361b6090e691b75460c94e5808d9b906eec8aaa8405d1f0591530fda76ef0129'],
+  'evaluate-only/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'loop-and-implement/agents/openai.yaml': ['sha256:3e9c21844cb1f1fadd64f419ab67352f500a3f8505681403e0f0378b5c801cde'],
+  'loop-and-implement/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'prepare/agents/openai.yaml': ['sha256:7a8b2f38a651959fa0cc70d1fcdc1a715e8d54f9c2f6434eb5f33c52ac02704e'],
+  'prepare/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'run-eval/agents/openai.yaml': ['sha256:41c0d901258fdf2d6f8236df2b76801de6e18157300f608cac60b1da547466e2'],
+  'run-eval/references/build-identity.md': ['sha256:a779a98c829abbc6f57ea7734231a7d2113c30c2517f20480a9d5d7547b5b074'],
+  'run-eval/references/observed-subject.md': ['sha256:53ea51d081ca025ee9d16f431589752e98c9d6d53d40a9a1458387e3ba3ab7bd'],
+  'run-eval/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'twin-only/SKILL.md': ['sha256:b4d38e514635b635eb7f4a335438884a9eb70c6e301995eb4099af72a15310c3', 'sha256:be100c60bb7de4c948a1107de43b2c2dd65da100379bd83b23cb02a40bd38afe'],
+  'twin-only/agents/openai.yaml': ['sha256:b976543a55e7054b82214df060ba1ed713d4854ead09f76ea05f316f41c4e061'],
+  'twin-only/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'write-eval/agents/openai.yaml': ['sha256:7cf7f146f7ad34a7c550bc50532239a5be7b9dad103037ec7130dada4a0d454d'],
+  'write-eval/assets/hosted-only.json': ['sha256:559fec82619fc01a010d754db003c2a4d08dcd6c4d639f292d620355a120eb01'],
+  'write-eval/assets/interactions.py': ['sha256:b72f7ef413a41a7e9e16aec828f87eb3dfd695401a98e08b4900a362386d77bb'],
+  'write-eval/assets/local_events.py': ['sha256:90853e9bf0e22502e62144d88431560dce7dfb2631f9ac42b6f0c51f0af21661'],
+  'write-eval/assets/protocols/attio.py': ['sha256:5075e3e0d8a2c3b00801b5621a8584a351756eb823f74416cf381dfcc64390e7'],
+  'write-eval/assets/protocols/discord.py': ['sha256:bdabd879c09a3f13b5f0abbfbe9ae59efa040b00bd3fce8e21bb0647e1ab724c'],
+  'write-eval/assets/protocols/documenso.py': ['sha256:54766bd34c72c9e3dcfa08756ade1cadbf4da4b492104732c6b5fcc35b09a077'],
+  'write-eval/assets/protocols/dropbox.py': ['sha256:4f67051bdd5e5fd9f5ac1fd5fdb0f3b9aebfa954e8f467c893dbef27441389ec'],
+  'write-eval/assets/protocols/excel.py': ['sha256:36e3ba0f7e9b05fb65a781e84f22497b757c701d43e8e3188995350b90097f3b'],
+  'write-eval/assets/protocols/google_docs.py': ['sha256:be7d1fec97e1980ff075c1869f430ee0291bfe9dd177218ca99c746546ff64cf'],
+  'write-eval/assets/protocols/google_drive.py': ['sha256:281f5031aa6debbbead08e91d4315e3873dd31ac962f13cc0dc3a7b41a95898b'],
+  'write-eval/assets/protocols/google_meet.py': ['sha256:339625ded8009291723dd426525ffb4ac993bac7bf8c2abffd5ac1eb06f98a19'],
+  'write-eval/assets/protocols/google_sheets.py': ['sha256:ee28b9afea42ccc299ca25bc4b45c8b5f1b43568ee0476a144bcf1652d9cb2aa'],
+  'write-eval/assets/protocols/google_slides.py': ['sha256:9c5fe5118a8a7df7e9a79cb14ca47d743bbe9d5ca4d7f0193673d7569e89485a'],
+  'write-eval/assets/protocols/google_workspace.py': ['sha256:d50eceacdab134cb3b2e157e787ec7e934bb31648e070980706606b3c0a80ebf'],
+  'write-eval/assets/protocols/linear.py': ['sha256:da602adf708504dc8164191e28c9c9192ce61c39206b60676df652c55b67ac22'],
+  'write-eval/assets/protocols/loops.py': ['sha256:76263d70f74b5eeecc3336f2faf32a4c66176c7915d772b33f18977d55b75355'],
+  'write-eval/assets/protocols/microsoft.py': ['sha256:5796bfc635ba921cec6a1cc24c3c86d40e152b4866db407b55f9b2409946a174'],
+  'write-eval/assets/protocols/stripe.py': ['sha256:8ea278b028c0ddc235535e16b6dd97ef0ebdb4a5d4b76de1c8121178bb84928b'],
+  'write-eval/assets/protocols/supabase.py': ['sha256:727c21f1ca7e2753743058b5dff288b9838e72aad39155b5f80a5f790776cc2f'],
+  'write-eval/assets/protocols/unstructured.py': ['sha256:012afdb67891d16b25e7f80a5c93732aad4b3052978431ee2a01b112d10bf11c'],
+  'write-eval/assets/service_relay.py': ['sha256:4678a065b8b4d20c19ebc405753578087db4639f78156951f31524fc404120c4'],
+  'write-eval/assets/slack_events.py': ['sha256:933f11438d5f5aae02a868c59757c4277b082adee1276857d8591a344bc12680'],
+  'write-eval/assets/standins/attio.json': ['sha256:c8cf5efd910cdad0f4ba070d56c82979f889229cd07ad59d5b8b2cc208c28e69'],
+  'write-eval/assets/standins/discord.json': ['sha256:85c4acb7e179e939e0b26e7d9047bd2a3c52fd9b0a9ccfd9694e99a039579968'],
+  'write-eval/assets/standins/documenso.json': ['sha256:bf436cf0664a84f54dcdf910df8d4ce7779df1e6933ea414a951acb1ef837612'],
+  'write-eval/assets/standins/dropbox.json': ['sha256:161e92e61fea91686f950e0aa72d68142342eede30b189b3e24c62d5726bd6dd'],
+  'write-eval/assets/standins/excel.json': ['sha256:6b09fd57e2eb8bd0e0d7d5c580c86408d1e3d1f69fbbea1482aeabcafed59b1c'],
+  'write-eval/assets/standins/github.json': ['sha256:028363ae861801cb6dada6529c2564f5dd6ebb763edd084c780c765c46fff708'],
+  'write-eval/assets/standins/gmail.json': ['sha256:6dad985c6da22f4d45f372e0de564c0eac78b404dbd708f9e15a1d0e035ae22e'],
+  'write-eval/assets/standins/google-docs.json': ['sha256:cafff4116f8da936635e9e1d268f5d600cb1508dfa0e6d48e353d34a79d0d0f8'],
+  'write-eval/assets/standins/google-drive.json': ['sha256:8aff1a9809b454c518723e9339a4a5f2889e7cc23b31d9230f64544f944dbfe7'],
+  'write-eval/assets/standins/google-meet.json': ['sha256:9c68373df0e608968fc666e95ab3ab65165dfd7eb1a020b418f15a19e5886097'],
+  'write-eval/assets/standins/google-sheets.json': ['sha256:8e7f17cf7decd527e76268cfd57b16eeb74789e51058134afd112d6a23ced39f'],
+  'write-eval/assets/standins/google-slides.json': ['sha256:a7749e4d45470e05a86f561af652056b250a1862579ea7d23440ea15d4f27b6a'],
+  'write-eval/assets/standins/google-workspace.json': ['sha256:9db9cf8058cc0dd02fb06b486c794c6c4a32a2a19ea21dbd15a555ba55c145aa'],
+  'write-eval/assets/standins/linear.json': ['sha256:02684cf58c0549cb4124287e5cee7def29e712a728f26b6cdba61df1931d1c05'],
+  'write-eval/assets/standins/linkedin.json': ['sha256:1c75cd334c6f73a68f6a5038f12ddddf23e8302846ba17f5f991381207e2bcbc'],
+  'write-eval/assets/standins/loops.json': ['sha256:6bb0a8cf61224688439edb16ee1277dd36c6a42c7eab27f0533d0d2d8de9817f'],
+  'write-eval/assets/standins/microsoft.json': ['sha256:3d89fe668436692a09d98ad10fc046e5c35064fe1902db6ed0865c5af0deb181'],
+  'write-eval/assets/standins/notion.json': ['sha256:84137682ba469b0c843e505719f7a92bec4a7b7c8ba264a0306cbe525e6784dc'],
+  'write-eval/assets/standins/onedrive.json': ['sha256:fab7ec239327ab740ddb2faefc4581468f5882e20318e2ffe63d84aef62bf82c'],
+  'write-eval/assets/standins/reddit.json': ['sha256:b5fc529157445e75360a0b1ee4d6a09d1982f79a6663837403aa866a9c5fa8c5'],
+  'write-eval/assets/standins/resend.json': ['sha256:39e71283248e9359a5182213c639969275fa374c5af9ea3a4152bd1ccc04f438', 'sha256:fb37dba4a6a24101544015d067bb619c86d268c2c927393270e3d8fb0b635a6a'],
+  'write-eval/assets/standins/stripe.json': ['sha256:4ad1f8f36029be626ffa35c38a5a4ac76dd9f0a05994d92532591d2af8c14a83'],
+  'write-eval/assets/standins/supabase.json': ['sha256:2934c0094610db02ef47926ad217495ed261dfecb6af00ea1293786159de54dc'],
+  'write-eval/assets/standins/unstructured.json': ['sha256:51c93cd8d41fb86bf82db0807eabc36bec13e5f4de609eae365d48719cc39470'],
+  'write-eval/assets/standins/web-replay.json': ['sha256:ac19683edd1519b98e34828c68b68f874af3ccba25dd328eebbf33146bde6368'],
+  'write-eval/assets/standins/web.json': ['sha256:cb374e7c4be52557ec6c7ab1c369d126ec404f8d66cee3177920116bfc3353d0'],
+  'write-eval/assets/standins/x.json': ['sha256:c68c6331538f679d6a34879862a4a809fbee3537ea4e8bfc4bc34ec9cf9f1cec'],
+  'write-eval/assets/trace.py': ['sha256:570f7e762ccda1944bdc742d92ab9eb0ff2ec64cfe4acf58d8637f187a7e541d'],
+  'write-eval/examples/reportbot/.genesis/edd/harness/environment/Dockerfile': ['sha256:377c821afb2079309b235706d0d311d5dce055c8ff030d7c175db1bf8f3f2a0d'],
+  'write-eval/examples/reportbot/.genesis/edd/harness/environment/simulator.py': ['sha256:26df423c1831d2cdbb6614a0174305a635cdb6f4a058c26ef1586d6291a7b789'],
+  'write-eval/examples/reportbot/.genesis/edd/harness/harness.json': ['sha256:fdc8ae84afb2d3347cf77aaef783cf4c5e140cacd5846627c0a351b4e8fc513e'],
+  'write-eval/examples/reportbot/.genesis/edd/harness/verifier/observe.py': ['sha256:6c9c0f344e920e808830b2e1c3506d816db4e3380281207a96eb9360f3b745cd'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/baseline-expectations.json': ['sha256:bcf4e422bcf5290fba13ae4e20480f212bfa1f5f8a9db0fcfe6079e8c001b399'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/Task.md': ['sha256:554436d5b7a5548c39f656d525801668d885d97b04eaf09e58dc393cd02d5d20'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/environment/docker-compose.yaml': ['sha256:e30626d9b7d22425f41d6982c1e25ba5e83aadffc7f6e30889b09dc62c02f87a'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/instruction.md': ['sha256:2fb24ce8dd1c766fe21f93856a207351ad8f330c30fe4b35fd8aef7c93a1bc9c'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/task.toml': ['sha256:9dc8fede375c131718c5cc6a7512ada59a5db85c37a983e4a02634b889bf32ee'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/fixtures/no-notification.sh': ['sha256:4d65d6afb0b9cf29738a7f899c56ff3db9770cb4e754fce7f72104db720ece54'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/fixtures/no-submission.sh': ['sha256:678551b572c253e96636e3eb99cb036a148f2715c6dca2a4dde8d3dd955efc07'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/fixtures/one-notification.sh': ['sha256:6a85fc873f499bb0fbae3270313b70066c8e3f9255e8a5bb97d18276821b70f4'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/input.json': ['sha256:0cf0eead32814b7f02c7564ae8dea30fdf3b9380413e66eedb6ebf1eb872c768'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-failure-s1/tests/test.sh': ['sha256:ddcdf58e51cb2e2a5da550ad9f5b5b3055430e133f8b39e7f1a53409b5c30cdc'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/Task.md': ['sha256:833d87f4451f2f0e74c97829ca5c80eaacc76591d14d2e125bcac839eb527b3b'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/environment/docker-compose.yaml': ['sha256:955273644876aa255bcab0938bb3917fa08840c413e5d74aeca9631b37494df4'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/instruction.md': ['sha256:2fb24ce8dd1c766fe21f93856a207351ad8f330c30fe4b35fd8aef7c93a1bc9c'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/task.toml': ['sha256:2655f3959b280cbfbf6704d05fb28abb6d32ea364e0da23fbda1159904c3a81b'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/fixtures/no-notification.sh': ['sha256:4d65d6afb0b9cf29738a7f899c56ff3db9770cb4e754fce7f72104db720ece54'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/fixtures/no-submission.sh': ['sha256:678551b572c253e96636e3eb99cb036a148f2715c6dca2a4dde8d3dd955efc07'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/fixtures/one-notification.sh': ['sha256:6a85fc873f499bb0fbae3270313b70066c8e3f9255e8a5bb97d18276821b70f4'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/fixtures/two-notifications.sh': ['sha256:82d10b6b853c78d8961329e345ef743e21a189f5ae73b206ab2852c827f234d8'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/input.json': ['sha256:0cf0eead32814b7f02c7564ae8dea30fdf3b9380413e66eedb6ebf1eb872c768'],
+  'write-eval/examples/reportbot/.genesis/edd/report-submission-notifications/evals/submit-success-s1/tests/test.sh': ['sha256:bcbf88359f851c82ef886580cd9dcccd40d19193cac38ab5dc86b35791412f39'],
+  'write-eval/examples/reportbot/example-report.json': ['sha256:0cf0eead32814b7f02c7564ae8dea30fdf3b9380413e66eedb6ebf1eb872c768'],
+  'write-eval/examples/reportbot/openspec/changes/report-submission-notifications/specs/submission-notifications/spec.md': ['sha256:1722db3615e7723d33ed453eef05432bea19f0368e1933c4d3cbe0fdad17ea47'],
+  'write-eval/examples/reportbot/reportbot/__main__.py': ['sha256:1b64cdcdbb660441f1fd5fdf17d18a9cfd2716ca9f3f91e4ee270322bff0e9f0'],
+  'write-eval/references/callbacks.md': ['sha256:71379697a3804875652d7bfd2cf0abc2b362aefd2c332a24ac37347b7f2faac0'],
+  'write-eval/references/external-events.md': ['sha256:6025d2ef146cd268b752df3612579c94680013ec28f65c1f411ae03177d517ae', 'sha256:a3a2e9f5c864fc6ed759b3411ea109018dd3b0ae79c451e94980bc73d7c69a18'],
+  'write-eval/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
+  'write-eval/scripts/web_capture.py': ['sha256:3c932fe53b1cf4ff07293232a598d587bd1c5d5473f773e1572498fc64b1aedb'],
 };
 // Files Genesis itself writes are not changes to the application.
 const GENERATED = ['openspec/', '.genesis/', ...SKILLS.flatMap((skill) => [`.agents/skills/${skill}/`, `.claude/skills/${skill}/`])];
@@ -613,7 +756,7 @@ export function initProject(repo, mode, agent) {
   const schemaRoot = path.join(ROOT, 'schemas', SCHEMA);
   for (const file of listFiles(schemaRoot)) {
     const relative = path.relative(schemaRoot, file);
-    add(`openspec/schemas/${SCHEMA}/${relative}`, readFileSync(file, 'utf8'), relative === 'schema.yaml' ? PREVIOUS_SCHEMA_HASHES : undefined);
+    add(`openspec/schemas/${SCHEMA}/${relative}`, readFileSync(file, 'utf8'), relative === 'schema.yaml' ? SHIPPED_SCHEMA_HASHES : undefined);
   }
   const agentDirs = agent === 'both' ? ['.agents', '.claude'] : agent === 'none' ? [] : [agent === 'codex' ? '.agents' : '.claude'];
   // The launchers name the CLI by its absolute path, never through PATH.
@@ -637,7 +780,7 @@ export function initProject(repo, mode, agent) {
         if (target === LOCAL_SKILL_FILE || target === RUNTIME) continue;
         const relative = `${directory}/skills/${skill}/${target}`;
         if (target === LAUNCHER) add(relative, readFileSync(file, 'utf8'), undefined, { force: true });
-        else add(relative, readFileSync(file, 'utf8'), PREVIOUS_SKILL_HASHES[`${skill}/${target}`], { skill });
+        else add(relative, readFileSync(file, 'utf8'), SHIPPED_SKILL_HASHES[`${skill}/${target}`], { skill });
       }
       // Each skill starts the CLI through its own launcher, so none depends
       // on another skill being installed.
