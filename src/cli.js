@@ -890,7 +890,7 @@ function dispatch(argv) {
   }
   if (command === 'cloud') {
     const result = cloudMain(argv.slice(1));
-    if (result.status === 'blocked') process.exitCode = 1;
+    if (result?.status === 'blocked') process.exitCode = 1;
     return result;
   }
   if (command === 'twin' || command === 'twin-only') {
