@@ -144,7 +144,7 @@ export function runnerTools() {
   } catch { /* report configuration without echoing credentials */ }
   if (!valid || typeof ticket !== 'string' || !ticket.trim()) {
     gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
-      message: 'Configure GENESIS_EDD_RUNNER_URL (HTTPS origin) and a Genesis run ticket in GENESIS_EDD_RUNNER_TOKEN. No provider login is required.' });
+      message: 'Sign in to Genesis Cloud with `edd cloud login` before running a hosted check or eval. Set GENESIS_EDD_CLOUD_URL or pass --url if the Cloud origin is not preconfigured.' });
   }
   return { harbor: 'harbor 0.27.0', docker: null, cpus: 1, gaps };
 }

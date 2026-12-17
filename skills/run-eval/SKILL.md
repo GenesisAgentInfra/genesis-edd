@@ -51,7 +51,7 @@ For a result involving a dynamic choice, trace the observed subject through
 the approvals and effects. Use [receipt inspection](references/observed-subject.md)
 to diagnose a mismatch. Retain the original trial evidence and verdict.
 
-Only when this change has no selected environment, offer **Run locally (Docker)** and **Run in the cloud (InstaBox)** in the user's language. Use the host's choice control when available, or ask in chat, and wait for the answer. Reuse an explicit selection already made for this change. Credentials, a running Docker daemon, a previous unrelated run or a generic “go ahead” do not select a backend. A missing cloud ticket does not authorize a switch to local.
+Only when this change has no selected environment, offer **Run locally (Docker)** and **Run in the cloud (InstaBox)** in the user's language. Use the host's choice control when available, or ask in chat, and wait for the answer. Reuse an explicit selection already made for this change. Credentials, a running Docker daemon, a previous unrelated run or a generic “go ahead” do not select a backend. If Cloud sign-in is missing, show `edd cloud login` as the next step; do not switch to local automatically.
 
 If the app needs a model, use the [model access handoff](references/runs.md#model-access).
 For a direct run with no handoff, inspect the model route and ask for the
@@ -80,7 +80,7 @@ comparisons and retries inherit the target but require their own approval. The h
 runner receives the selected task, its Python adapter and portable build
 inputs. It provisions one isolated VM per attempt and collects the actual
 service records before grading. Use [hosted setup](references/runs.md#instabox)
-and report the cleanup receipt. Users need a Genesis run ticket. Keep
+and report the cleanup receipt. Users sign in with `edd cloud login` before their first hosted run. Keep
 InstaBox and Railway credentials on the controller. Never fall back to a
 local run when a cloud run fails. Explicit `--env daytona` still selects
 [Harbor's Daytona adapter](references/runs.md#daytona). Without a selection, `run start` returns the two choices and starts nothing.
