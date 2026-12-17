@@ -1,6 +1,7 @@
 name: Test
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -8,8 +9,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      # A failure in one part does not hide the failures of the others.
+      fail-fast: false
       matrix:
         node: ['22.20.0', '24']
+        # Node splits the test files between the parts; together they run all.
+        shard: ['1/4', '2/4', '3/4', '4/4']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,8 +23,9 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: npm test
+      - run: npm test -- --test-shard=${{ matrix.shard }}
       - name: Test the Claude directory bundle
+        if: matrix.shard == '1/4'
         env:
           GENESIS_EDD_SKIP_MAP: '1'
         run: |
