@@ -3653,6 +3653,7 @@ function selectionCheck(outcomes, referenceFor) {
 function recordRun(repo, name, options, held, joined = null) {
   const backend = options.env ?? 'docker';
   const modelAccess = modelSelection(repo, options);
+  const modelConfig = modelAccess?.baseUrl || modelAccess?.mapping ? digest(JSON.stringify(modelAccess)) : null;
   if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
   if (options.browserOrigin !== undefined && (backend !== 'instabox' || options.unavailable !== undefined)) {
     throw new Error('--browser-origin requires an InstaBox run with --env instabox.');
@@ -4189,7 +4190,7 @@ function recordRun(repo, name, options, held, joined = null) {
     const needs = liveNeeds(item, packageDeclarations(repo, item.directory, agentOf(item)).variables.map((v) => v.name));
     // Only the selected provider is satisfied via the VM gateway. Other live needs
     // and every declared host variable keep their original consent checks.
-    if (needs && modelAccess) needs.names = needs.names.filter((v) => v !== MODEL_PROVIDER_ENV[modelAccess.provider]);
+    if (needs && modelAccess) needs.names = needs.names.filter((v) => v !== MODEL_PROVIDER_ENV[modelAccess.provider] && !Object.values(modelAccess.mapping?.env ?? {}).includes(v));
     return { directory: item.directory, agent: agentOf(item), needs };
   }), options);
   let host = hostOf(order);
@@ -4216,6 +4217,7 @@ function recordRun(repo, name, options, held, joined = null) {
     if (earlierRun && ['review', 'repair'].includes(parallelDisposition(earlierRun)) && earlierRun.parallel.plan === parallel.plan
       && (earlierRun.environment_ref?.backend ?? 'docker') === backend
       && (earlierRun.environment_ref?.model_provider ?? null) === (modelAccess?.provider ?? null)
+      && (earlierRun.environment_ref?.model_config_sha256 ?? null) === modelConfig
       && earlierRun.environment_ref?.harbor === tools.harbor && JSON.stringify(earlierRun.host_env) === JSON.stringify(hostRecord(host))) {
       verifyCandidateRecord(repo, name, earlierRun);
       return { ...earlierRun, directory: path.join(runs, earlierRun.run_id), reused: true, disposition: parallelDisposition(earlierRun) };
@@ -4488,7 +4490,7 @@ function recordRun(repo, name, options, held, joined = null) {
             task.hosts = stageInstaBox(staged, { screen: true, modelProvider: modelAccess?.provider });
             task.browserOrigin = browserOrigin;
           } else {
-            Object.assign(task, stageHostedEval(staged, { catalog: catalogForRun, modelProvider: modelAccess?.provider,
+            Object.assign(task, stageHostedEval(staged, { catalog: catalogForRun, modelProvider: modelAccess?.provider, modelMapping: modelAccess?.mapping,
               baseline: hostedBaselineBindings(base, item.id), uploadAuthorized: options.env === 'instabox' }));
           }
         }
@@ -4785,7 +4787,7 @@ function recordRun(repo, name, options, held, joined = null) {
     // attempts is the number each package with a live dependency makes;
     // attempts_by_case what each package that ran made. Head runs copy the
     // plan of their base record.
-    environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), ...(modelAccess ? { model_provider: modelAccess.provider, model_source: modelAccess.source } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
+    environment_ref: { harbor: tools.harbor, ...(cloud ? { backend } : {}), ...(modelAccess ? { model_provider: modelAccess.provider, model_source: modelAccess.source, ...(modelConfig ? { model_config_sha256: modelConfig } : {}) } : {}), agent: executes ? agent : null, model: executes ? model ?? null : null, attempts,
       ...(executes && backend === 'instabox' && !browserOrigin ? { mode: 'eval',
         cloud_bindings: Object.fromEntries(ran.map(({ id }) => [id, remoteTasks.get(id).cloud.service_bindings])),
         compose_services: Object.fromEntries(ran.map(({ id }) => [id, remoteTasks.get(id).custom])) } : {}),

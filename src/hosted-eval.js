@@ -20,7 +20,7 @@ export function hostedBaselineBindings(base, id) {
   return null;
 }
 
-export function stageHostedEval(task, { catalog, baseline, modelProvider, uploadAuthorized }) {
+export function stageHostedEval(task, { catalog, baseline, modelProvider, modelMapping, uploadAuthorized }) {
   if (uploadAuthorized !== true) throw cloudBlocked('upload_not_authorized');
   const env = path.join(task, 'environment');
   const doc = parse(readFileSync(localPath(env, 'docker-compose.yaml'), 'utf8'), { merge: true });
@@ -42,6 +42,6 @@ export function stageHostedEval(task, { catalog, baseline, modelProvider, upload
   const cloud = cloudJobOptions({ mode: 'eval', service_bindings, upload_authorized: uploadAuthorized }, cloudServices);
   const placement = cloudServices.length || names.some(runtimeSidecar) ? { cloudServices,
     slackRecordReplies: cloudServices.includes('slack') && Boolean(doc.configs?.record) } : {};
-  const hosts = stageInstaBox(task, { ...placement, modelProvider });
+  const hosts = stageInstaBox(task, { ...placement, modelProvider, modelMapping });
   return { hosts, cloud, custom };
 }

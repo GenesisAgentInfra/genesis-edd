@@ -1577,8 +1577,9 @@ function journeyCaseProblem(value) {
   if (!record(value) || !['instruction', 'world', 'expected'].every((key) => nonempty(value[key]))) {
     return 'a shared case needs non-empty instruction, world and expected strings';
   }
-  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts', 'lookups', 'stages', 'web_replay', 'external_events'].includes(key))) return 'unknown shared case field';
+  if (Object.keys(value).some((key) => !['instruction', 'world', 'expected', 'services', 'desktop', 'receipts', 'lookups', 'stages', 'web_replay', 'external_events', 'input_bindings'].includes(key))) return 'unknown shared case field';
   if (value.services !== undefined && !(Array.isArray(value.services) && value.services.every((name) => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name)))) return 'services lists stand-in service names';
+  if (value.input_bindings !== undefined && (!Array.isArray(value.stages) || !Array.isArray(value.input_bindings) || !value.input_bindings.length)) return 'CLI bindings require stages and nonempty declarations';
   const pin = value.web_replay;
   if (pin !== undefined && (!value.services?.includes('web-replay') || !record(pin) || Object.keys(pin).length !== 2 ||
       !screenOrigin(pin.origin) || new URL(pin.origin).port || typeof pin.digest !== 'string' || !/^[0-9a-f]{64}$/.test(pin.digest))) {
@@ -1792,6 +1793,7 @@ function loadJourneyCase(repo, name, caseFile, source, { design = false } = {}) 
     }
     // The environment is rediscovered. In particular an old origin or its
     // supposed access status cannot grant a new package live access.
+    if (Object.hasOwn(value.journey_case, 'input_bindings')) throw new Error('--case-file: keep input_bindings at the design root.');
     journeyCase = value.journey_case;
   } else if (record(value) && ('evidence_proposals' in value || 'input_bindings' in value)) {
     if (!design) throw new Error('--case-file: use eval design --write to keep evidence_proposals and input_bindings, then supply the saved design to eval new.');
@@ -2056,6 +2058,7 @@ export function newEval(repo, name, options = {}) {
   }
   let preflight;
   if (journeyCase) {
+    if (Array.isArray(bindings) && bindings.length && journeyCase.desktop !== true) journeyCase.input_bindings = bindings;
     const legacy = !workflow && existsSync(path.join(eddDirectory(repo, name), 'evals', JOURNEY, 'tests/checks.json')) &&
       !journeyCase.stages && !options.preflight && !options.cloud && !requiresBrowser(source.handoff);
     if (legacy) warnings.push('Existing case without stage bindings. Its capabilities remain unassessed.');
@@ -5690,6 +5693,9 @@ function validateCase(context, item, fail, warn, issue) {
   // Check the bytes the adapter will actually receive. Older packages can
   // omit stages and a multi-step package carries separate instructions.
   for (const file of inputs) {
+    // inspectStages validated all paths against this exact instruction above.
+    if (file === 'instruction.md' && checks.journey_case?.input_bindings?.length &&
+        read(file) === checks.journey_case.instruction.trim() + '\n') continue;
     for (const { reason, ...facts } of instructionSlotGaps(read(file))) {
       issue('capability_unavailable', reason, { ...facts, file });
     }

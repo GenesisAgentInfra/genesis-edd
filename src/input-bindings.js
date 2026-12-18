@@ -1,4 +1,4 @@
-// Design-only. A declaration describes where to look, never a value or
+// A CLI projection is executable only after strict package validation. A declaration describes where to look, never a value or
 // permission to act. Keep these restrictions in sync with observed_inputs.py.
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (v, fields) => object(v) && Object.keys(v).every((k) => fields.includes(k));
@@ -40,7 +40,7 @@ function declaredSource(journey, from, target) {
 
 const targetKey = (record, path, field) => JSON.stringify([record, path, field]);
 
-// The strict capability check still blocks every slot. Here we also need
+// The strict capability check blocks all but fully declared CLI slots. We need
 // distinct typed JSON paths within a record, including repeated uses of the
 // same projection. Keys, free text and unsupported paths stay unbindable.
 function targets({ instruction, stages }, records) {
@@ -100,7 +100,12 @@ export function inputBindingPlan(journey, entries = [], records, gaps = []) {
     if (type !== 'string' && (!whole || path.includes('$event'))) {
       throw new Error(at + ' must use string for embedded text and event selectors.');
     }
-    if (!browser || browser.record >= record || browser.record > from?.record) {
+    const cli = journey.desktop !== true && !journey.stages.some((stage) =>
+      stage.event || stage.needs.some((need) => need.interface === 'browser')) &&
+      from?.channel === 'service' && from.source === 'slack' && from.action === 'POST /chat.postMessage' &&
+      field === 'ts' && type === 'string' && whole && path.length === 1 &&
+      ['ts', 'thread_ts', 'approval_thread_ts', 'thread_id'].includes(path[0]);
+    if (!cli && (!browser || browser.record >= record || browser.record > from?.record)) {
       throw new Error(at + ' needs a browser observation before the target and no later than its source.');
     }
     if (from === 'initial') {
@@ -112,7 +117,7 @@ export function inputBindingPlan(journey, entries = [], records, gaps = []) {
       throw new Error(at + ' needs initial or an earlier declared record, channel, source and action.');
     } else observed.add(field);
     types.set(field, type);
-    Object.assign(row, { type, from, status: from === 'initial' ? 'initial_required' : 'observation_required' });
+    Object.assign(row, { type, from, status: cli ? 'service_receipt_required' : from === 'initial' ? 'initial_required' : 'observation_required' });
   }
   // Reuse the capability scanner for non-caller locations, including query
   // parameters encoded by the authoring helper. None can be interpolated.
@@ -123,4 +128,18 @@ export function inputBindingPlan(journey, entries = [], records, gaps = []) {
     }
   }
   return plan;
+}
+
+// Re-derive from actual templates, never trust a saved design's input_plan.
+export function cliInputPlan(journey, harness, gaps) {
+  if (harness?.agent !== 'genesis_runtime:RuntimeAgent' || harness.http || harness.stdin_mode !== 'lines' ||
+      !Array.isArray(journey.input_bindings) || !journey.input_bindings.length || journey.input_bindings.length > 64) return false;
+  try {
+    const rows = journey.instruction.split('\n').filter((v) => v.trim()).map((line) => JSON.parse(line));
+    const plan = inputBindingPlan(journey, journey.input_bindings, rows.length, gaps);
+    if (!rows.every(object) || plan.length !== journey.input_bindings.length ||
+        !plan.every((row) => row.status === 'service_receipt_required')) return false;
+    for (const { record, path } of plan) rows[record - 1][path[0]] = null;
+    return !JSON.stringify(rows).includes('{{');
+  } catch { return false; }
 }

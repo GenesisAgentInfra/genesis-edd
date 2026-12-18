@@ -266,16 +266,25 @@ export function stageInstaBox(task, options = {}) {
   } else if (!sidecars.length && main.network_mode !== 'none') throw new Error('Hosted tasks must disable public networking.');
   if (modelProvider !== undefined) {
     if (typeof modelProvider !== 'string' || !Object.hasOwn(MODEL_PROVIDER_ENV, modelProvider) || screen) throw new Error('Unsupported hosted model configuration.');
+    const mapping = options.modelMapping;
+    if (mapping && (modelProvider !== 'openai' || doc.services['edd-model'])) throw new Error('Cannot combine a model mapping with a model stub or a non-OpenAI provider.');
     const variable = MODEL_PROVIDER_ENV[modelProvider];
     const base = modelProvider === 'openai' ? 'OPENAI_BASE_URL' : 'ANTHROPIC_BASE_URL';
     main.environment ??= {};
     if (Array.isArray(main.environment) || typeof main.environment !== 'object'
-        || [base, variable, ...(modelProvider === 'openai' ? ['OPENAI_API_BASE'] : ['ANTHROPIC_AUTH_TOKEN'])]
+        || [base, variable, ...Object.values(mapping?.env ?? {}), ...(modelProvider === 'openai' ? ['OPENAI_API_BASE'] : ['ANTHROPIC_AUTH_TOKEN'])]
           .some((key) => Object.hasOwn(main.environment, key))) {
       throw new Error('Existing provider configuration conflicts with hosted model access. Keep the project route or explicitly resolve it before running.');
     }
     main.environment[variable] = 'genesis-vm-only';
     main.environment[base] = 'http://127.0.0.1:18127' + (modelProvider === 'openai' ? '/v1' : '');
+    if (mapping) {
+      const { env, name } = mapping;
+      main.environment[env.base] = main.environment[base];
+      main.environment[env.key] = main.environment[variable];
+      if (env.mode) main.environment[env.mode] = 'http';
+      if (env.model) main.environment[env.model] = name;
+    }
   }
   if (names.length || screen || modelProvider) main.volumes = ['./.edd-receipts:/evidence/services:ro', './.edd-bus:/opt/edd-bus:ro'];
   main.stop_grace_period ??= '0s';
@@ -299,7 +308,8 @@ export function hostedCall(item, target, logs, options, steps) {
     ...(cloud ? { cloud } : {}),
     ...proofOptions(options, cloud),
     ...(options.browserOrigin ? { browser_origin: options.browserOrigin } : {}),
-    ...(access ? { model_provider: access.provider } : {}),
+    ...(item.journey_case?.input_bindings ? { input_bindings: item.journey_case.input_bindings } : {}),
+    ...(access ? { model_provider: access.provider, ...(access.baseUrl ? { model_base_url: access.baseUrl } : {}) } : {}),
     hosted_required: Object.keys(item.hosts).filter((name) => usesHostedProvider(name)) };
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     ...(args.proof ? { proof: args.proof } : {}),

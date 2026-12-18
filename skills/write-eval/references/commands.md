@@ -356,6 +356,36 @@ The runner checks the selected backend again before it creates a machine.
 
 ## Input bindings
 
+### Cloud CLI thread inputs
+
+For a generated `stdin-json` CLI with `desktop: false`, use a single journey
+and one JSON object per line. For example, a caller creates a draft, then
+asks to send the approved draft in a separate invocation:
+
+```jsonl
+{"action":"prepare"}
+{"action":"send","approval_thread_ts":"{{ts}}"}
+```
+
+Declare Slack and the first record's `POST /chat.postMessage` need. Add this
+**top-level** field to the raw case, then use `eval design --write`, check
+`eval environment` with `--env instabox` and pass the saved design to `eval new`:
+
+```json
+{"input_bindings":[{"record":2,"path":["approval_thread_ts"],"field":"ts","type":"string","from":{"record":1,"channel":"service","source":"slack","action":"POST /chat.postMessage"}}]}
+```
+
+`service_receipt_required` is resolved only during the hosted attempt. The
+source must issue one successful JSON parent post to the official Slack Twin.
+Use a whole string slot in `ts`, `thread_ts`, `thread_id` or `approval_thread_ts`
+at the top level. A missing, mistyped or ambiguous receipt stops the next call.
+No stdout, fixed thread timestamp, browser, local Docker, or authorization
+fields. Schedule the human reply separately with `thread_reply` or an external
+event. Verify the approver, thread, timing and downstream effects independently.
+Other slots still block execution.
+
+### Browser selections
+
 Use optional top-level `input_bindings` in a raw `eval design` case when a
 later JSON input depends on browser discovery. For a JSON-lines adapter,
 this example needs the title of the observed book and its existing hold ID.
@@ -396,7 +426,7 @@ Read `input_plan` in the design and environment reports. `initial_required`
 flags a starting prerequisite, including first-record data.
 `observation_required` needs independent evidence from an earlier record.
 `unbound` lacks a declaration and `unsupported` marks an ineligible location.
-The plan is advisory. Neither a saved session nor a binding supplies a
+The browser plan is advisory. Neither a saved session nor a binding supplies a
 value. Every remaining slot blocks `eval new`. If the caller can legitimately
 provide a concrete value, remove its binding, save the revised case and
 repeat preflight. If the choice can only be known during the trial, keep
