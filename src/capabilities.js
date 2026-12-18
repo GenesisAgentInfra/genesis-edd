@@ -1,5 +1,6 @@
 // Only service metadata crosses the discovery boundary. The CLI never sends
 // the case, kit, names or seed to a provider to decide whether a plan fits.
+import { cliInputPlan } from './input-bindings.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -353,7 +354,10 @@ function assessStages(kit, scenarios, journey, local, cloud, requireKit, pending
   let harness = {};
   try { harness = readJSON(path.join(kit, 'harness.json')); } catch { /* default to one input */ }
   const screen = screenCompatible(harness, journey);
-  for (const item of unboundInputs(journey, harness?.stdin_mode === 'lines')) {
+  const slots = unboundInputs(journey, harness?.stdin_mode === 'lines');
+  const bound = !pending && journey.input_bindings !== undefined && cliInputPlan(journey, harness, slots);
+  if (!pending && journey.input_bindings !== undefined && !bound) gap(null, 'Invalid CLI bindings. Use a generated stdin-json CLI and exact, fully bound Slack thread inputs.');
+  for (const item of bound ? [] : slots) {
     if (pending) pending.push(item);
     else gaps.push({ stage: null, ...item });
   }
@@ -530,6 +534,7 @@ function assessStages(kit, scenarios, journey, local, cloud, requireKit, pending
   }
   const localGaps = [...services].filter((key) => own(local.services, key)?.hosted_only)
     .map((service) => ({ service, reason: 'local protocol is a placeholder that requires a hosted sandbox' }));
+  if (bound) localGaps.push({ service: 'slack', reason: 'CLI thread input bindings require the Cloud Slack Twin.' });
   const eventError = eventProblem(journey.external_events, journey.services);
   if (eventError) gap(null, eventError);
   for (const event of eventError ? [] : list(journey.external_events)) {

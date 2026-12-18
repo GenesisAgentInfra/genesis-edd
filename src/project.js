@@ -179,6 +179,7 @@ export const SHIPPED_SKILL_HASHES = {
   'agent-spec/scripts/run.mjs': [
     'sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858','sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
   'write-eval/references/commands.md': [
+    'sha256:51123825ec8034141eb473b509bb35ca3761ba71b17af5fe5890a01b456c3bed',
     'sha256:a711c4810fa67c6571c47d4e61f41bad2c6f44637fb9f3cfaed9efdc977472da',
     'sha256:6ab7eddc65002214e6845f54d05d9940e178720a61ea94e161a39205a8609c24',
     'sha256:251f616af92f0b442a9a0746b5c84d921d3124a69760c01b5a10f8fc06f897d5',
@@ -241,6 +242,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:ea62ef4402544e26eca0fe3113155e35977364afd9a7c38235d7c57b55bba080',
   ],
   'run-eval/references/runs.md': [
+    'sha256:a50a1b956bd854c03ea5382baaf71a1498c3434a6a030d0b7760209eca5a6bdb',
     'sha256:4df9326436efdd2fb2575c6adf6b1a52d988868deef36223a021ab93e0b30dac',
     'sha256:7cbcc3f3f0727cede8f786c892713b60432b2cab34edd492a389cd55a689c960',
     'sha256:10b607fc991fc045dcb330740125fdc72447861fcd514d3b8d487d1a97c91e57',
