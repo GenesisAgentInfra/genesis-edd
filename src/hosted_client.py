@@ -842,7 +842,7 @@ def cloud_download(status, expected, target, runner, proof=None):
     return data, receipt
 
 
-def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=None, job_error=None, screen=False, model_provider=None):
+def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=None, job_error=None, screen=False, model_provider=None, model_base_url=None, bound_inputs=None):
     # No links, traversal, special files, overwrites of another call, or remote code execution.
     expanded = 0
     receipt = None
@@ -895,7 +895,12 @@ def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=Non
     try:
         if job_error:
             raise RuntimeError(job_error)
-        if model_provider and (not receipt or receipt.get('model_access') != {'provider': model_provider, 'scope': 'attempt'}):
+        if bound_inputs and (not receipt or receipt.get('bound_inputs') != bound_inputs):
+            raise RuntimeError('Missing CLI input binding receipt')
+        expected_access = {'provider': model_provider, 'scope': 'attempt'}
+        if model_base_url:
+            expected_access['upstream_sha256'] = hashlib.sha256(model_base_url.encode()).hexdigest()
+        if model_provider and (not receipt or receipt.get('model_access') != expected_access):
             raise RuntimeError('Missing VM model access receipt')
         if not receipt or receipt.get('error') or receipt.get('harbor_exit')!=0:
             raise RuntimeError('Cloud execution failed. Inspect the attempt log and Harbor result.')
@@ -978,12 +983,20 @@ def main():
         opts = dict(opts, desktop=False)
     provider = opts.get('model_provider')
     runner = access() if provider or modern is not None else None
+    bindings = opts.get('input_bindings')
+    base_url = opts.get('model_base_url')
+    if bindings or provider:
+        health = request('GET','/healthz',runner=runner,timeout=8)
+        if bindings and health.get('input_bindings') != 'slack-thread-v1':
+            raise RuntimeError('Runner does not support CLI thread bindings')
+        if base_url and health.get('model_upstream') != 'openai-https-v1':
+            raise RuntimeError('Runner does not support custom model upstreams')
     if provider:
         local = json.loads(sys.argv[6])
         if (opts.get('browser_origin') or provider not in ('openai','anthropic')
                 or local.get('source') not in ('environment','keychain','shared-keychain')):
             raise ValueError('Invalid provider selection')
-        if request('GET','/healthz',runner=runner,timeout=8).get('model_key') != 'rsa-oaep-sha256-v1':
+        if health.get('model_key') != 'rsa-oaep-sha256-v1':
             raise RuntimeError('Runner does not support temporary model access')
     payload = bundle(task,kit,opts)
     payload_digest = hashlib.sha256(payload).hexdigest()
@@ -1110,7 +1123,8 @@ def main():
                 try:
                     receive(data,staging,n,status['audit'].get('evidence_sha256'),
                             desktop=opts.get('desktop', False), diagnostics=None if screen else target,
-                            job_error=job_error, screen=bool(screen), model_provider=provider)
+                            job_error=job_error, screen=bool(screen), model_provider=provider,
+                            model_base_url=base_url, bound_inputs=len(bindings) if bindings else None)
                     if screen:
                         trials = [p.name for p in (staging/'harbor').iterdir() if (p/'result.json').is_file()]
                         if len(trials) != 1:

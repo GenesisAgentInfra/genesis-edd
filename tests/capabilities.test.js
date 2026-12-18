@@ -224,3 +224,39 @@ test('sealed Slack, handoff, local transport and clock checks use synthetic rece
     cwd: path.join(ROOT,'tests'), env: { ...process.env, PYTHONPATH: path.join(ROOT,'skills/write-eval/assets') },
   });
 });
+
+test('a saved CLI design keeps an exact Cloud Slack projection through packaging and validation', async (t) => {
+  const { designJourney } = await import('../src/eval.js');
+  const { hostedCall } = await import('../src/instabox.js');
+  const { repo, root } = readyProject(t, { check: false });
+  const kit = path.join(repo, '.genesis/edd/harness');
+  const agent = 'genesis_runtime:RuntimeAgent';
+  writeFileSync(path.join(kit, 'harness.json'), JSON.stringify({ agent, stdin_mode: 'lines', standin_image: 'python@sha256:' + '1'.repeat(64) }));
+  const brief = newEval(repo, CHANGE, { journey: true, caseBrief: true });
+  const ids = brief.success_path.map((s) => s.id);
+  const from = { record: 1, channel: 'service', source: 'slack', action: 'POST /chat.postMessage' };
+  const binding = { record: 2, path: ['approval_thread_ts'], field: 'ts', type: 'string', from };
+  const input = { instruction: '{"action":"prepare"}\n{"action":"send","approval_thread_ts":"{{ts}}"}',
+    world: 'A draft', expected: 'Check the new thread', services: ['slack'], desktop: false,
+    stages: [{ record: 1, covers: ids.slice(0, 1), needs: [{ service: 'slack', route: from.action }] },
+      { record: 2, covers: ids.slice(1), needs: [{ service: 'slack', route: 'GET /conversations.replies' }] }], input_bindings: [binding] };
+  writeFileSync(path.join(repo, 'case.json'), JSON.stringify(input));
+  const design = designJourney(repo, CHANGE, { caseFile: 'case.json', write: true });
+  assert.equal(design.input_plan[0].status, 'service_receipt_required');
+  const options = { caseFile: path.join(root, 'design.json'), journey: true };
+  const { preflight } = newEval(repo, CHANGE, { ...options, preflight: true });
+  assert.deepEqual(preflight.gaps, []);
+  assert.equal(preflight.local.status, 'blocked');
+  assert.deepEqual(newEval(repo, CHANGE, options).created, ['journey']);
+  assert.deepEqual(planEval(repo, CHANGE).errors, []);
+  const file = path.join(root, 'evals/journey/tests/checks.json');
+  const saved = JSON.parse(readFileSync(file));
+  assert.deepEqual(saved.journey_case.input_bindings, [binding]);
+  const item = { id: 'journey', directory: root, journey_case: saved.journey_case, hosts: { slack: {} } };
+  const call = hostedCall(item, root, root, { agent, timeout: 1 }, 1);
+  assert.deepEqual(JSON.parse(call.command.at(-1)).input_bindings, [binding]);
+  assert.deepEqual(validateEval(repo, CHANGE).gaps.filter((g) => g.code === 'capability_unavailable'), []);
+  saved.journey_case.input_bindings[0].from.record = 2;
+  writeFileSync(file, JSON.stringify(saved));
+  assert.ok(validateEval(repo, CHANGE).gaps.some((g) => g.code === 'capability_unavailable'));
+});

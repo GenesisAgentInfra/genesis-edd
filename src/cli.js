@@ -390,7 +390,8 @@ Runs
       and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
       Cloud requires fresh --authorize-upload. --allow-env is local only.
   run start NAME [--env docker|instabox|cloud|daytona] [--authorize-upload]
-                 [--model-provider openai|anthropic --model-source environment|keychain|shared-keychain] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
+                 [--model-provider openai|anthropic --model-source environment|keychain|shared-keychain]
+                 [--model-base-url HTTPS_API_ROOT] [--model-env base=VAR,key=VAR[,mode=VAR][,model=VAR] --model-name NAME] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
                  [--yes | --allow-env NAME[,NAME]] [--without-env NAME[,NAME]]
@@ -677,6 +678,7 @@ const OPTIONS = {
     start: {
       env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, 'browser-origin': { type: 'string' },
       'model-provider': { type: 'string' }, 'model-source': { type: 'string' },
+      'model-base-url': { type: 'string' }, 'model-env': { type: 'string' }, 'model-name': { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
       yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true }, 'without-env': { type: 'string', multiple: true }, 'retry-after': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' },
@@ -1181,7 +1183,7 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
-    if ((values['model-provider'] !== undefined || values['model-source'] !== undefined) && values.env !== 'instabox') {
+    if (['model-provider', 'model-source', 'model-base-url', 'model-env', 'model-name'].some((key) => values[key] !== undefined) && values.env !== 'instabox') {
       throw new Error('Select --env instabox explicitly for model access.');
     }
     if (values['browser-origin'] !== undefined && values.env !== 'instabox') {
@@ -1192,9 +1194,9 @@ function dispatch(argv) {
       process.exitCode = 2;
       return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
-    const { 'model-provider': modelProvider, 'model-source': modelSource, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
+    const { 'model-provider': modelProvider, 'model-source': modelSource, 'model-base-url': modelBaseUrl, 'model-env': modelEnv, 'model-name': modelName, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
     delete rest['authorize-upload'];
-    const result = startRun(repo, name, { ...rest, ...execution, modelProvider, modelSource, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
+    const result = startRun(repo, name, { ...rest, ...execution, modelProvider, modelSource, modelBaseUrl, modelEnv, modelName, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
       approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;

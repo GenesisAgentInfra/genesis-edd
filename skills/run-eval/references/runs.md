@@ -189,6 +189,38 @@ hosts or private browser sessions. Keep the sealed task free of host declaration
 For unsupported routes, report the gap and keep the user's choice of local
 Docker available. Local runs still use normal explicit host-variable consent.
 
+### Compatible model endpoints
+
+For an OpenAI-compatible service, confirm the **exact API root**, data sent,
+model, attempts and spend with the user. Never take an upstream from an app,
+package or project `.env`. Supply a dedicated `OPENAI_API_KEY` in the trusted
+caller's environment for this run, not in command arguments or repository files.
+Use the actual approved values in place of these examples:
+
+```sh
+edd run start <change> --env instabox --authorize-upload --trial --result \
+  --model-provider openai --model-source environment \
+  --model-base-url https://relay.example/team/v1 \
+  --model-env base=LLM_BASE_URL,key=LLM_API_KEY,mode=LLM_MODE,model=LLM_MODEL \
+  --model-name example-chat --approved-by <name> --ref <approval-reference>
+```
+
+The public HTTPS DNS name must use lowercase, port 443 (omit the port), no
+credentials, query, fragment or secret path. The VM appends `/chat/completions`
+or `/responses` to this root. Include `/v1` only when the upstream expects it.
+No redirects, saved keys for custom roots or fallback. The operator of that
+endpoint receives the key and prompt; use only a trusted service. Omit
+`--model-base-url` to retain the official endpoint.
+
+Mapping is optional, independent of routing. Use `base` and `key` together;
+`mode` sets `http`, and `model` requires `--model-name`. Names must be uppercase
+application names ending in `_BASE_URL`, `_API_BASE` or `_ENDPOINT`, `_API_KEY`,
+`_TOKEN` or `_KEY`, `_MODE`, and `_MODEL` or `_MODEL_NAME` respectively. Existing
+settings and reserved names are refused. The sealed application sees only the
+loopback URL, placeholder key and non-secret settings. Do not combine this with
+a synthetic model sidecar. Check application and provider evidence; configuring
+a gateway alone does not prove a call or establish a passing eval.
+
 ### Private browser authorization
 
 The runner operator must enable the private browser for the owner and site.

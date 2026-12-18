@@ -3,6 +3,17 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.20.0
+
+- Cloud CLI journeys can pass a Slack Twin thread timestamp from a prior
+  `chat.postMessage` receipt to a later JSON input, without a browser. Use
+  [input bindings](skills/write-eval/references/commands.md#cloud-cli-thread-inputs).
+- Cloud runs can select a public HTTPS OpenAI-compatible API root and map the
+  VM gateway to application-specific model variables. See [the run options](skills/run-eval/references/runs.md#compatible-model-endpoints).
+  Existing official endpoints remain the default. Update the plugin and run
+  `init` to refresh installed skill references. Older runners block the new
+  routes rather than silently substituting another provider or input.
+
 ## 0.19.3
 
 `init` again updates every installed skill file you have not edited. In

@@ -232,3 +232,35 @@ test('RSA-3072 wrapping binds the selected key to this job, archive digest and p
   const maximum = 'm'.repeat(318);
   assert.equal(decrypt(wrap({}, { OPENAI_API_KEY: maximum }, 0), input).toString(), maximum);
 });
+
+test('an approved compatible API root is bound to the upload; aliases get only loopback values', (t) => {
+  const repo = scratch(t);
+  const read = compose(repo);
+  const options = { ...selected, modelBaseUrl: 'https://relay.example/team/v1/',
+    modelEnv: 'base=LLM_BASE_URL,key=LLM_API_KEY,mode=LLM_MODE,model=LLM_MODEL', modelName: 'test/chat-v2' };
+  const access = modelSelection(repo, options);
+  const hosts = stageInstaBox(repo, { modelProvider: access.provider, modelMapping: access.mapping });
+  const env = parse(read()).services.main.environment;
+  assert.equal(env.LLM_BASE_URL, 'http://127.0.0.1:18127/v1');
+  assert.equal(env.LLM_MODE, 'http');
+  assert.equal(env.LLM_MODEL, 'test/chat-v2');
+  assert.equal(env.LLM_API_KEY, 'genesis-vm-only');
+  assert.doesNotMatch(read(), /relay\.example/);
+  const call = hostedCall({ id: 'case', directory: repo, hosts }, repo, repo, { modelAccess: access, modelRepo: repo, timeout: 1 }, 1);
+  assert.equal(JSON.parse(call.command.at(-2)).model_base_url, 'https://relay.example/team/v1');
+  compose(repo, { LLM_MODE: 'fixture' });
+  const before = read();
+  assert.throws(() => stageInstaBox(repo, { modelProvider: access.provider, modelMapping: access.mapping }), /conflicts/);
+  assert.equal(read(), before);
+  for (const modelBaseUrl of ['http://api.example', 'https://127.0.0.1', 'https://api.internal', 'https://foo.local',
+    'https://api.example:8000', 'https://key@api.example', 'https://api.example/../v1', 'https://api.example/v1?key=test',
+    'https://api.example/#test', 'https://api.example/%2f', 'https://api.example//v1']) {
+    assert.throws(() => modelSelection(repo, { ...options, modelBaseUrl }), /model-base-url/);
+  }
+  for (const change of [{ modelProvider: 'anthropic' }, { modelSource: 'shared-keychain' }, { modelName: undefined },
+    { withoutEnv: 'LLM_API_KEY' }, ...['base=PATH,key=LLM_KEY', 'key=LLM_API_KEY', 'base=APP_BASE_URL,key=AWS_TOKEN',
+      'base=APP_BASE_URL,key=APP_TOKEN,mode=NODE_MODE', 'base=LLM_BASE_URL,key=APP_TOKEN,key=LLM_TOKEN',
+      'base=APP_BASE_URL,key=APP_KEY,exec=PATH'].map((modelEnv) => ({ modelEnv, modelName: undefined }))]) {
+    assert.throws(() => modelSelection(repo, { ...options, ...change }));
+  }
+});
