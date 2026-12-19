@@ -3,6 +3,22 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.22.0
+
+- Use a [scenario set](skills/write-eval/references/commands.md) to check
+  mutually exclusive outcomes against one frozen Workflow. Each case keeps
+  the shared constraints. Existing packages are never overwritten.
+- Preview Cloud checks with `eval check <change> --env cloud --plan-upload`.
+  Approve the listed inputs and job limits once per batch. Changed inputs
+  require a new preview. This does not authorize model use or formal runs.
+- Shipped shell helpers use LF. Cloud checks catch broken scripts locally.
+  Updated runners use VM request and response times for hosted Twins and
+  keep the original provider timestamps for review.
+- Missing Twin services and routes are reported separately. Test a documented
+  project HTTP stand-in against synthetic examples before using it.
+- Update the plugin and run `init` to refresh project skills. Review existing
+  packages before using `eval sync` to refresh shared helpers.
+
 ## 0.21.0
 
 - Genesis Cloud sign-ins now last seven days on updated runners. Run

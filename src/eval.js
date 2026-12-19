@@ -1,3 +1,4 @@
+import { checkScenarioInputs, packageViews, scenarioViews } from './scenario-set.js';
 import { acrossAttempts, requiredRules } from './stability.js';
 import { sealedCompose } from './compose.js';
 export { sealedCompose } from './compose.js';
@@ -13,7 +14,7 @@ import { bindingProblem } from './bindings.js';
 import { lookupProblem } from './lookups.js';
 import { standinServer } from './standin.js';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
@@ -27,7 +28,9 @@ import { frozenSpec, specHandoff, validateSpec } from './spec.js';
 // eval sync writes the positive fixture plan.js generates from the rules.
 import * as planner from './plan.js';
 
-const HELPER = readFileSync(path.join(ROOT, 'skills/write-eval/assets/genesis.sh'), 'utf8');
+import { shellTemplate } from './eval-shell.js';
+
+const HELPER = shellTemplate(path.join(ROOT, 'skills/write-eval/assets/genesis.sh'));
 export const TEMPLATE_MARK = 'GENESIS_EDD_TEMPLATE';
 const TRACE_HELPER = 'tests/trace.py';
 const TRACE_CONFIG = 'tests/trace-input.json';
@@ -1654,7 +1657,7 @@ function workflowStageProblem(handoff, journeyCase) {
 // Validate both against the Spec so an edit to one cannot hide a lost step.
 export function workflowPackageProblem(handoff, { id, directory, checks }) {
   if (!handoff.workflow) return null;
-  if (id !== JOURNEY || checks?.schema_version !== '1.2' || !record(checks.journey_case) ||
+  if ((id !== JOURNEY && !checks?.scenario_set) || checks?.schema_version !== '1.2' || !record(checks.journey_case) ||
       !Array.isArray(checks.journey) || checks.scenario !== undefined) {
     return 'A Workflow needs one shared package in evals/journey with checks.json 1.2, journey and journey_case.';
   }
@@ -1781,8 +1784,7 @@ function isDesign(value, name) {
     !journeyCaseProblem(value.journey_case);
 }
 
-function loadJourneyCase(repo, name, caseFile, source, { design = false } = {}) {
-  const value = readJSON(path.resolve(repo, caseFile));
+function loadJourneyCase(repo, name, caseFile, source, { design = false, value = readJSON(path.resolve(repo, caseFile)) } = {}) {
   let journeyCase = value;
   if (record(value) && 'design_version' in value) {
     if (!isDesign(value, name)) throw new Error('--case-file: expected a journey design for this change.');
@@ -1865,7 +1867,7 @@ export function designJourney(repo, name, { caseFile, draft = false, write = fal
         evidence_proposals: 'Optional list of {scenario, line, source, observe} for outcomes without Spec EVIDENCE. Count THEN and AND from 1 per scenario. Choose human, desktop, reply, runner or a service bound on that stage. Only reply can add reply_fields, e.g. ["trains.0.id"]. Describe the observation and any cross-check. Proposals remain pending review or proof.' },
       environment: { gaps },
       ...(brief.browser ? { browser: 'Bind each named site on its stage with interface browser, a concrete GET page route and desktop true. A missing page can stay pending in a design. Never infer live access.' } : {}),
-      next: `Write one shared case covering the success path. Run edd eval design ${name} --case-file case.json${draft ? ' --draft' : ''} --write.` };
+      next: `For mutually exclusive Workflow outcomes, use a scenario set per references/commands.md. Otherwise write one shared case covering the success path. Run edd eval design ${name} --case-file case.json${draft ? ' --draft' : ''} --write.` };
   }
   const source = authoringSource(repo, name, draft);
   const { journeyCase, proposals, bindings } = loadJourneyCase(repo, name, caseFile, source, { design: true });
@@ -1970,6 +1972,67 @@ export function inspectStages(kit, handoff, journeyCase, cloud, requireKit = fal
 // Advice for both agents, not extra business requirements or scoring rules.
 export const evidenceReview = 'For each THEN, try both a violation the check might miss and a compliant variant it might reject. Where relevant, pair a correct action with an extra effect or recipient, change the rest of a required full payload, or reverse the required order. Use observed events for timing, not an exit code. Keep unrelated constraints out of the gate.';
 
+const journeyDependencies = (kit, journeyCase) => [...liveBrowserDependencies(kit, journeyCase),
+          ...(journeyCase?.web_replay ? [{ name: 'web-replay', mode: 'frozen',
+            access: { via: 'recorded', side_effects: 'none' },
+            stand_in: `Read-only snapshot of ${journeyCase.web_replay.origin} at SHA-256 ${journeyCase.web_replay.digest}.` }] : [])];
+
+// Keep one immutable Spec and separate caller inputs, worlds, and gating rules.
+// Stage the entire set alongside evals/ so a bad later case cannot leave a
+// partial set. Do not repurpose an existing journey or replace a design.
+function newScenarioSet(repo, name, options, source, matrix, prepared) {
+  if (!source.handoff.workflow || matrix.spec !== source.id || matrix.scenario_version !== 1 || !Array.isArray(matrix.scenarios)) {
+    throw new Error('A scenario set requires scenario_version 1 and the current Workflow Spec digest.');
+  }
+  const rows = matrix.scenarios.map((row) => ({ id: row?.id, trigger: row?.trigger, outcomes: row?.outcomes }));
+  const views = scenarioViews(source.handoff, rows);
+  const kit = kitDirectory(repo);
+  const base = eddDirectory(repo, name);
+  const root = path.join(base, 'evals');
+  const cloud = options.cloud ? cloudCatalog() : null;
+  const cases = matrix.scenarios.map(({ id, case_file }) => {
+    if (!nonempty(case_file)) throw new Error(`Missing case_file for ${id}.`);
+    const handoff = views.get(id);
+    const { journeyCase, bindings, proposals } = loadJourneyCase(repo, name, case_file, { ...source, handoff }, { design: true });
+    if (proposals?.size) throw new Error('Keep unresolved evidence proposals in design, not in an executable scenario set.');
+    if (bindings?.length && !journeyCase.desktop) journeyCase.input_bindings = bindings;
+    const preflight = inspectStages(kit, handoff, journeyCase, cloud);
+    if (bindings !== undefined) inputBindingPlan(journeyCase, bindings, preflight.records, preflight.gaps);
+    const { checks, ...outline } = journeyOutline(scenariosOf(handoff));
+    return { id: `journey-${id}`, journeyCase, preflight, checks, outline };
+  });
+  checkScenarioInputs(cases.map(({ journeyCase }) => journeyCase));
+  const gaps = cases.flatMap(({ id, preflight }) => [...preflight.gaps, ...(cloud ? preflight.cloud : preflight.local).gaps]
+    .map((gap) => ({ ...gap, case: id })));
+  const ok = !gaps.length && cases.every(({ preflight: p }) => p.status === 'checked' && (cloud ? p.cloud : p.local).status === 'checked');
+  const preflight = { status: ok ? 'checked' : 'blocked', gaps, [cloud ? 'cloud' : 'local']: { status: ok ? 'checked' : 'blocked' },
+    cases: cases.map(({ id, preflight }) => ({ id, ...preflight })) };
+  const result = { change: name, draft: source.draft, spec: source.id, scenarios: rows, preflight };
+  if (options.preflight) return result;
+  if (!ok) throw capabilityError(gaps.length ? gaps : [{ reason: 'Scenario backend unavailable.' }]);
+  if (existsSync(root)) throw new Error('Preserve existing evals. Create a scenario set only in a fresh evals directory.');
+  mkdirSync(base, { recursive: true });
+  const pending = mkdtempSync(path.join(base, '.scenarios-'));
+  try {
+    for (const { id, journeyCase, checks, outline } of cases) {
+      const directory = path.join(pending, id);
+      writePackage(directory, { task: taskToml(name, id, `Workflow scenario: ${id}`), kit,
+        input: journeyCase.instruction.trim() + '\n', declared: {
+          schema_version: '1.2', status: 'confirmed', behavior_evidence: true, capability_version: 1,
+          journey_case: { lookups: [], ...journeyCase }, scenario_set: rows,
+          spec_ref: { id: name, sha256: source.id, ...(source.draft ? { draft: true } : {}) },
+          ...outline, checks, fixtures: [], dependencies: journeyDependencies(kit, journeyCase),
+        } });
+      bindRuntime(repo, directory, prepared);
+    }
+    if (source.draft && !existsSync(draftFile(repo, name, source.id))) writeJSON(draftFile(repo, name, source.id), source.handoff);
+    mkdirSync(kit, { recursive: true });
+    if (!existsSync(path.join(kit, 'PROJECT.md'))) writeFileSync(path.join(kit, 'PROJECT.md'), projectNotes, { flag: 'wx' });
+    renameSync(pending, root);
+  } finally { rmSync(pending, { recursive: true, force: true }); }
+  return { ...result, directory: root, kit, created: cases.map(({ id }) => id), kept: [], skipped: [], warnings: [] };
+}
+
 export function newEval(repo, name, options = {}) {
   if (options.preflight && !options.caseFile && !options.caseBrief) throw new Error('--preflight requires --journey with --case-brief or --case-file.');
   if (options.cloud && !options.caseFile && !options.caseBrief) throw new Error('--cloud requires --case-brief or --case-file.');
@@ -1985,10 +2048,13 @@ export function newEval(repo, name, options = {}) {
   if (workflow && (!journey || (!options.caseBrief && !options.caseFile))) {
     throw new Error('A Workflow needs one shared journey. Use --journey --case-brief to inspect it, then --journey --case-file to bind every stage.');
   }
-  const { journeyCase, proposals, bindings } = options.caseFile === undefined ? {} : loadJourneyCase(repo, name, options.caseFile, source);
+  const input = options.caseFile === undefined ? null : readJSON(path.resolve(repo, options.caseFile));
+  const matrix = input?.scenario_version !== undefined;
+  if (matrix && options.caseBrief) throw new Error('Choose the scenario set or --case-brief.');
+  const { journeyCase, proposals, bindings } = options.caseFile === undefined || matrix ? {} : loadJourneyCase(repo, name, options.caseFile, source, { value: input });
   const warnings = [];
   if (proposals?.size) warnings.push('Evidence proposals remain in design.json. Review them separately when authoring package rules and manual checks.');
-  if (requiresBrowser(source.handoff) && !options.caseBrief && !journeyCase) {
+  if (requiresBrowser(source.handoff) && !options.caseBrief && !matrix && !journeyCase) {
     throw new Error('A browser observation requires a shared journey with bound page routes. Use --journey --case-file.');
   }
   const prepared = changeRuntime(repo, name);
@@ -2001,6 +2067,7 @@ export function newEval(repo, name, options = {}) {
     throw runtimeProblem('runtime_verification_required', `Runtime verification is ${verification.status}. Before authoring, run verify ${name} --input FILE using the selected environment. For Genesis Cloud, add --env instabox --authorize-upload only after upload approval; local Docker is opt-in.`);
   }
   const standins = (first || options.caseBrief || prepared?.runtime.services?.length) ? checkKitRuntime(repo, prepared) : null;
+  if (matrix) return newScenarioSet(repo, name, options, source, input, prepared);
   const launch = prepared ? { runtime: prepared.runtime, runtime_digest: prepared.digest, runtime_file: prepared.file, ...(verification ? { verification } : {}) } : {};
   if (options.caseBrief) {
     if (!journey || journeyCase) throw new Error('--case-brief requires --journey without --case-file.');
@@ -2051,6 +2118,7 @@ export function newEval(repo, name, options = {}) {
       authoring: { evidence_review: evidenceReview, python_path: path.join(ROOT, 'skills/write-eval/scripts'),
         example: 'from authoring import case, stage, lookup, save_part; src=("books","GET /books"); save_part("case.json",case([{"action":"find"}],"B4 in catalog","return B4",[stage(1,["find-s1"],[src])],lookups=[lookup(1,*src,{"q":"blue"})]))',
         scope: 'For JSON lines, pass ordinary objects as records. Reuse (service, route) pairs. stage accepts event= and handoff=. lookup takes unencoded query fields, body= and returns=. Explicitly bind manual services to a stage. case accepts desktop= and receipts=.' },
+      ...(workflow ? { scenario_set: 'For incompatible outcomes use --journey --case-file scenarios.json --preflight with scenario_version: 1, spec and scenarios: [{id,trigger,outcomes,case_file}]. Cover every EXPECTED bullet (one-based by stage), include prerequisite stages and keep constraints in every case.' } : {}),
       case_format: { instruction: 'exact caller input', world: 'shared records and links', expected: 'observable end result',
         stages: (workflow ? 'For each Workflow stage in order, cover exactly its one success_path id, matched by requirement. Internal stages may share a record. Carry each produced value to its uses and enforce constraints throughout the journey. ' : 'Cover every success_path id once. ') +
           'Bind each stage to {covers:[id], record:1, needs:[{service,route,evidence}]} or use after:1 and event:{service,name} instead of record for a required provider callback. For a listed adapter_events callback, use record plus event on the actual JSON invocation containing its $event selector. A distinct worker call uses a following record. If the selected content must be sent exactly once to a known recipient on a dedicated route, set handoff.required to true and bind its where and equals fields per references/callbacks.md.' },
@@ -2078,6 +2146,7 @@ export function newEval(repo, name, options = {}) {
   }
   if (options.draft === true && !source.draft) warnings.push('The Spec is exported as it is, so the new packages are bound to that export, not to a draft.');
   const root = path.join(eddDirectory(repo, name), 'evals');
+  if (workflow && readCases(root).some((item) => item.checks?.scenario_set)) throw new Error('Preserve the existing Workflow scenario set.');
   if (workflow) for (const item of readCases(root)) {
     const problem = workflowPackageProblem(source.handoff, item) || workflowStageProblem(source.handoff, item.checks.journey_case);
     if (problem) throw new Error(`${item.id}: ${problem}`);
@@ -2122,10 +2191,7 @@ export function newEval(repo, name, options = {}) {
         schema_version: '1.2', status: 'confirmed', behavior_evidence: true, ...(journeyCase ? { capability_version: 1, journey_case: { lookups: [], ...journeyCase } } : {}),
         spec_ref: specRef(null),
         ...outline,
-        dependencies: [...liveBrowserDependencies(kit, journeyCase),
-          ...(journeyCase?.web_replay ? [{ name: 'web-replay', mode: 'frozen',
-            access: { via: 'recorded', side_effects: 'none' },
-            stand_in: `Read-only snapshot of ${journeyCase.web_replay.origin} at SHA-256 ${journeyCase.web_replay.digest}.` }] : [])],
+        dependencies: journeyDependencies(kit, journeyCase),
         checks,
         fixtures: [],
       },
@@ -3019,7 +3085,7 @@ export function syncEval(repo, name, options = {}) {
 // then_groups, its manual lines or its fixtures names is no THEN or AND line
 // of the current scenarios. [] when it can. basis says what the old
 // scenarios were read from.
-function rebindCheck(repo, name, item, from, current) {
+function rebindCheck(repo, name, item, from, current, view) {
   const reasons = [];
   const checks = item.checks;
   const ref = record(checks.spec_ref) ? checks.spec_ref : {};
@@ -3037,7 +3103,9 @@ function rebindCheck(repo, name, item, from, current) {
   }
   if (journey) {
     const listed = new Set([...named, ...outOfScope(checks)].map(scenarioKey));
-    const unlisted = scenariosOf(current.handoff).filter((scenario) => !listed.has(scenarioKey(scenario)));
+    // The set covers the full Workflow; this package covers only its view.
+    // Compare the complete historical and current Workflows below as before.
+    const unlisted = scenariosOf(view).filter((scenario) => !listed.has(scenarioKey(scenario)));
     if (unlisted.length) reasons.push(`its journey and out_of_scope do not name ${unlisted.map(shown).join(', ')} of the current export`);
     const gone = outOfScope(checks).filter((scenario) => !findScenario(current.handoff, scenario.requirement, scenario.name));
     if (gone.length) reasons.push(`out_of_scope names ${gone.map(shown).join(', ')}, which the current export does not hold`);
@@ -3105,14 +3173,17 @@ export function rebindEval(repo, name, runtime) {
   }
   const at = new Date().toISOString();
   const result = { rebound: [], stale: [], current: [], unreadable: [] };
-  for (const item of readCases(root)) {
+  const items = readCases(root);
+  const views = packageViews(current.handoff, items);
+  for (const item of items) {
     if (!record(item.checks) || !namesScenario(item.checks)) { result.unreadable.push(item.id); continue; }
     const ref = record(item.checks.spec_ref) ? item.checks.spec_ref : {};
     const from = { sha256: nonempty(ref.sha256) ? ref.sha256 : null, ...(ref.draft === true ? { draft: true } : {}) };
-    const problem = workflowPackageProblem(current.handoff, item) || workflowStageProblem(current.handoff, item.checks.journey_case);
+    const view = views.get(item.id) ?? current.handoff;
+    const problem = workflowPackageProblem(view, item) || workflowStageProblem(view, item.checks.journey_case);
     if (problem) { result.stale.push({ case: item.id, from, reasons: [problem] }); continue; }
     if (from.sha256 === current.id && ref.draft !== true) { result.current.push(item.id); continue; }
-    const { reasons, basis, digest: scenario } = rebindCheck(repo, name, item, from, current);
+    const { reasons, basis, digest: scenario } = rebindCheck(repo, name, item, from, current, view);
     if (reasons.length) { result.stale.push({ case: item.id, from, reasons }); continue; }
     const entry = { from, to: current.id, at, basis };
     const next = { ...item.checks, spec_ref: { id: name, sha256: current.id, ...(Array.isArray(item.checks.journey) ? {} : { scenario_sha256: scenario }) },
@@ -5839,7 +5910,7 @@ export function validateEval(repo, name, { proofProvider = changeEnvironment(rep
   const evalsPath = `.genesis/edd/${name}/evals`;
   if (!items.length) {
     gaps.push(gapOf('cases_missing', 'package', 'agent', 'artifact', source.handoff.workflow
-      ? 'The Workflow needs one shared journey package with a binding for every stage.'
+      ? 'The Workflow needs one shared journey package with a binding for every stage, or a complete scenario set for mutually exclusive outcomes.'
       : 'No eval packages yet: each scenario of the Spec needs one.', { path: evalsPath }));
     return report();
   }
@@ -5864,10 +5935,16 @@ export function validateEval(repo, name, { proofProvider = changeEnvironment(rep
   const legacy = [];
   // Every package is read first: which packages are ready depends on the tier
   // of the whole change, and a line's coverage on every package of its scenario.
+  let views;
+  try { views = packageViews(source.handoff, items); }
+  catch (error) {
+    gaps.push(gapOf('scenario_set_invalid', 'package', 'agent', 'technical', error.message));
+    return report();
+  }
   const validated = items.map((item) => {
     const errors = [];
     const issues = [];
-    const summary = validateCase(context, item, (message) => errors.push(message), (message) => warnings.push(message),
+    const summary = validateCase(views.has(item.id) ? { ...context, handoff: views.get(item.id) } : context, item, (message) => errors.push(message), (message) => warnings.push(message),
       (code, message, facts) => issues.push({ code, message, facts }));
     return { item, summary, errors, issues };
   });
@@ -5974,6 +6051,13 @@ export function validateEval(repo, name, { proofProvider = changeEnvironment(rep
           `"${state.text}" of scenario "${group.scenario}" is verified by a gating check of ${state.gating.join(', ')} and listed in scenario.manual of ${state.manual.join(', ')}. A line is judged by a check or by the user, not both.`,
           { case: state.gating[0], cases: [...state.gating, ...state.manual], requirement_id: group.requirement, scenario: group.scenario, then: state.text }));
       }
+      // Shared outcomes and constraints apply independently to every selected
+      // scenario. A different scenario's passing check cannot fill this gap.
+      if (views.size && state.open.length && (state.gating.length || state.manual.length)) {
+        for (const id of state.open) gaps.push(gapOf('then_uncovered', 'package', 'agent', 'artifact',
+          `${id}: the selected outcome "${state.text}" needs its own evidence in this scenario.`,
+          { case: id, cases: [id], path: `${evalsPath}/${id}/tests/checks.json`, requirement_id: group.requirement, scenario: group.scenario, then: state.text }));
+      }
       if (!state.gating.length && !state.manual.length && state.open.length) {
         gaps.push(gapOf('then_uncovered', 'package', 'agent', 'artifact',
           `No gating check of a package of scenario "${group.scenario}" verifies "${state.text}", and none lists it in scenario.manual. A diagnostic check covers no line.`,
@@ -5986,14 +6070,14 @@ export function validateEval(repo, name, { proofProvider = changeEnvironment(rep
     const states = lineStates.get(key);
     for (const row of rows) {
       const state = states.get(thenKey(row.then));
-      const elsewhere = row.status === 'uncovered' && (state.gating.length || state.manual.length);
+      const elsewhere = !views.size && row.status === 'uncovered' && (state.gating.length || state.manual.length);
       thenLines.push({ case: id, requirement: group.requirement, scenario: group.scenario, ...row,
         ...(elsewhere ? { status: 'elsewhere', covered_by: [...state.gating, ...state.manual] } : {}) });
     }
   }
   // One count per line of a scenario, across its packages.
   const unique = [...lineStates.values()].flatMap((states) => [...states.values()]);
-  const statusOf = (state) => (state.gating.length ? 'gating' : state.manual.length ? 'manual' : state.open.length ? 'uncovered' : 'unbound');
+  const statusOf = (state) => (views.size && state.open.length ? 'uncovered' : state.gating.length ? 'gating' : state.manual.length ? 'manual' : state.open.length ? 'uncovered' : 'unbound');
   // Requirements with a scenario whose every line is the user's to judge.
   const judged = new Set();
   for (const [key, states] of lineStates) {

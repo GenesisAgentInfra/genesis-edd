@@ -1,3 +1,4 @@
+import { packageViews } from './scenario-set.js';
 import { acrossAttempts, compareAttempts } from './stability.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -20,12 +21,14 @@ import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
+import { checkProofInputs, proofBatch } from './proof-batch.js';
+import { preflightShell } from './eval-shell.js';
 import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, listFiles, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
-  PROBE_FOLDER, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
+  PROBE_FOLDER, readCases, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
   fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
   browserNetworkDisabled, inspectStages, requireSpec, savePackageProof, sealedOf, taskToml, validateEval,
 } from './eval.js';
@@ -1910,11 +1913,13 @@ function proofCall(item, target, options, proof) {
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-proof-')));
   try {
     const directory = stageDaytonaTask(item, { scratch, tree: options.repo, files: options.files, harness: options.harness });
+    if (options.batch) checkProofInputs(options.batch, item.id, directory, proof, options.attempts ?? 1);
     const { hosts, cloud } = stageHostedEval(directory, { catalog: options.catalog ?? cloudCatalog, uploadAuthorized: true });
     const kit = path.join(scratch, '.proof-adapter');
     mkdirSync(kit);
     if (proof.kind === 'runtime_probe') copyFileSync(localPath(options.harness, 'genesis_runtime.py'), path.join(kit, 'genesis_runtime.py'));
     if (proof.kind === 'package_fixture') copyFileSync(path.join(ROOT, 'src/harbor/genesis_fixture.py'), path.join(kit, 'genesis_fixture.py'));
+    if (options.batch && proof.kind === 'package_fixture' && digest(readFileSync(path.join(kit, 'genesis_fixture.py'))) !== options.batch.adapter.digest) throw cloudBlocked('upload_plan_changed');
     if (!proof.context_sha256) {
       const files = listFiles(directory).sort().map((file) => [path.relative(directory, file), digest(readFileSync(file))]);
       proof = { ...proof, context_sha256: digest(JSON.stringify([item.id, proof, files])).slice(7) };
@@ -2917,7 +2922,11 @@ export function checkEval(repo, name, options = {}) {
   const provider = options.env ?? changeEnvironment(repo, name) ?? 'docker';
   if (!['docker', 'instabox'].includes(provider)) throw new Error('eval check --env must be docker or instabox.');
   const hosted = provider === 'instabox';
-  if (hosted && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
+  const preview = options.planUpload === true;
+  const scoped = options.approvedPlan !== undefined;
+  if ((preview || scoped) && !hosted) throw new Error('Upload plans require --env cloud.');
+  if (preview && (scoped || options.authorizeUpload)) throw new Error('An upload preview cannot authorize execution.');
+  if (hosted && !preview && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
   if (!hosted && options.authorizeUpload) throw new Error('--authorize-upload requires --env instabox.');
   if (hosted && (options.yes === true || options.allowEnv !== undefined)) throw cloudBlocked('cloud_host_env_unsupported');
   checkJobs(options);
@@ -2955,6 +2964,8 @@ export function checkEval(repo, name, options = {}) {
   let finished = chosen.filter(checkable);
   // Shared verifier code that differs from the kit's is refused.
   const mismatches = finished.length ? sharedMismatches(repo, name, finished.map((item) => item.id)) : [];
+  // Reject a bad sibling before starting even the first Cloud proof.
+  if (hosted) for (const item of finished) preflightShell(path.join(root, 'evals', item.id));
   // An entry that names no package stops every package it may be about.
   const mismatched = new Set(mismatches.some((entry) => !entry.case) ? finished.map((item) => item.id) : mismatches.map((entry) => entry.case));
   const refused = [...mismatched].map((id) => sharedCodeGap(name, id, mismatches.filter((entry) => !entry.case || entry.case === id), repo));
@@ -2971,6 +2982,14 @@ export function checkEval(repo, name, options = {}) {
   // probe starts: no proof needs a host variable the package gives a default.
   const hostStops = hostGaps(host, '`eval check`');
   if (hostStops.length) throw blocked('Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
+  let batch;
+  if (preview || scoped) {
+    if (refused.length || skipped.length) throw cloudBlocked('upload_plan_not_ready');
+    batch = proofBatch(repo, name, root, kitDirectory(repo), finished, options);
+    if (preview) return { status: 'preview', upload_authorized: false, plan: batch, already_proved: current,
+      next: batch.max_jobs ? 'Ask once for the exact batch. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep the same selection and timeout.' : 'No Cloud proof jobs are pending.' };
+    if (batch.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
+  }
   // Probe only the selected provider, and only when a call is needed.
   let toolsReady = false;
   let jobs = jobsOf(options, null);
@@ -2989,7 +3008,7 @@ export function checkEval(repo, name, options = {}) {
   const kitStamps = before ? stampsOf(kit, Object.keys(before.kit)) : {};
   let live;
   const run = { backend: provider, repo, harness: kit, agent: 'nop', withheld: host.left_out, timeout: options.timeout ?? 30,
-    ...(hosted ? { authorizeUpload: options.authorizeUpload, catalog: () => live ??= cloudCatalog() } : {}) };
+    ...(hosted ? { batch, authorizeUpload: options.authorizeUpload, catalog: () => live ??= cloudCatalog() } : {}) };
   // A judge check stays diagnostic in a proof unless a confirmation of this
   // export made it gating.
   const latest = evals.spec && finished.length ? checksConfirmation(repo, name, evals.spec).latest : null;
@@ -4467,8 +4486,9 @@ function recordRun(repo, name, options, held, joined = null) {
   if (stagedCases.length) {
     const catalog = backend === 'instabox' ? catalogForRun() : null;
     const handoff = requireSpec(repo, name).handoff;
+    const views = packageViews(handoff, readCases(path.join(eddDirectory(repo, name), 'evals')));
     for (const item of stagedCases) {
-      const result = inspectStages(harnessDirectory, handoff, item.journey_case, catalog, true);
+      const result = inspectStages(harnessDirectory, views.get(item.id) ?? handoff, item.journey_case, catalog, true);
       const chosen = catalog ? result.cloud : result.local;
       if (chosen.status === 'checked') continue;
       const problems = [...result.gaps, ...chosen.gaps];

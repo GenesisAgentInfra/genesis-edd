@@ -1,3 +1,4 @@
+import { packageViews } from './scenario-set.js';
 import { eventProblem, eventSeed, protectedRoutes } from './external-events.js';
 // eval plan: what the lead hands on once the kit and the packages are laid
 // out. Use the prepared providers, or fill legacy kits from the Spec's
@@ -341,7 +342,7 @@ function sharedCaseText(group) {
   const shared = group.item.checks.journey_case;
   if (!shared) return '';
   const livePages = liveBrowserNeeds(shared).length > 0;
-  return `${workflowText(group.workflow)}## Shared business case
+  return `${workflowText(group.workflow)}${group.item.checks.scenario_set ? 'Scenario trigger: ' + group.item.checks.scenario_set.find((r) => 'journey-' + r.id === group.item.id).trigger + '\n' : ''}## Shared business case
 Caller input, already bound to this package:
 ${shared.instruction}
 
@@ -647,7 +648,11 @@ export function planEval(repo, name, { groupSize } = {}) {
   const warnings = [];
   const cases = readCases(path.join(root, 'evals'));
   for (const item of cases.filter((entry) => !isRecord(entry.checks))) warnings.push(`${item.id} is left out: tests/checks.json cannot be read${item.unreadable ? ` (${item.unreadable})` : ''}.`);
-  const laid = cases.filter((entry) => isRecord(entry.checks)).map((item) => ({ item, scenarios: scenariosOf(handoff.handoff, item.checks) }));
+  let views;
+  try { views = packageViews(handoff.handoff, cases); }
+  catch (error) { return { change: name, spec: handoff.id, errors: [error.message], warnings, groups: [], briefs: [] }; }
+  const view = (item) => views.get(item.id) ?? handoff.handoff;
+  const laid = cases.filter((entry) => isRecord(entry.checks)).map((item) => ({ item, scenarios: scenariosOf(view(item), item.checks) }));
   if (!laid.length) throw new Error(`No eval package of ${name} has a readable tests/checks.json; \`eval new\` writes them.`);
   const kit = kitDirectory(repo);
   // The kit gets the library's config of each service a line is observed at.
@@ -676,7 +681,7 @@ export function planEval(repo, name, { groupSize } = {}) {
     warnings.push(`.genesis/edd/harness/standins/${service}.json is the service library's config, which hands main its address as ${library.url_env} and its token as ${library.token_env ?? 'no variable'}: where the launch contract names other variables for ${service}, set url_env and token_env in this copy to them.`);
   }
   const standins = selected ?? kitStandins(kit, warnings);
-  const errors = cases.map((item) => workflowPackageProblem(handoff.handoff, item)).filter(Boolean);
+  const errors = cases.map((item) => workflowPackageProblem(view(item), item)).filter(Boolean);
   if (workflow && cases.some((item) => item.checks?.spec_ref?.sha256 !== handoff.id)) {
     errors.push('Stale Workflow. Rebind or regenerate the package before planning.');
   }
@@ -699,7 +704,7 @@ export function planEval(repo, name, { groupSize } = {}) {
         errors.push('Invalid or missing shared case for stage bindings.');
         continue;
       }
-      head.preflight = inspectStages(kit, handoff.handoff, shared, null, true);
+      head.preflight = inspectStages(kit, view(item), shared, null, true);
       for (const gap of head.preflight.gaps) errors.push('Stage capability gap: ' + JSON.stringify(gap));
     }
   }
@@ -710,7 +715,10 @@ export function planEval(repo, name, { groupSize } = {}) {
   }
   if (errors.length || missing.length) {
     return { ...head, errors, packages: [], briefs: [], agents: [], warnings,
-      ...(missing.length ? { note: `No library config stands in for ${missing.join(', ')}: write .genesis/edd/harness/standins/<service>.json for each, as references/environment.md says. Nothing but the library configs is written until the kit stands in for every service.` } : {}),
+      ...(missing.length ? { recovery: missing.map((service) => ({ service, official: false,
+        action: 'review_project_contract', config: `.genesis/edd/harness/standins/${service}.json`,
+        helper: 'write-eval/scripts/check-standin.py', requires: ['documented HTTP routes', 'synthetic examples', 'preflight'] })),
+        note: `No library config stands in for ${missing.join(', ')}: write .genesis/edd/harness/standins/<service>.json for each, as references/environment.md says. Nothing but the library configs is written until the kit stands in for every service.` } : {}),
       suggestion: { command: ['eval', 'plan', name, '--repo', repo], why: 'writes the Compose files, the briefs and the answer files once the kit stands in for every service, each by one config' } };
   }
   let harness = {};
@@ -800,7 +808,7 @@ export function planEval(repo, name, { groupSize } = {}) {
       const observed = part.flatMap((scenario) => scenario.lines.filter((line) => line.checks.length));
       // A line whose evidence is not given may be observed at any stand-in.
       const services = new Set(observed.some((line) => line.evidence === null) ? standins.map((standin) => standin.name) : observed.map((line) => line.evidence).filter(isService));
-      groups.push({ n: groups.length + 1, item, scenarios: part, services, workflow });
+      groups.push({ n: groups.length + 1, item, scenarios: part, services, workflow: view(item).workflow });
     }
   }
   if (!groups.length) warnings.push('No package of checks.json 1.2 has a scenario, so no brief is written.');

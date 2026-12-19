@@ -7,15 +7,16 @@ import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  repo: { type: 'string' }, env: { type: 'string' }, 'authorize-upload': { type: 'boolean' },
+  repo: { type: 'string' }, env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' },
 } });
 const [change] = positionals;
 if (positionals.length !== 1 || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(change) || !values.repo
     || (values.env !== undefined && !['docker', 'instabox', 'cloud'].includes(values.env))) {
-  throw new Error('Usage: node finish.mjs <change> --repo <project> [--env docker|instabox|cloud] [--authorize-upload]');
+  throw new Error('Usage: node finish.mjs <change> --repo <project> [--env docker|instabox|cloud] [--authorize-upload] [--approved-plan SHA256]');
 }
 const repo = path.resolve(values.repo);
-const proofFlags = [...(values.env ? ['--env', values.env] : []), ...(values['authorize-upload'] ? ['--authorize-upload'] : [])];
+const proofFlags = [...(values.env ? ['--env', values.env] : []), ...(values['authorize-upload'] ? ['--authorize-upload'] : []),
+  ...(values['approved-plan'] !== undefined ? ['--approved-plan', values['approved-plan']] : [])];
 const run = fileURLToPath(new URL('./run.mjs', import.meta.url));
 const root = path.join(repo, '.genesis/edd', change);
 const review = path.join(root, 'review/1.json');
