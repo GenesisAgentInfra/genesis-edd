@@ -239,6 +239,8 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
     limit = MAX_RESULT if path.endswith(('/result','/screen')) else MAX
     if path.startswith('/v1/replays/'):
         limit = 512 << 10
+    if path.startswith('/v1/quota?'):
+        limit = 4096
     if path == '/v1/catalog':
         limit = 1 << 20
     if path.startswith(('/v1/browser/', '/v1/auth/')) or path.endswith('/model-key') or path=='/healthz':
@@ -259,8 +261,21 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
                 # A bounded read can return early on disconnect without raising.
                 if length is not None and len(result)<int(length):
                     raise IncompleteRead(b'')
+                if path.startswith('/v1/quota?'):
+                    return cloud_json(result)
                 return result if path.endswith(('/result','/screen')) else json.loads(result)
         except HTTPError as exc:
+            # Classify only the runner's exact admission refusal. A generic
+            # proxy 429, partial response or lost reply is not a receipt.
+            if method == 'POST' and path == '/v1/jobs' and exc.code == 429:
+                try:
+                    raw = exc.read(1025)
+                    length = exc.headers.get('Content-Length') if exc.headers else None
+                    if (len(raw) <= 1024 and (length is None or int(length) == len(raw))
+                            and cloud_json(raw) == {'error': 'self_service_hourly_limit'}):
+                        raise HourlyLimit() from None
+                finally:
+                    exc.close()
             transient = exc.code in (500,502,503,504)
             message = 'Genesis runner HTTP '+str(exc.code)
             if exc.fp is not None:
@@ -399,6 +414,10 @@ def bundle(task, kit, opts):
     if buf.tell()>MAX:
         raise ValueError('Job exceeds 32 MiB')
     return buf.getvalue()
+
+
+class HourlyLimit(RuntimeError):
+    pass
 
 
 class CloudJobBlocked(RuntimeError):
@@ -543,6 +562,8 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
         if row is not None:
             if row.get('identity') != identity or row.get('scope') != scope:
                 raise CloudJobBlocked('job_binding_mismatch')
+            if row.get('state') == 'rejected' and row.get('error') == 'self_service_hourly_limit' and not row.get('job'):
+                raise CloudJobBlocked('self_service_hourly_limit')
             job = row.get('job')
             if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
                 raise CloudJobBlocked('outcome_unknown')
@@ -564,6 +585,10 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
                 job = accepted.get('job') if isinstance(accepted, dict) else None
                 if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
                     raise CloudJobBlocked('invalid_job_id')
+            except HourlyLimit:
+                row.update(state='rejected', error='self_service_hourly_limit')
+                save_cloud_state(file, row)
+                raise CloudJobBlocked('self_service_hourly_limit') from None
             except BaseException:
                 row.update(state='outcome_unknown', error='outcome_unknown')
                 save_cloud_state(file, row)
@@ -1263,6 +1288,23 @@ if __name__=='__main__':
         except Exception:
             sys.exit(1)
         sys.exit(0)
+    elif len(sys.argv) == 3 and sys.argv[1] == '--cloud-quota':
+        try:
+            if not re.fullmatch('[1-9][0-9]{0,8}', sys.argv[2]):
+                sys.exit(1)
+            quota = request('GET', '/v1/quota?starts='+sys.argv[2], timeout=8)
+            if quota.get('limited') is False:
+                print(json.dumps({'limited': False}))
+            elif (quota.get('limited') is True
+                  and all(type(quota[k]) is int for k in ('limit', 'remaining'))
+                  and 0 <= quota['remaining'] <= quota['limit'] <= 2**53-1
+                  and (quota['retry_at'] is None or (type(quota['retry_at']) is int
+                       and 0 < quota['retry_at'] < 253402300800))):
+                print(json.dumps({k: quota[k] for k in ('limited', 'limit', 'remaining', 'retry_at')}))
+            else:
+                sys.exit(1)
+        except Exception:
+            sys.exit(1)
     elif sys.argv[1:] == ['--catalog']:
         # No project name, case, selected services, or run data leave this host.
         try:

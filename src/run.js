@@ -19,7 +19,8 @@ import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { modelSelection, requireModelSource } from './model-plan.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
-import { hostedCall, runnerTools, stageInstaBox } from './instabox.js';
+import { archiveConfirmed, interruption, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
+import { hostedCall, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
 import { checkProofInputs, proofBatch } from './proof-batch.js';
 import { preflightShell } from './eval-shell.js';
@@ -2983,13 +2984,8 @@ export function checkEval(repo, name, options = {}) {
   const hostStops = hostGaps(host, '`eval check`');
   if (hostStops.length) throw blocked('Harbor cannot resolve a host variable these packages declare.', repo, name, hostStops);
   let batch;
-  if (preview || scoped) {
-    if (refused.length || skipped.length) throw cloudBlocked('upload_plan_not_ready');
-    batch = proofBatch(repo, name, root, kitDirectory(repo), finished, options);
-    if (preview) return { status: 'preview', upload_authorized: false, plan: batch, already_proved: current,
-      next: batch.max_jobs ? 'Ask once for the exact batch. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep the same selection and timeout.' : 'No Cloud proof jobs are pending.' };
-    if (batch.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
-  }
+  if (options.confirmedUnaccepted && !(preview || scoped)) throw cloudBlocked('upload_plan_required');
+  if ((preview || scoped) && (refused.length || skipped.length)) throw cloudBlocked('upload_plan_not_ready');
   // Probe only the selected provider, and only when a call is needed.
   let toolsReady = false;
   let jobs = jobsOf(options, null);
@@ -3008,13 +3004,13 @@ export function checkEval(repo, name, options = {}) {
   const kitStamps = before ? stampsOf(kit, Object.keys(before.kit)) : {};
   let live;
   const run = { backend: provider, repo, harness: kit, agent: 'nop', withheld: host.left_out, timeout: options.timeout ?? 30,
-    ...(hosted ? { batch, authorizeUpload: options.authorizeUpload, catalog: () => live ??= cloudCatalog() } : {}) };
+    ...(hosted ? { authorizeUpload: options.authorizeUpload, catalog: () => live ??= cloudCatalog() } : {}) };
   // A judge check stays diagnostic in a proof unless a confirmation of this
   // export made it gating.
   const latest = evals.spec && finished.length ? checksConfirmation(repo, name, evals.spec).latest : null;
   // What a package's check is made of: the fixtures and the probe it keeps
   // from its last record, and a Harbor call for each one that has to run.
-  const prepare = (item, position) => {
+  const inventory = (item) => {
     const directory = path.join(root, 'evals', item.id);
     const declared = readJSON(path.join(directory, 'tests/checks.json'));
     const checks = countedChecks(item.id, declared.checks, latest?.judge_gating);
@@ -3037,14 +3033,42 @@ export function checkEval(repo, name, options = {}) {
     };
     const keepProbe = probeHolds(last, item);
     const probeNeeded = ['1.1', '1.2'].includes(item.schema_version);
-    mkdirSync(target, { recursive: true });
     const declaredFixtures = Array.isArray(declared.fixtures) ? declared.fixtures : [];
     const kept = new Map(declaredFixtures.map((fixture) => [fixture.name, keptFixture(fixture)]).filter(([, entry]) => entry));
     const toRun = declaredFixtures.filter((fixture) => !kept.has(fixture.name));
+    const attempts = (fixture) => item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1;
+    const probe = probeNeeded && !keepProbe;
+    return { item, directory, declared, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, attempts,
+      fixtures: new Set(toRun.map((fixture) => fixture.name)), probe, starts: toRun.reduce((n, fixture) => n + attempts(fixture), Number(probe)) };
+  };
+  // Use one read-only inventory for approval, admission and execution. No
+  // logs are removed until the plan and the whole remaining batch fit.
+  const pending = new Map(finished.map((item) => [item.id, inventory(item)]));
+  const starts = [...pending.values()].reduce((n, entry) => n + entry.starts, 0);
+  const reviewDigest = hosted && starts ? reviewedInputs(repo, name, root) : null;
+  const reconciled = reconciliations(root, finished, options.confirmedUnaccepted ?? []);
+  if (preview || scoped) {
+    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled });
+    if (scoped && batch.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
+    run.batch = batch;
+  }
+  if (hosted) {
+    if (starts && !preview) needTools();
+    const quota = runnerQuota(starts);
+    const stop = quota.status === 'ready' ? null : paused(quota.status === 'unavailable' ? 'cloud_quota_unavailable' : 'self_service_hourly_limit', quota);
+    if (preview) return { status: 'preview', upload_authorized: false, plan: batch, quota, already_proved: current,
+      next: stop?.next ?? (starts ? 'Ask once for the exact batch. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep the same selection and timeout.' : 'No Cloud proof jobs are pending.') };
+    if (stop) return { ...stop, change: name, provider, already_proved: current, cases: [], proved: [] };
+  }
+  const prepare = (item, position) => {
+    const { directory, declared, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, attempts } = pending.get(item.id);
+    mkdirSync(target, { recursive: true });
     if (toRun.length || (probeNeeded && !keepProbe)) needTools();
     for (const entry of readdirSync(target)) {
       if (entry === 'check.json') continue;
-      if (entry === PROBE_FOLDER ? !keepProbe : !kept.has(entry)) rmSync(path.join(target, entry), { recursive: true, force: true });
+      if ((entry === PROBE_FOLDER ? !keepProbe : !kept.has(entry)) && !archiveConfirmed(root, item.id, entry, reconciled)) {
+        rmSync(path.join(target, entry), { recursive: true, force: true });
+      }
     }
     progress(`eval check ${item.id}: started (${position + 1}/${finished.length}, ${toRun.length} fixture${toRun.length === 1 ? '' : 's'} to run${probeNeeded && !keepProbe ? ' and the probe' : ''})`);
     const steps = Array.isArray(item.steps) ? item.steps : [];
@@ -3059,7 +3083,7 @@ export function checkEval(repo, name, options = {}) {
       entry.tasks.push({ entry, name: fixture.name, open: () => (patchFixture(item, fixture)
         ? patchFixtureCall(task, checks, folder, fixture, run, scratch)
         : { call: packageCall(task, folder, { ...run, agent: 'genesis_fixture:FixtureAgent',
-          attempts: item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1,
+          attempts: attempts(fixture),
         }, { kind: 'package_fixture', fixture: fixture.name, steps }) }) });
     }
     if (probeNeeded && !keepProbe) entry.tasks.push({ entry, name: PROBE_FOLDER,
@@ -3074,7 +3098,7 @@ export function checkEval(repo, name, options = {}) {
     // and the fixture holds only while each got the result it expects.
     const layout = stepLayout(directory, checks);
     const ruled = checks.filter((check) => isObject(check?.rule)).map((check) => check.id);
-    const ran = new Map(toRun.map((fixture) => {
+    const ran = new Map(toRun.filter((fixture) => taskOf(fixture.name).outcome).map((fixture) => {
       const task = taskOf(fixture.name);
       const { outcome } = task;
       const got = Object.fromEntries(outcome.results.map((entry) => [entry.id, entry.result]));
@@ -3085,14 +3109,14 @@ export function checkEval(repo, name, options = {}) {
         fixture_digest: fixtureDigest(directory, fixture), package_digest: item.probe_digest ?? null, ...(patchFixture(item, fixture) ? { kind: 'code_patch' } : {}),
         ...(Object.keys(generated).length ? { near_misses: generated } : {}) }];
     }));
-    const fixtures = declaredFixtures.map((fixture) => ran.get(fixture.name) ?? kept.get(fixture.name));
+    const fixtures = declaredFixtures.map((fixture) => ran.get(fixture.name) ?? kept.get(fixture.name)).filter(Boolean);
     // The near misses proved for each check, over the fixtures.
     const nearMisses = {};
     for (const fixture of fixtures) {
       for (const [id, entry] of Object.entries(isObject(fixture.near_misses) ? fixture.near_misses : {})) nearMisses[id] = (nearMisses[id] ?? 0) + (entry?.proved ?? 0);
     }
     const probeTask = taskOf(PROBE_FOLDER);
-    const probe = keepProbe ? last.probe : probeNeeded ? { ...probeRecord(item, checks, probeTask.outcome), ...probeTask.evidence } : null;
+    const probe = keepProbe ? last.probe : probeTask?.outcome ? { ...probeRecord(item, checks, probeTask.outcome), ...probeTask.evidence } : null;
     // What the fixtures took together, from their attempts; the probe keeps its own.
     const usage = toRun.length ? usageOf([...ran.values()].flatMap((fixture) => fixture.attempts ?? [])) : last?.usage ?? usageOf([]);
     // The package and the kit as they are after its trials, by content and by
@@ -3117,7 +3141,7 @@ export function checkEval(repo, name, options = {}) {
       : Object.fromEntries(['jobs', 'ran_alone', 'stop_grace'].filter((key) => last?.[key] !== undefined).map((key) => [key, last[key]]));
     const summary = { schema_version: '1.1', case: item.id, checked_at: new Date().toISOString(), task_digest: item.task_digest, run_digest: item.run_digest,
       proof_digest: item.proof_digest ?? null, ...(hosted ? { provider } : {}),
-      passed: fixtures.every((fixture) => fixture.ok) && (!probeNeeded || probe?.ok === true), fixtures: fixtures.map(({ attempts, ...fixture }) => fixture), usage,
+      passed: fixtures.length === declaredFixtures.length && fixtures.every((fixture) => fixture.ok) && (!probeNeeded || probe?.ok === true), fixtures: fixtures.map(({ attempts, ...fixture }) => fixture), usage,
       ...(Object.keys(nearMisses).length ? { near_misses: nearMisses } : {}),
       ...(probe ? { probe } : {}), host_env: { mode: host.mode, names: host.names }, ...ranAs };
     progress(`eval check ${item.id}: finished, ${changedDuring ? 'package changed during the check' : summary.passed ? 'proved' : 'not proved'}`);
@@ -3137,7 +3161,7 @@ export function checkEval(repo, name, options = {}) {
       for (const folder of proved) rmSync(path.join(target, folder, 'logs'), { recursive: true, force: true });
     }
     writeJSON(path.join(target, 'check.json'), summary);
-    return { ...summary, probe_needed: probeNeeded, recorded: true, kept_fixtures: [...kept.keys()], ran_fixtures: toRun.map((fixture) => fixture.name) };
+    return { ...summary, probe_needed: probeNeeded, recorded: true, kept_fixtures: [...kept.keys()], ran_fixtures: [...ran.keys()] };
   };
   // The Harbor calls of the packages run in waves, in their order: up to
   // --jobs of them at the same time, whichever package they belong to, and a
@@ -3148,6 +3172,10 @@ export function checkEval(repo, name, options = {}) {
   const open = [];
   const queue = [];
   const scratch = [];
+  let pause;
+  const reviewChanged = () => {
+    try { return hosted && starts && reviewStamp(root) !== reviewDigest; } catch { return true; }
+  };
   const settleDone = () => { while (open.length && open[0].tasks.every((task) => task.outcome)) cases.push(settle(open.shift())); };
   // A package written to since the check began, in its own files or in a kit
   // file it rests on, records no proof (settle), so its calls that have not
@@ -3162,12 +3190,14 @@ export function checkEval(repo, name, options = {}) {
         queue.push(...entry.tasks);
         settleDone();
       }
+      if (reviewChanged()) { pause = paused('upload_plan_changed'); break; }
       const wave = nextWave(queue, jobs.value, (task) => task.entry.alone.length > 0);
       for (const task of wave) {
         const opened = written(task.entry) ? { outcome: failedProof(task.entry.item, task.entry.checks, 'package_changed_during_check') } : task.open();
         if (opened.call?.proofScratch) scratch.push(opened.call.proofScratch);
         Object.assign(task, { call: opened.call ?? null, outcome: opened.outcome ?? null });
       }
+      if (reviewChanged()) { pause = paused('upload_plan_changed'); break; }
       const begun = wave.filter((task) => task.call);
       const ended = begun.length ? runCalls(begun.map((task) => task.call), jobs.value, 'check') : [];
       for (const [index, task] of begun.entries()) {
@@ -3177,6 +3207,11 @@ export function checkEval(repo, name, options = {}) {
         // published. No files from a failed hosted call count as evidence.
         if (hosted) {
           if (result?.status !== 0 || result.timed_out) {
+            const reason = interruption(task.call);
+            if (reason) {
+              if (!pause || pause.reason === 'self_service_hourly_limit') pause = paused(reason);
+              continue;
+            }
             task.outcome = failedProof(item, checks, result?.timed_out ? 'cloud_proof_timeout' : 'cloud_proof_failed');
             continue;
           }
@@ -3190,6 +3225,13 @@ export function checkEval(repo, name, options = {}) {
       }
       for (const folder of scratch.splice(0)) rmSync(folder, { recursive: true, force: true });
       settleDone();
+      if (reviewChanged()) pause ??= paused('upload_plan_changed');
+      if (pause) break;
+    }
+    // All workers of the last wave have exited. Keep valid siblings, but
+    // do not invent failed fixture/probe outcomes for calls never admitted.
+    if (pause) for (const entry of open) {
+      if (entry.tasks.some((task) => task.outcome)) cases.push(settle(entry));
     }
   } finally {
     for (const folder of scratch) rmSync(folder, { recursive: true, force: true });
@@ -3215,7 +3257,7 @@ export function checkEval(repo, name, options = {}) {
   });
   const gaps = [...refused, ...nearMissGaps];
   return {
-    change: name, provider, passed, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
+    change: name, provider, passed, ...pause, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
     ...(refused.length ? { refused } : {}), ...(gaps.length ? { gaps } : {}),
     proved: cases.filter((item) => item.passed && item.recorded).map((item) => item.case),
     // What did not hold, by package: a probe that judged a result when

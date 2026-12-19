@@ -14,6 +14,9 @@ export function offlineSpawn(adapter) {
   return (program, args, options) => {
     assert.notEqual(program, 'docker');
     assert.notEqual(program, 'harbor');
+    if (args.includes(client) && args.includes('--cloud-quota')) {
+      return { status: 0, stdout: JSON.stringify({ limited: false }) };
+    }
     if (program === process.execPath && args[0] === pool) {
       const input = JSON.parse(options.input);
       for (const { command } of input.children) {
