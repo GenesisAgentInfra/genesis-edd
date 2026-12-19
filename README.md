@@ -54,8 +54,17 @@ You need Node.js 22.20.0 or later.
 Linux tasks remotely, without installing WSL, Bash, Docker or Harbor locally.
 Run `genesis-edd cloud login` and then `genesis-edd cloud status` from the same Windows account.
 A WSL login is separate. Windows encrypts the Cloud session with user-scoped
-DPAPI. For model-backed runs use `--model-source environment`; saved model keys
-require macOS Keychain or Linux Secret Service.
+DPAPI. For model-backed runs, let the coding agent start the approved Cloud
+run with `--model-source prompt`. Enter a dedicated key once in the local
+masked dialog. No PowerShell variable or key in chat is needed. A cancelled
+or unavailable dialog stops the run. Explicit `environment` access is also
+available. Saved model keys require macOS Keychain or Linux Secret Service.
+
+Approve the scope (cases, attempts, and loop limits) and possible charges,
+not a guessed price. Optional `--max-cost` is a loop stop based on reported
+cost after runs, not a hard cap. Missing cost is unknown, not zero.
+For an interrupted Cloud eval use `genesis-edd run reconcile NAME --run ID`
+to check known jobs without resubmitting. See [recovery](skills/run-eval/references/runs.md#direct-cloud-recovery).
 
 In Claude Code, enter these in a session, then start a new one.
 

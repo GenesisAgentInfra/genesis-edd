@@ -39,7 +39,9 @@ Genesis EDD 是一个开源的**规格驱动开发**（spec-driven development�
 
 需要 Node.js 22.20.0 或更高版本。
 
-**Windows（Cloud 客户端）：** 在 PowerShell 中确认能调用 Git、Node.js 和 Python 3.10+（`python`、`python3` 或 `py -3`）。选择 `--env instabox` 在云端运行 Linux 任务，本机无需安装 WSL、Bash、Docker 或 Harbor。在同一个 Windows 用户下执行 `genesis-edd cloud login`，再用 `genesis-edd cloud status` 检查。Windows 用当前用户的 DPAPI 加密 Cloud 登录凭证，不会沿用 WSL 的登录状态。需要调用模型时使用 `--model-source environment`，本版本不在 Windows 上持久化模型密钥。
+**Windows（Cloud 客户端）：** 在 PowerShell 中确认能调用 Git、Node.js 和 Python 3.10+（`python`、`python3` 或 `py -3`）。选择 `--env instabox` 在云端运行 Linux 任务，本机无需安装 WSL、Bash、Docker 或 Harbor。在同一个 Windows 用户下执行 `genesis-edd cloud login`，再用 `genesis-edd cloud status` 检查。Windows 用当前用户的 DPAPI 加密 Cloud 登录凭证，不会沿用 WSL 的登录状态。需要调用模型时，由编码助手用 `--model-source prompt` 启动你已授权的评测。在本机遮罩弹窗里输入一次密钥即可，不必复制长命令或设置临时变量。取消输入或无法弹窗时，评测不会启动。也可明确选择已配置的 `environment` 来源。Windows 客户端不保存模型密钥。
+
+授权时确认场景、尝试次数和循环范围，无需猜测美元费用。`--max-cost` 只在一轮运行后依据已上报费用决定是否停止后续循环，不是硬限额。正式 Cloud 评测中断后，用 `genesis-edd run reconcile NAME --run ID` 核对已有任务，命令不会重新提交。
 
 在 Claude Code 的会话里输入下面两行，然后新开一个会话。
 

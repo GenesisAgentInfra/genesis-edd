@@ -104,6 +104,42 @@ export function interruption(call) {
   return null;
 }
 
+export function missingJobReason(logs) {
+  const file = localPath(logs, 'preflight.json');
+  if (existsSync(file)) {
+    const record = readJSON(file);
+    if (record.stage === 'health' && record.error === 'runner_preflight_unavailable') return record.error;
+  }
+  return 'job_record_missing';
+}
+
+// Official eval jobs have a durable receipt per attempt. Do not infer a
+// submission, a charge or a business failure from a missing worker result.
+export function evalInterruption(call, ended, checkModel) {
+  try {
+    for (let i = 1; i <= call.attempts; i++) {
+      const file = localPath(call.logs, `attempt-${i}/job.json`);
+      if (!existsSync(file)) return i === 1 ? missingJobReason(call.logs) : 'job_record_missing';
+      const row = readJSON(file);
+      if (!row?.job) return row?.state === 'rejected' && row.error === limit ? limit : 'outcome_unknown';
+      if (row.error === 'status_unavailable') return 'status_unavailable';
+      if (row.receipt?.job !== row.job || !['blocked', 'failed', 'complete'].includes(row.receipt.stage)) {
+        return 'known_job_requires_recovery';
+      }
+      if (checkModel) {
+        const marker = localPath(call.logs, `attempt-${i}/model-key.json`);
+        const state = existsSync(marker) ? readJSON(marker).state : null;
+        if (state === 'submitting' || state === 'outcome_unknown') return 'model_handoff_unknown';
+        if (state !== 'accepted') return 'model_handoff_incomplete';
+      }
+      if (row.receipt.stage !== 'complete') return row.receipt.stage === 'blocked' ? 'remote_job_blocked' : 'remote_job_failed';
+      if (row.error) return 'result_unavailable';
+    }
+    if (ended.status !== 0 || ended.timed_out) return 'cloud_client_error';
+  } catch (error) { return error.code && error.status === 'blocked' ? error.code : 'job_state_invalid'; }
+  return null;
+}
+
 export function paused(reason, quota) {
   const next = reason === limit ? (quota?.status === 'split' ? 'Split the batch with --case and preview each smaller selection.'
     : 'Wait for quota, then preview remaining proofs without --case and approve the new plan. No automatic retry.')

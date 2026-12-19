@@ -20,7 +20,7 @@ import { inspectEnvironment } from './eval-environment.js';
 import { auditJourney } from './journey-audit.js';
 import { inspectObservedSubject } from './observed-subject.js';
 import { designJourney, kitDirectory, lintPart, newEval, rebindEval, requireSpec, syncEval, syncPart, validateEval } from './eval.js';
-import { checkEval, cleanupRun, compareRuns, listRuns, showRun, startRun } from './run.js';
+import { checkEval, cleanupRun, compareRuns, listRuns, reconcileRun, showRun, startRun } from './run.js';
 import { combineReview, planEval } from './plan.js';
 import { confirmEval, reviewEval } from './confirm.js';
 import {
@@ -187,7 +187,9 @@ Project model credentials
   model set --provider openai|anthropic --ttl run|1h|24h|forever [--stdin] [--shared]
   model status|forget --provider openai|anthropic [--shared]
       Inspect reads provider hints only. Use the local hidden prompt or a private pipe.
-      --ttl run uses the provider environment variable without saving.
+      For one approved Cloud run, run start --env cloud --authorize-upload with
+      --model-source prompt opens a masked desktop dialog (no saved key).
+      --ttl run checks an existing provider environment variable without saving.
       Saved keys default to this project. --shared selects a separate entry in
       this OS user's keychain across projects. Select shared-keychain explicitly
       for an approved hosted run. There is no fallback between sources.
@@ -396,7 +398,7 @@ Runs
       and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
       Cloud requires fresh --authorize-upload. --allow-env is local only.
   run start NAME [--env docker|instabox|cloud|daytona] [--authorize-upload]
-                 [--model-provider openai|anthropic --model-source environment|keychain|shared-keychain]
+                 [--model-provider openai|anthropic --model-source prompt|environment|keychain|shared-keychain]
                  [--model-base-url HTTPS_API_ROOT] [--model-env base=VAR,key=VAR[,mode=VAR][,model=VAR] --model-name NAME] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
@@ -408,6 +410,9 @@ Runs
       With no selection a real run offers both choices and exits 2. Explicit
       --env instabox authorizes this upload to the Genesis runner. Inherited
       Cloud execution requires \`edd cloud login\` and --authorize-upload. Never falls back to Docker.
+      For model use, approve cases, attempts and possible charges; no USD
+      estimate is required. Optional --max-cost stops later Loop work on
+      reported cost only; it can overshoot and excludes a separate baseline.
       --env daytona uploads the selected
       task and its build inputs to a fresh Daytona sandbox and requires
       harbor[daytona] and Daytona credentials. --affected needs local Docker.
@@ -420,7 +425,7 @@ Runs
       runs on the pinned start code, rebuilt outside the project. --trial
       runs structurally valid packages, ready or not; a trial is never a
       baseline, a loop run, an accepted run or a proof, and its failures
-      count. A model-calling run before any confirmation needs the user's cost
+      count. Hosted model access and any model run before confirmation need
       approval (--approved-by, --ref). Inside a loop the plan is fixed:
       values that differ from it are refused. After a loop ended without
       acceptance, head runs and trials of the application code are refused
@@ -471,6 +476,9 @@ Runs
   run compare NAME --run ID [--against ID]
       Read-only views of the runs; compare uses the latest valid baseline
       unless --against names one.
+  run reconcile NAME --run ID [--recover-results]
+      GET saved Cloud eval jobs only; optionally verify and cache result.tgz.
+      No uploads, model calls, deletion or changes to the original run ledger.
   run cleanup NAME --run ID
       Removes the Docker containers, networks and volumes of that run's
       Harbor projects only.
@@ -692,6 +700,7 @@ const OPTIONS = {
     },
     list: { side: { type: 'string' } },
     show: { run: { type: 'string' } },
+    reconcile: { run: { type: 'string' }, 'recover-results': { type: 'boolean' } },
     compare: { run: { type: 'string' }, against: { type: 'string' } },
     cleanup: { run: { type: 'string' } },
   },
@@ -1185,6 +1194,7 @@ function dispatch(argv) {
       return result;
     }
     if (action === 'list') return listRuns(repo, name, { side: values.side });
+    if (action === 'reconcile') return reconcileRun(repo, name, { run: values.run, recover: values['recover-results'] });
     if (action === 'show') return showRun(repo, name, { run: values.run });
     if (action === 'compare') return compareRuns(repo, name, { run: values.run, against: values.against });
     if (action === 'cleanup') {
@@ -1192,8 +1202,8 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
-    if (['model-provider', 'model-source', 'model-base-url', 'model-env', 'model-name'].some((key) => values[key] !== undefined) && values.env !== 'instabox') {
-      throw new Error('Select --env instabox explicitly for model access.');
+    if (['model-provider', 'model-source', 'model-base-url', 'model-env', 'model-name'].some((key) => values[key] !== undefined) && !['cloud', 'instabox'].includes(values.env)) {
+      throw new Error('Select --env cloud --authorize-upload or --env instabox explicitly for model access.');
     }
     if (values['browser-origin'] !== undefined && values.env !== 'instabox') {
       throw new Error('Select --env instabox explicitly when granting --browser-origin.');

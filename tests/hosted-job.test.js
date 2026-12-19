@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { evalInterruption } from '../src/check-admission.js';
 import { pythonCommand, pythonEnvironment } from '../src/python.js';
 
 import { cloudJobCall, cloudPackageCall, cloudResumeCall, hostedCall } from '../src/instabox.js';
@@ -291,4 +292,33 @@ test('Cloud CLI packs all modes offline and refuses changed or unapproved upload
     writeFileSync(archive, 'changed');
     assert.equal(run('submit', '--state', packed.state, '--approve-sha256', packed.input_sha256).code, 'input_identity_invalid');
   }
+});
+
+test('direct eval pause distinguishes preflight, unknown writes, lost status, handoff and VM failures', () => {
+  const logs = mkdtempSync(path.join(os.tmpdir(), 'edd-eval-pause-'));
+  const target = path.join(logs, 'attempt-1');
+  mkdirSync(target);
+  const reason = (status = 1) => evalInterruption({ logs, attempts: 1 }, { status }, true);
+  const save = (file, row) => writeFileSync(path.join(target, file), JSON.stringify(row));
+  try {
+    assert.equal(reason(), 'job_record_missing');
+    writeFileSync(path.join(logs, 'preflight.json'), JSON.stringify({ stage: 'health', error: 'runner_preflight_unavailable' }));
+    assert.equal(reason(), 'runner_preflight_unavailable');
+    save('job.json', { state: 'outcome_unknown' });
+    assert.equal(reason(), 'outcome_unknown');
+    const job = 'a'.repeat(32);
+    save('job.json', { job, state: 'blocked', error: 'status_unavailable' });
+    assert.equal(reason(), 'status_unavailable');
+    save('job.json', { job, receipt: { job, stage: 'blocked' } });
+    assert.equal(reason(), 'model_handoff_incomplete');
+    save('model-key.json', { state: 'outcome_unknown' });
+    assert.equal(reason(), 'model_handoff_unknown');
+    save('model-key.json', { state: 'accepted' });
+    assert.equal(reason(), 'remote_job_blocked');
+    save('job.json', { job, receipt: { job, stage: 'failed' } });
+    assert.equal(reason(), 'remote_job_failed');
+    save('job.json', { job, receipt: { job, stage: 'complete' } });
+    assert.equal(reason(), 'cloud_client_error');
+    assert.equal(reason(0), null);
+  } finally { rmSync(logs, { recursive: true, force: true }); }
 });

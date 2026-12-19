@@ -205,6 +205,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:a813f7603246e29b15d840429d5e7b9d5fd4af477d92e863ebbb3fe16de07f3f',
   ],
   'write-eval/SKILL.md': [
+    'sha256:73cd68b17366f4e796e0bd135f3db8083cff2d60322a85f58d9af414eac6fa12',
     'sha256:6ec315c1ac21c0dbe4af1c6ebb4164f479ecfd405146a431b60efa0510d32478',
     'sha256:3fe0d98e718f25125e4b162659573dfc39f49dd875ee38385b1c00aeda04e49c',
     'sha256:14997b142e8d53c25fe758365c2ce84ecf4085f8cf68ec6078126a37977c5de0',
@@ -256,6 +257,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:ea62ef4402544e26eca0fe3113155e35977364afd9a7c38235d7c57b55bba080',
   ],
   'run-eval/references/runs.md': [
+    'sha256:49ce2397896d086c9bdf0e3be93c921d24369ad3d8543650f0a56e9253d0ee47',
     'sha256:64a540abb1b52b1ac6ac4d72d02a67bd68c606bbe3cac90bd7846d27dc4f5c18',
     'sha256:a50a1b956bd854c03ea5382baaf71a1498c3434a6a030d0b7760209eca5a6bdb',
     'sha256:4df9326436efdd2fb2575c6adf6b1a52d988868deef36223a021ab93e0b30dac',
@@ -280,6 +282,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:a3882a509694ee2f8bcb080d7da8bcdca40713a45e2331ebcd461369941ae8b4',
   ],
   'run-eval/SKILL.md': [
+    'sha256:a39d236ee793e13790415a6953366831d5e3909270c6546d112ebcd6a81b00e7',
     'sha256:9e6975435e163bcec1c9c062ba3f25c2ee0647d70800524ee8c4940b628efb6d',
     'sha256:8b2ed234fed724f54e48b33e304069420e1d18607d978f635c83f49011a6f4db',
     'sha256:bb2291f89b41962b0d8ea9caff335369fb8fbc46fc48c00c56190a1da98c2ab8',
@@ -482,6 +485,7 @@ export const SHIPPED_SKILL_HASHES = {
   ],
   'loop-and-implement/references/review-and-accept.md': ['sha256:4881ba4fbc89e891726a9bf89c99bcded27c1cb20fcdf78f2f7cc33576f32a4e', 'sha256:8ee8bf0e40581d63dd88f18b9e94c45083f86df8feabc85c61ebad2c6245f7e9'],
   'run-eval/references/confirming.md': [
+    'sha256:c5fde2f9606ed2a0c7612adcbc7dd997c2b28f950ebb5993516f3890ef3146d8',
     'sha256:88cae066d97bc83856a5bc19d9dae43562e355b8d7b30bd0553edf9c6e2e140d',
     'sha256:03688ee58f29e3467a04819b6a4799457b0be21fee424455650ec327bd1f7587', 'sha256:a433c61287eb9c2a3bcf8fffa606d6d5380c2f0218a4f83b18a69fcd56cc98d8'],
   'write-eval/references/harbor-live.md': [

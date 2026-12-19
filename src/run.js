@@ -15,11 +15,13 @@ import { deferReasons, probeInput, probeJob, probeCoverage, probeServices, recor
 import { composeText } from './compose.js';
 import { stageApplication, stageDaytonaTask } from './daytona.js';
 import { matchesDesktopMovie } from './desktop.js';
+import { spawnPython } from './python.js';
+import { promptModelKey } from './model-prompt.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { modelSelection, requireModelSource } from './model-plan.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
-import { archiveConfirmed, interruption, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
+import { archiveConfirmed, evalInterruption, interruption, missingJobReason, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
 import { hostedCall, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
 import { checkProofInputs, proofBatch } from './proof-batch.js';
@@ -1943,9 +1945,16 @@ function proofCall(item, target, options, proof) {
 // ended leaves nothing to record: calls it started may still run and write
 // results later. Those are told to stop, and this throws, so the run or
 // check (what) stays unfinished.
-function runCalls(calls, jobs, what) {
-  const pool = spawnSync(process.execPath, [path.join(ROOT, 'src/pool.mjs')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-    input: JSON.stringify({ jobs, children: calls.map(({ command, cwd, env, unset, timeout_ms: timeout, log }) => ({ command, cwd, env, unset, timeout_ms: timeout, log })) }) });
+function runCalls(calls, jobs, what, key) {
+  const plan = JSON.stringify({ jobs, children: calls.map(({ command, cwd, env, unset, timeout_ms: timeout, log }) => ({ command, cwd, env, unset, timeout_ms: timeout, log })) });
+  // Never put the key in a call, its serialized plan, argv or process.env.
+  const input = key ? Buffer.concat([Buffer.from(plan), Buffer.of(0), key]) : plan;
+  let pool;
+  try {
+    const env = key ? Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !Object.values(MODEL_PROVIDER_ENV).includes(name.toUpperCase()))) : undefined;
+    pool = spawnSync(process.execPath, [path.join(ROOT, 'src/pool.mjs')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, input, env });
+  } finally { if (key) input.fill(0); }
   const said = String(pool.stdout ?? '').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   const results = said.at(-1);
   if (Array.isArray(results) && results.length === calls.length) return results;
@@ -3567,12 +3576,13 @@ export function startRun(repo, name, options = {}) {
   }
   if (options.mode === 'verify') return verifyRuntime(repo, name, options);
   const held = [];
+  const session = {};
   let lock;
   try {
     const inputs = !options.trial && !options.baseline ? parallelRunInputs(repo, name) : null;
     if (!inputs) {
       if (options.retryAfter !== undefined) throw new Error('--retry-after belongs to a joined candidate run.');
-      return recordRun(repo, name, options, held);
+      return recordRun(repo, name, options, session, held);
     }
     // SQLite owns the lock for the lifetime of this connection. The OS releases
     // it even when a host kills a worker between the join and the run receipt.
@@ -3587,8 +3597,9 @@ export function startRun(repo, name, options = {}) {
     }
     const current = parallelRunInputs(repo, name);
     if (!current || current.join !== inputs.join) throw new Error('The joined candidate or eval changed before the run started.');
-    return recordRun(repo, name, options, held, current);
+    return recordRun(repo, name, options, session, held, current);
   } finally {
+    session.key?.fill(0);
     lock?.close();
     for (const folder of held) rmSync(folder, { recursive: true, force: true });
   }
@@ -3711,7 +3722,7 @@ function selectionCheck(outcomes, referenceFor) {
   return { judged, misses };
 }
 
-function recordRun(repo, name, options, held, joined = null) {
+function recordRun(repo, name, options, session, held, joined = null) {
   const backend = options.env ?? 'docker';
   const modelAccess = modelSelection(repo, options);
   const modelConfig = modelAccess?.baseUrl || modelAccess?.mapping ? digest(JSON.stringify(modelAccess)) : null;
@@ -4206,17 +4217,20 @@ function recordRun(repo, name, options, held, joined = null) {
     const modelCalling = executes && (Boolean(model) || modelAccess || items.some(liveCase));
     if (!modelCalling || (!modelAccess && confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
     const live = items.filter(liveCase).map((item) => item.id);
-    throw blocked('What this run costs is not approved.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
-      model: model ?? null, live,
-      message: modelAccess ? 'Hosted model use needs explicit billing approval for this run. Record it with --approved-by NAME --ref REF.' : `This run calls a model (${[...(model ? [`model ${model}`] : []), ...(live.length ? [`${declare(live)} a live dependency`] : [])].join('; ')}) and no checks confirmation of this Spec export records the user's plan yet, so its cost is the user's decision: --approved-by NAME --ref REF records who approved it and where they said so. \`eval review\` lists such runs for the user.` }]);
+    throw blocked('Model use for this run needs approval.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
+      model: modelAccess?.mapping?.name ?? model ?? null, live,
+      ...(modelAccess ? { provider: modelAccess.provider, api_root: modelAccess.baseUrl ?? 'provider default', source: modelAccess.source,
+        scope: side, cases: items.length, attempts_by_case: Object.fromEntries(items.map(({ id }) => [id, perCase[id]])),
+        total_attempts: items.reduce((sum, { id }) => sum + perCase[id], 0), loop_max_cost_usd: plan?.budget?.max_cost_usd ?? null } : {}),
+      message: modelAccess ? 'Approve this run’s scope and possible provider charges with --approved-by NAME --ref REF. Attempts are not model call counts. No USD estimate required. A Loop cost limit applies to reported cost after runs, not a separate baseline; only the provider can enforce a hard cap.' : `This run calls a model (${[...(model ? [`model ${model}`] : []), ...(live.length ? [`${declare(live)} a live dependency`] : [])].join('; ')}) and no checks confirmation of this Spec export records the user's plan yet, so its cost is the user's decision: --approved-by NAME --ref REF records who approved it and where they said so. \`eval review\` lists such runs for the user.` }]);
   };
-  if (!options.affected) costGate(ready);
   // The attempts each package makes in this run. A trial makes one unless
   // --attempts says, and inside a loop it follows the loop's plan as a
   // partial run does.
   const perCase = Object.fromEntries(ready.map((item) => [item.id, trial
     ? (inLoop ? attemptsFor(item, plan, { partial: true, attempts: options.attempts }) : options.attempts ?? 1)
     : attemptsFor(item, plan, { partial, attempts: options.attempts, role })]));
+  if (!options.affected) costGate(ready);
   const attempts = trial ? options.attempts ?? 1
     : role === 'screen' || (partial && options.attempts === undefined) ? 1 : options.attempts ?? plan.attempts ?? 1;
   // A final run runs first the packages whose gating checks failed before,
@@ -4563,6 +4577,11 @@ function recordRun(repo, name, options, held, joined = null) {
       }
     }
   }
+  if (executes && order.length && modelAccess?.source === 'prompt') {
+    const waiting = Date.now();
+    session.key = promptModelKey(modelAccess, order.length, order.reduce((n, item) => n + perCase[item.id], 0));
+    started.setTime(started.getTime() + Date.now() - waiting);
+  }
   const unfinished = unfinishedRuns(runs);
   // Each run gets a folder of its own; two runs in the same second never share one.
   mkdirSync(runs, { recursive: true });
@@ -4648,6 +4667,7 @@ function recordRun(repo, name, options, held, joined = null) {
   // (--without-env); any other missing one refused the run.
   const withheldBy = new Map((host.live_missing ?? []).map((entry) => [entry.case, entry.names]));
   const queue = [...running];
+  let cloudPause;
   while (queue.length) {
     const wave = nextWave(queue, jobs.value, (item) => alone.has(item.id));
     const stopped = role === 'final' && !options.allPackages ? outcomes.find((outcome) => failedValidly(outcome, cases.find((entry) => entry.id === outcome.id).checks)) : null;
@@ -4665,13 +4685,24 @@ function recordRun(repo, name, options, held, joined = null) {
           model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
     });
     calls.push(...begun);
-    const ended = runCalls(begun, jobs.value, 'run');
+    const ended = runCalls(begun, jobs.value, 'run', session.key);
     for (const [index, item] of wave.entries()) {
       const outcome = readCase(begun[index], { ...item, withheld: side === 'base' ? [] : withheldBy.get(item.id) ?? [] }, item.checks, ended[index]);
       outcomes.push(outcome);
       projects[item.id] = trialProjects(path.join(directory, item.id));
       const gate = outcome.summary.gating;
       progress(`run ${runId}: ${item.id} finished, ${outcome.execution.status}, gating ${gate.pass} pass, ${gate.fail} fail, ${gate.unknown} unknown`);
+    }
+    if (backend === 'instabox' && !browserOrigin) {
+      const issues = begun.flatMap((call, i) => {
+        const reason = evalInterruption(call, ended[i], Boolean(modelAccess));
+        return reason ? [{ case: call.id, reason }] : [];
+      });
+      if (issues.length) {
+        cloudPause = { issues, automatic_retry: false, reconcile: ['run', 'reconcile', name, '--run', runId] };
+        skipped.push(...queue.splice(0).map((item) => ({ case: item.id, reason: 'cloud_paused' })));
+        warnings.push(`Cloud execution paused: ${issues.map((issue) => `${issue.case}: ${issue.reason}`).join(', ')}. Check job and model handoff receipts separately. Do not resubmit automatically.`);
+      }
     }
     const seen = look();
     if (seen.code) codeMoves.push(...wave.map((item) => item.id));
@@ -4707,7 +4738,7 @@ function recordRun(repo, name, options, held, joined = null) {
     warnings.push(`The eval packages changed while this run executed: ${changedDuring.join(', ')}${files.length ? ` (${listed(files)})` : ''}. Its results do not belong to one version of them: it neither passes nor counts as a baseline.`);
   }
   const status = options.unavailable ? 'not_run' : !executes ? 'blocked'
-    : outcomes.every((outcome) => outcome.execution.status === 'completed') ? 'completed' : 'error';
+    : !cloudPause && outcomes.every((outcome) => outcome.execution.status === 'completed') ? 'completed' : 'error';
   // A profile can be revoked while opening the worker, after preflight.
   // Ask the trusted provider once on execution error. Candidate output,
   // a 403 or a missing movie alone must never trigger a sign-in prompt.
@@ -4742,7 +4773,7 @@ function recordRun(repo, name, options, held, joined = null) {
       ? '' : `: it is no full run${typeof budget.run_minutes === 'number' ? ', and its run minutes count' : ''}`}. With it the loop has used ${facts.used}${facts.reached ? ', so the budget is used up' : `, which leaves ${facts.left}`}. ${facts.end}`);
   }
   // With a model, an adapter that reports nothing leaves the cost unknown.
-  const silent = executes && model ? outcomes.filter((outcome) => outcome.usage.reported === 0
+  const silent = executes && (model || modelAccess) ? outcomes.filter((outcome) => outcome.usage.reported === 0
     && outcome.attempts.some((entry) => entry.status === 'completed')).map((outcome) => outcome.id) : [];
   if (silent.length) warnings.push(`The adapter reported no cost or tokens for ${silent.join(', ')}; the estimates count their time only.`);
   // The light tier holds only for code that calls no model. An attempt whose
@@ -4783,6 +4814,7 @@ function recordRun(repo, name, options, held, joined = null) {
     role, ...(role === 'final' ? { final_of: finalOf, run_order: outcomes.map((outcome) => outcome.id), ...(options.allPackages ? { all_packages: true } : {}) } : {}),
     started_at: started.toISOString(), finished_at: finished.toISOString(),
     execution_status: status, verdict: null,
+    ...(cloudPause ? { cloud_pause: cloudPause } : {}),
     code_version: code.version, spec_snapshot: spec,
     ...(prepared ? { runtime_digest: prepared.digest } : {}),
     code_changed_during_run: moved,
@@ -4919,12 +4951,12 @@ function recordRun(repo, name, options, held, joined = null) {
     const gating = results.filter((entry) => entry.role === 'gating');
     // A partial run never passes, even when it names every package. Nor does
     // a light-tier run whose adapter reported model use, nor a trial.
-    record.verdict = moved || packagesMoved ? 'unverified' : gating.some((entry) => entry.after === 'fail') ? 'fail'
+    record.verdict = cloudPause || moved || packagesMoved ? 'unverified' : gating.some((entry) => entry.after === 'fail') ? 'fail'
       : tripped.length || trial || liveWithheld.length ? 'unverified'
         : record.scope === 'full' && status === 'completed' && !skipped.length && gating.length && gating.every((entry) => entry.after === 'pass') ? 'pass' : 'unverified';
     // A trial says that every gating check passed only when it ran every
     // package: one that left a package out has no result of its checks.
-    if (trial && record.scope === 'full' && !skipped.length && !moved && !packagesMoved && gating.length && gating.every((entry) => entry.after === 'pass')) record.trial_gating_passed = true;
+    if (trial && !cloudPause && record.scope === 'full' && !skipped.length && !moved && !packagesMoved && gating.length && gating.every((entry) => entry.after === 'pass')) record.trial_gating_passed = true;
     // The comparison holds only when both sides ran the same way. It is shown,
     // not enforced: the verdicts stay as they are. A partial run makes one
     // attempt of each package unless --attempts says otherwise. Inside a loop
@@ -5031,6 +5063,7 @@ function recordRun(repo, name, options, held, joined = null) {
       not_run: notRun, affected: affectedNow } : {}),
     is_baseline: record.is_baseline, baseline: record.baseline, base_run: record.base_run ?? null, baseline_unavailable_reason: record.baseline_unavailable_reason,
     cases: options.result ? outcomes.map((outcome) => caseResult(directory, outcome)) : record.cases,
+    ...(cloudPause ? { cloud_pause: cloudPause } : {}),
     skipped, warnings, run_plan: plan, attempts: record.environment_ref.attempts_by_case, usage,
     ...(executes ? { jobs: jobs.value, ran_alone: record.environment_ref.ran_alone } : {}),
     host_env: record.host_env, ...(record.live_withheld ? { live_withheld: record.live_withheld } : {}),
@@ -5083,6 +5116,47 @@ export function showRun(repo, name, { run } = {}) {
     ?? (isInterrupted(record) ? trialAttempts(path.join(folder, item.id), record.check_steps?.[item.id] ?? packageLayout(path.dirname(runsDirectory), item.id)) : null)]));
   const index = readRunIndex(runsDirectory).runs.get(run) ?? { start: null, finish: null };
   return { change: name, run: record, compare, attempts, index, folder_exists: existsSync(folder), usage: runUsage(runsDirectory, record) };
+}
+
+// Direct runs have an index and per-attempt job records, not a packed manifest.
+// Reconciliation never promotes recovered bytes to business results.
+export function reconcileRun(repo, name, { run, recover = false } = {}) {
+  if (typeof run !== 'string' || !/^\d{8}-\d{6}-[a-f0-9]{4}$/.test(run)) throw new Error('Pass a Cloud run ID with --run ID.');
+  const runs = localPath(eddDirectory(repo, name), 'runs');
+  const start = readRunIndex(runs).runs.get(run)?.start;
+  if (start?.backend !== 'instabox' || !Array.isArray(start.cases) || !start.cases.length) throw new Error('No indexed Cloud attempts for this run.');
+  const records = [];
+  const recordFile = localPath(runs, `${run}/run.json`);
+  const skipped = new Set();
+  if (existsSync(recordFile)) {
+    try {
+      const record = readJSON(recordFile);
+      if (record.run_id === run) for (const item of record.skipped ?? []) {
+        if (item.reason === 'cloud_paused' || item.reason === 'final_stopped') skipped.add(item.case);
+      }
+    } catch { /* a lost run.json doesn't prevent checking its known jobs */ }
+  }
+  for (const id of start.cases) {
+    const count = start.attempts?.[id];
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id) || !Number.isSafeInteger(count) || count < 1 || count > 1000) {
+      throw new Error('Invalid indexed Cloud case or attempt count.');
+    }
+    for (let n = 1; n <= count; n++) {
+      const dir = localPath(runs, `${run}/${id}/logs/attempt-${n}`);
+      const item = { case: id, attempt: n };
+      if (!existsSync(path.join(dir, 'job.json'))) {
+        records.push({ ...item, status: skipped.has(id) ? 'not_started' : missingJobReason(path.dirname(dir)) });
+        continue;
+      }
+      const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--reconcile-attempt', dir,
+        recover ? 'recover' : 'inspect'], { encoding: 'utf8', timeout: recover ? 240000 : 45000, maxBuffer: 8192 });
+      let row;
+      try { if (result.status === 0) row = JSON.parse(result.stdout); } catch { /* interrupted local reader */ }
+      records.push({ ...item, ...(row ?? { status: 'reconciliation_unavailable' }) });
+    }
+  }
+  return { change: name, run_id: run, records, automatic_retry: false, run_changed: false,
+    note: 'GET only. A missing record does not prove non-acceptance. Key handoff is not usage or billing. A verified result.tgz is not a baseline or verdict.' };
 }
 
 // A run compared with a base record of its Spec export: by default the

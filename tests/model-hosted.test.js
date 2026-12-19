@@ -122,7 +122,7 @@ test('staging uses the VM loopback, and local source selection stays out of the 
   t.after(() => { process.env = original; });
   for (const [provider, source, prefix, suffix] of [
     ['openai', 'environment', 'OPENAI', '/v1'], ['anthropic', 'keychain', 'ANTHROPIC', ''],
-    ['openai', 'shared-keychain', 'OPENAI', '/v1'],
+    ['openai', 'shared-keychain', 'OPENAI', '/v1'], ['openai', 'prompt', 'OPENAI', '/v1'],
   ]) {
     const read = compose(task, { KEEP: 'original' });
     const access = modelSelection(repo, { env: 'instabox', modelProvider: provider, modelSource: source });
@@ -179,10 +179,10 @@ test('RSA-3072 wrapping binds the selected key to this job, archive digest and p
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 3072 });
   const encode = key => key.export({ format: 'der', type: 'spki' }).toString('base64');
   const input = { repo, source: 'environment', provider: 'openai', job: 'a'.repeat(32), digest: 'b'.repeat(64), public_key: encode(publicKey) };
-  function wrap(fields, env, status, args = []) {
+  function wrap(fields, env, status, args = [], suffix = '') {
     const request = JSON.stringify({ ...input, ...fields });
     const argv = [...args, path.join(ROOT, 'src/model-wrap.mjs')];
-    const result = spawnSync(process.execPath, argv, { cwd: '/', input: request, env, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, argv, { cwd: '/', input: request + suffix, env, encoding: 'utf8' });
     assert.doesNotMatch(JSON.stringify([argv, request, result.stdout, result.stderr]), /SYNTHETIC/);
     assert.equal(result.status, status);
     assert.equal(result.stderr, '');
@@ -202,6 +202,10 @@ test('RSA-3072 wrapping binds the selected key to this job, archive digest and p
       assert.throws(() => decrypt(cipher, { ...context, ...change }));
     }
   }
+  const prompted = wrap({ source: 'prompt' }, synthetic, 0, [], '\0SYNTHETIC-once');
+  assert.equal(decrypt(prompted, input).toString(), 'SYNTHETIC-once');
+  wrap({ source: 'prompt' }, synthetic, 1);
+  wrap({ source: 'environment' }, synthetic, 1, [], '\0SYNTHETIC-once');
   // Exercise actual wrap selection with two isolated, in-memory OS items.
   const stub = path.join(repo, 'mock-store.mjs');
   writeFileSync(stub, `
