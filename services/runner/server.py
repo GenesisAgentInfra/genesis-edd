@@ -27,6 +27,8 @@ LOCK = threading.Lock()
 STARTS = collections.deque()
 STARTS_BY_USER = {}
 AUTH_CHECKS = collections.deque()
+LEGACY_TTL = 3600
+SESSION_TTL = 7 * 24 * 3600
 HOME = Path(__file__).resolve().parent
 
 
@@ -64,8 +66,13 @@ def principal(token):
     return 'ticket:' + hashlib.sha256(token.encode()).hexdigest()
 
 
-def issue_user_ticket(user_id):
-    expiry = int(time.time()) + 3600
+def session_ttl(headers):
+    # EDD <= 0.20.0 rejects sessions longer than an hour.
+    return SESSION_TTL if headers.get('X-Genesis-Session-TTL') == str(SESSION_TTL) else LEGACY_TTL
+
+
+def issue_user_ticket(user_id, ttl=SESSION_TTL):
+    expiry = int(time.time()) + ttl
     nonce = secrets.token_hex(16)
     body = f'{expiry}.{user_id}.{nonce}'
     signature = hmac.new(os.environ['RUNNER_SIGNING_KEY'].encode(), body.encode(), hashlib.sha256).hexdigest()
@@ -387,7 +394,8 @@ class Handler(BaseHTTPRequestHandler):
             if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.]{6,62}[A-Za-z0-9]', client_id)
                     or len(os.environ.get('GITHUB_OAUTH_CLIENT_SECRET', '')) < 16):
                 return self.reply(200, {'status':'unavailable'})
-            return self.reply(200, {'status':'available', 'github_client_id':client_id, 'expires_in':3600})
+            return self.reply(200, {'status':'available', 'github_client_id':client_id,
+                                    'expires_in':session_ttl(self.headers)})
         if self.path == '/v1/auth/exchange' and self.command == 'POST':
             if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.]{6,62}[A-Za-z0-9]', os.environ.get('GITHUB_OAUTH_CLIENT_ID', ''))
                     or len(os.environ.get('GITHUB_OAUTH_CLIENT_SECRET', '')) < 16):
@@ -408,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
             user = github_user(body['github_token'])
             if user is None:
                 return self.reply(401, {'error':'GitHub authorization is invalid'})
-            ticket, expiry = issue_user_ticket(user[0])
+            ticket, expiry = issue_user_ticket(user[0], session_ttl(self.headers))
             return self.reply(200, {'ticket':ticket, 'expires_at':expiry, 'login':user[1]})
         value = self.headers.get('Authorization','')
         token = value[7:] if value.startswith('Bearer ') and value.isascii() else ''

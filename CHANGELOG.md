@@ -3,6 +3,13 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.21.0
+
+- Genesis Cloud sign-ins now last seven days on updated runners. Run
+  `genesis-edd cloud login` once after updating to get the longer session.
+  Existing sessions keep their original expiry. Older plugins or runners
+  continue to use one-hour sessions. Model key retention is unchanged.
+
 ## 0.20.0
 
 - Cloud CLI journeys can pass a Slack Twin thread timestamp from a prior

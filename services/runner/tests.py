@@ -10,6 +10,7 @@ import tempfile
 import time
 import traceback
 import unittest
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 
@@ -193,6 +194,65 @@ class CloudLoginTests(unittest.TestCase):
         os.environ['GENESIS_EDD_CLOUD_URL'] = 'https://team.example/'
         self.assertEqual(hosted_client.cloud_origin(), 'https://team.example')
         self.assertEqual(hosted_client.cloud_origin('https://custom.example'), 'https://custom.example')
+
+    @patch.dict(os.environ, dict(RUNNER_SIGNING_KEY='k'*32, GITHUB_OAUTH_CLIENT_ID='testclient',
+                                 GITHUB_OAUTH_CLIENT_SECRET='s'*32), clear=True)
+    def test_session_headers_and_self_hosted_runner_agree(self):
+        now = 1800000000
+        def respond(req, **kwargs):
+            handler = server.Handler.__new__(server.Handler)
+            handler.path, handler.command = req.selector, req.get_method()
+            handler.headers = Message()
+            for name, value in req.header_items():
+                handler.headers[name] = value
+            self.assertEqual(handler.headers.get('X-Genesis-Session-TTL'), '604800')
+            handler.rfile = io.BytesIO(req.data or b'')
+            handler.headers['Content-Length'] = str(len(req.data or b''))
+            def reply(status, data):
+                self.assertEqual(status, 200)
+                response = io.BytesIO(json.dumps(data).encode())
+                response.headers = {}
+                return response
+            handler.reply = reply
+            return handler.route()
+
+        self.assertEqual(server.session_ttl({}), 3600)
+        self.assertEqual(server.session_ttl({'X-Genesis-Session-TTL': '700000'}), 3600)
+        device = dict(device_code='synthetic', user_code='TEST-CODE', expires_in=60,
+                      verification_uri='https://github.com/login/device')
+        with patch.object(time, 'time', return_value=now) as clock, patch.object(time, 'sleep'), \
+                patch.object(server, 'github_user', return_value=(12, 'demo')), \
+                patch.object(hosted_client, 'build_opener') as opener, patch.object(sys, 'stderr', io.StringIO()), \
+                patch.object(hosted_client, 'http_json', side_effect=[device,
+                    {'access_token':'synthetic-github', 'scope':'read:user'}]), \
+                patch.object(hosted_client, 'save_runner_profile') as save:
+            opener.return_value.open.side_effect = respond
+            result = hosted_client.cloud_login(None)
+            self.assertEqual(result, dict(status='authenticated', login='demo', expires_at=now+604800))
+            ticket = save.call_args.args[1]
+            clock.return_value = now + 604799
+            self.assertTrue(server.authorized(ticket))
+            clock.return_value += 1
+            self.assertFalse(server.authorized(ticket))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_expired_or_excessive_sessions_are_not_saved(self):
+        now = 1800000000
+        device = dict(device_code='synthetic', user_code='TEST-CODE', expires_in=60,
+                      verification_uri='https://github.com/login/device')
+        for expiry in (now, now + 604800 + 101):
+            ticket = f'{expiry}.12.' + 'a'*32 + '.' + 'b'*64
+            with self.subTest(expiry=expiry), patch.object(time, 'time', return_value=now), \
+                    patch.object(time, 'sleep'), patch.object(sys, 'stderr', io.StringIO()), \
+                    patch.object(hosted_client, 'http_json', side_effect=[device,
+                        {'access_token':'synthetic-github', 'scope':'read:user'}]), \
+                    patch.object(hosted_client, 'request', side_effect=[
+                        dict(status='available', github_client_id='testclient'),
+                        dict(ticket=ticket, login='demo', expires_at=expiry)]), \
+                    patch.object(hosted_client, 'save_runner_profile') as save:
+                with self.assertRaisesRegex(ValueError, 'invalid session'):
+                    hosted_client.cloud_login(None)
+                save.assert_not_called()
 
     @patch.dict(os.environ, {}, clear=True)
     def test_device_exchange_stores_only_private_runner_profile(self):

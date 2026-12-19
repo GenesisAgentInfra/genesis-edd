@@ -1,6 +1,6 @@
 # Hosted Genesis runner
 
-Run sealed EDD packages with Harbor on disposable InstaBox VMs. The operator supplies the machine account. EDD users sign in through GitHub device authorization and exchange that identity for a one-hour, user-bound Genesis ticket. Existing operator-issued tickets remain compatible. See the [run commands](../../skills/run-eval/references/runs.md#instabox).
+Run sealed EDD packages with Harbor on disposable InstaBox VMs. The operator supplies the machine account. EDD users sign in through GitHub device authorization and exchange that identity for a user-bound Genesis ticket. EDD 0.21.0 and later request seven days with `X-Genesis-Session-TTL: 604800` on both configuration and exchange requests. Older clients receive one hour. Existing operator-issued tickets remain compatible. See the [run commands](../../skills/run-eval/references/runs.md#instabox).
 
 ## Read-only Web Replay
 

@@ -140,7 +140,7 @@ to resolve the runtime without writing or running anything. See the [request
 format and Docker execution options](skills/agent-spec/references/prepare.md#run-a-standalone-request). Only the optional [managed agent](skills/agent-spec/references/prepare.md#optional-managed-agent) contacts a configured model endpoint.
 
 **Choose once for the change.** `--env instabox` (alias `cloud`) selects the
-[hosted runner](skills/run-eval/references/runs.md#instabox) after GitHub sign-in with `genesis-edd cloud login`. Follow the device prompt in your terminal. The default Cloud endpoint needs no setup. Use `genesis-edd cloud status` to check the local session and `genesis-edd cloud logout` to remove it.
+[hosted runner](skills/run-eval/references/runs.md#instabox) after GitHub sign-in with `genesis-edd cloud login`. Follow the device prompt in your terminal. The default Cloud endpoint needs no setup. New sign-ins last seven days without automatic renewal. Use `genesis-edd cloud status` to check the local session and `genesis-edd cloud logout` to remove it.
 `--env docker` selects local execution with Docker and Harbor (`uv tool install harbor==0.27.0`).
 `prepare <change>`, `eval environment`, `run verify`, `eval check` and `run start`
 can save the selection. `workflow status --env` only previews it. Cloud failures

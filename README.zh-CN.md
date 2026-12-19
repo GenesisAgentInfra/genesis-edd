@@ -93,7 +93,7 @@ agent 会从两条路径里推荐一条，由你来选。
 
 **不初始化 EDD 也能接入。** 使用 `genesis-edd intake request.json --repo <父目录>` 解析运行配置，默认不写文件、不启动应用。参见[请求格式和本地 Docker 运行方式](skills/agent-spec/references/prepare.md#run-a-standalone-request)。只有显式启用[托管 Agent](skills/agent-spec/references/prepare.md#optional-managed-agent) 才会请求配置的模型端点。
 
-**同一个改动只需选择一次环境。** `--env instabox`（别名 `cloud`）选择[云端运行服务](skills/run-eval/references/runs.md#instabox)。首次运行前执行 `genesis-edd cloud login`，按照终端提示在 GitHub 确认设备码。登录有效期一小时，用 `genesis-edd cloud status` 查看本机会话，`genesis-edd cloud logout` 删除本机凭证。`--env docker` 切换到本地，需要启动 Docker 并用 `uv tool install harbor==0.27.0` 安装 Harbor。`prepare <change>`、`eval environment`、`run verify`、`eval check` 和 `run start` 可以保存选择。`workflow status --env` 只预览，不改选择。云端失败不会自动改用本地。
+**同一个改动只需选择一次环境。** `--env instabox`（别名 `cloud`）选择[云端运行服务](skills/run-eval/references/runs.md#instabox)。首次运行前执行 `genesis-edd cloud login`，按照终端提示在 GitHub 确认设备码。新版插件登录 Genesis Cloud 后有效期为 7 天，不自动续期。升级前的会话仍按原时间过期，重新登录即可获得 7 天有效期。用 `genesis-edd cloud status` 查看本机会话，`genesis-edd cloud logout` 删除本机凭证。`--env docker` 切换到本地，需要启动 Docker 并用 `uv tool install harbor==0.27.0` 安装 Harbor。`prepare <change>`、`eval environment`、`run verify`、`eval check` 和 `run start` 可以保存选择。`workflow status --env` 只预览，不改选择。云端失败不会自动改用本地。
 
 **每次上传需单独授权。** 核对文件后，云端 `run verify` 和 `eval check` 都要加 `--authorize-upload`。例如，选好云端后用 `genesis-edd eval check <change> --authorize-upload` 验证评测包。本地证明不能替代云端证明。继承云端选择的 `run start` 也需要 `--authorize-upload`；显式执行 `run start <change> --env instabox` 仍表示授权本次上传。尚未选择环境时，`run start` 只列出选项，不启动评测。
 
