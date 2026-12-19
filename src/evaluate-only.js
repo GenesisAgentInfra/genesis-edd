@@ -142,7 +142,10 @@ export async function evaluateOnly(repo, name, { env: requested, serviceBindings
   const proofCommand = (group, verb, ...args) => ({ command: command(group, verb, name, '--repo', root, ...args, ...flags),
     ...(env === 'cloud' ? { needs: ['upload_authorization'] } : {}) });
   if (packages.cases?.some((item) => item.integration?.missing?.includes('check'))) {
-    Object.assign(packages, proofCommand('eval', 'check'));
+    Object.assign(packages, env === 'cloud' ? {
+      command: command('eval', 'check', name, '--repo', root, '--env', 'instabox', '--plan-upload'),
+      note: 'Preview only. Ask once for the exact batch, then replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.',
+    } : proofCommand('eval', 'check'));
   }
   const map = mapProjection(handoff, mapApi);
   const stages = {

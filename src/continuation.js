@@ -78,6 +78,7 @@ export function workflowContinuation({ layers, gaps = [], actions = [], suggesti
     return work('eval_authoring', 'Complete the packages’ inputs, environments, verifiers and independent evidence before handing off to runs.', { cases: unfinished.map((entry) => entry.id) });
   }
   const check = action('eval', 'check');
+  if (check?.allowed && check.command.includes('--plan-upload')) return work('eval_proof', 'Preview pending Cloud proofs together. Ask once for the exact batch; only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload. This proves the verifier, not the application.');
   if (check?.allowed) return work('eval_proof', 'Run the outstanding package proofs and wait for completion; reuse valid proofs. These test the verifier, not the application.');
   if (check && !check.allowed) return blocked(check.blocked_by.map((code) => ({ code })));
 

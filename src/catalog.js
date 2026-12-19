@@ -106,9 +106,13 @@ def digest(text):
     return hashlib.sha256(json.dumps(routes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 print(json.dumps([digest(text) for text in json.load(sys.stdin)]))
 `;
-  const run = spawnSync('python3', ['-I', '-B', '-c', code], {
+  // A busy host can time out starting Python. This is a pure local calculation
+  // over the same bytes; never retry a provider call or reuse a stale digest.
+  const compute = () => spawnSync('python3', ['-I', '-B', '-c', code], {
     input, encoding: 'utf8', timeout: 5000,
   });
+  let run = compute();
+  if (run.error?.code === 'ETIMEDOUT') run = compute();
   let digests;
   if (run.status === 0) {
     try { digests = JSON.parse(run.stdout); } catch { /* never echo potentially private interpreter output */ }

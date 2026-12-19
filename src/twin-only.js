@@ -172,13 +172,20 @@ export function configureTwinTask(repo, taskPath, request, {
       mode: 'twin-only', task: task.relative, official: false, existing_preserved: Boolean(current),
     };
   }
+  const unavailable = ids.filter((id) => !Object.hasOwn(catalog.services ?? {}, id));
   for (const id of ids) {
     if (CLOUD_ONLY.has(id) && catalog.source?.provider !== 'cloud') {
       return { ...blocked('cloud_only_service', `${id} is Cloud-only and cannot be configured from a local/custom catalog.`, { service: id }), mode: 'twin-only', task: task.relative };
     }
-    if (!Object.hasOwn(catalog.services ?? {}, id)) {
-      return { ...blocked('service_unavailable', `Genesis Twin Cloud catalog does not expose ${id} in the current scope.`, { service: id }), mode: 'twin-only', task: task.relative };
-    }
+  }
+  if (unavailable.length) {
+    return { status: 'blocked', code: 'service_unavailable', mode: 'twin-only', task: task.relative,
+      existing_preserved: Boolean(current), available: ids.filter((id) => !unavailable.includes(id)),
+      gaps: unavailable.map((service) => blocked('service_unavailable',
+        `Genesis Twin Cloud catalog does not expose ${service} in the current scope.`, { service }).gaps[0]),
+      recovery: { missing: unavailable, automatic_fallback: false,
+        official: 'Verify service names and catalog access, or request official coverage.',
+        alternative: 'Only if the user accepts a project mock, reuse or separately validate its documented contract. Never relabel it as an official Twin.' } };
   }
   if (typeof catalogAdapter?.frozenServiceBindings !== 'function' || typeof catalogAdapter?.catalogBindingDigest !== 'function') {
     return { ...blocked('catalog_binding_adapter_missing', 'Twin-only requires the shared EDD Catalog resolver before it can freeze service versions.'), mode: 'twin-only', task: task.relative };

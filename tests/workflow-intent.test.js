@@ -184,7 +184,9 @@ test('Cloud workflow status does not probe local Docker while an eval check is p
   assert.equal(status.status.layers.machine.docker, null);
   const proof = status.status.actions.find((action) => action.command[0] === 'eval' && action.command[1] === 'check');
   assert.equal(proof.allowed, true, JSON.stringify(proof.blocked_by));
-  assert.deepEqual(proof.command.slice(-3), ['--env', 'instabox', '--authorize-upload']);
-  assert.ok(proof.needs.includes('upload_authorization'));
+  assert.deepEqual(proof.command.slice(-3), ['--env', 'instabox', '--plan-upload']);
+  assert.ok(!proof.needs.includes('upload_authorization'));
+  assert.deepEqual(proof.satisfies, ['upload_plan']);
+  assert.match(proof.note, /one approval/);
   assert.equal(existsSync(dockerLog), false, existsSync(dockerLog) ? readFileSync(dockerLog, 'utf8') : '');
 });

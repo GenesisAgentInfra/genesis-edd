@@ -198,3 +198,41 @@ test('Twin-only does not follow linked task parents or requests', async (t) => {
   symlinkSync(path.join(repo, 'spec.md'), path.join(repo, 'twin-request.json'));
   await assert.rejects(twinOnlyMain(['configure', '--repo', repo, '--task', 'evals/existing', '--request', 'twin-request.json']), /inside the selected project/);
 });
+
+test('missing providers are reported together without partial writes or a silent custom fallback', (t) => {
+  const { repo, relative, task } = project(t);
+  const sidecar = path.join(task, 'genesis-twin.json');
+  writeFileSync(sidecar, '{"custom":true}');
+  const request = { services: ['crm', 'slack', 'payroll'].map((id) => ({ id })) };
+  const result = configureTwinTask(repo, relative, request, { catalog: cloud(), catalogAdapter, hostedAdapter, write: true });
+  assert.equal(result.code, 'service_unavailable');
+  assert.deepEqual(result.gaps.map((g) => g.service), ['crm', 'payroll']);
+  assert.deepEqual(result.available, ['slack']);
+  assert.equal(result.recovery.automatic_fallback, false);
+  assert.equal(readFileSync(sidecar, 'utf8'), '{"custom":true}');
+});
+
+test('a custom stand-in is generated only from a tested, stateful HTTP contract and never overwrites a kit', (t) => {
+  const { repo } = project(t);
+  const file = path.join(repo, 'contract.json');
+  const out = path.join(repo, 'crm.json');
+  const contract = { service: 'crm', collections: { contacts: [{ id: 'c1', active: true }] },
+    routes: [{ method: 'GET', path: '/contacts/{id}', action: 'get', collection: 'contacts' }],
+    probes: [{ route: 1, path: '/contacts/c1', status: 200, response: { id: 'c1', active: false } }] };
+  const run = () => execFileSync('python3', ['-I', '-B', fileURLToPath(new URL('../skills/write-eval/scripts/check-standin.py', import.meta.url)), file, '--out', out], { stdio: 'pipe' });
+  writeFileSync(file, JSON.stringify(contract));
+  assert.throws(run, /example failed/);
+  contract.probes[0].response.active = true;
+  const shadowed = { ...contract, routes: [...contract.routes, { ...contract.routes[0], path: '/contacts/c1' }],
+    probes: [...contract.probes, { ...contract.probes[0], route: 2 }] };
+  writeFileSync(file, JSON.stringify(shadowed));
+  assert.throws(run, /does not exercise its declared route/);
+  contract.routes.push({ method: 'PATCH', path: '/contacts/{id}', action: 'update', collection: 'contacts' });
+  const updated = { id: 'c1', active: false };
+  contract.probes.push({ route: 2, path: '/contacts/c1', body: { active: false }, status: 200, response: updated },
+    { route: 1, path: '/contacts/c1', status: 200, response: updated });
+  writeFileSync(file, JSON.stringify(contract));
+  assert.equal(JSON.parse(run()).official, false);
+  assert.deepEqual(JSON.parse(readFileSync(out)).routes, contract.routes);
+  assert.throws(run, /File exists/);
+});

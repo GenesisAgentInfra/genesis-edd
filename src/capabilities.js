@@ -558,7 +558,14 @@ function assessStages(kit, scenarios, journey, local, cloud, requireKit, pending
   }
   if (plan && (plan.gaps.length || (plan.status === 'checked' && gaps.length))) plan.status = 'blocked';
   const live = liveBrowserNeeds(journey);
-  return { ...(live.length ? { live_browser: { access: 'unverified', hosted: screen ? 'requires_session' : 'unsupported' } } : {}),
+  const recovery = [...gaps, ...(plan?.gaps ?? [])].filter((g) => g.service && g.service !== '*').map((g) => {
+    const absent = ['service definition unavailable', 'missing client definition', 'required provider missing from live catalog'].includes(g.reason);
+    return { service: g.service, stage: g.stage ?? null, reason: g.reason,
+      kind: absent ? 'missing_service' : 'missing_capability', automatic_fallback: false,
+      next: absent ? 'Check catalog scope, then review the project HTTP contract if a custom stand-in is acceptable.'
+        : 'Check the required operation, route, events and evidence. Do not weaken the requirement or edit a pinned provider.' };
+  });
+  return { ...(recovery.length ? { recovery } : {}), ...(live.length ? { live_browser: { access: 'unverified', hosted: screen ? 'requires_session' : 'unsupported' } } : {}),
     status: gaps.length ? 'blocked' : 'checked', stages: stages.length, records, gaps,
     local: { status: gaps.length || localGaps.length ? 'blocked' : 'checked', gaps: localGaps }, ...(plan ? {
     cloud: { status: plan.status, gaps: plan.gaps, providers: Object.fromEntries(Object.entries(plan.services ?? {}).map(([k,v]) => [k,v.kind])) },

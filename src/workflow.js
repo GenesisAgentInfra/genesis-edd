@@ -98,6 +98,9 @@ export function workflowStatus(repo, name, requested) {
       // preference into the legacy explicit --env instabox upload grant.
       return [...words, ...(backend === 'instabox' && !requested ? ['--authorize-upload'] : ['--env', backend])];
     }
+    if (backend === 'instabox' && words[0] === 'eval' && words[1] === 'check') {
+      return [...words, '--env', backend, '--plan-upload'];
+    }
     if (backend !== 'daytona' && ((words[0] === 'run' && words[1] === 'verify') || (words[0] === 'eval' && words[1] === 'check'))) {
       return [...words, '--env', backend, ...(backend === 'instabox' ? ['--authorize-upload'] : [])];
     }
@@ -412,7 +415,10 @@ export function workflowStatus(repo, name, requested) {
       const probeCodes = backend === 'daytona' ? ['proof_environment_required'] : toolCodes;
       if (backend === 'daytona') packageGaps.push({ code: 'proof_environment_required', kind: 'technical', owner: 'user', layer: 'package',
         message: 'Select Cloud or Docker to prove packages. Daytona supports run start only.' });
-      action(cmd('eval', 'check'), { satisfies: ['checks_proved'], blocked_by: [...probeCodes, ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
+      const preview = backend === 'instabox';
+      action(cmd('eval', 'check'), { satisfies: [preview ? 'upload_plan' : 'checks_proved'],
+        blocked_by: [...(preview ? [] : probeCodes), ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
+        ...(preview ? { note: 'Preview only. Obtain one approval for the exact batch, then replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.' } : {}),
         ...(acceptedElsewhere ? { needed: false, note: 'the change is accepted, and its proofs were recorded where the loop ran; proving the packages here is optional' } : {}) });
     }
   }

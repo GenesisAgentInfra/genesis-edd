@@ -333,6 +333,9 @@ class Timing(unittest.TestCase):
         joined = timed_ledger([row], [clock])
         self.assertEqual(joined[0]["provider_time"], at(6))
         self.assertEqual(joined[0]["time"], at(3))
+        # The outer service relay must not replace the original provider
+        # clock if the VM already joined its own dispatch/response times.
+        self.assertEqual(timed_ledger(joined, [clock])[0]["provider_time"], at(6))
         data = {"services":{"books":{"ledger":joined}}, "replies":[{"started_at":at(1),"finished_at":at(4)}]}
         self.assertEqual(judge_effect(dict(type="effect",service="books",record=1),data)[0], "pass")
         for invalid in [[],[clock, clock],[dict(clock, path="/other")],[dict(clock, status=400)],
