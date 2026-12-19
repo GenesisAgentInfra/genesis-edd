@@ -295,6 +295,8 @@ Eval packages
                   [--yes | --allow-env NAME[,NAME]] [--full]
       Preview one Cloud batch with --plan-upload (no upload). After approval add
       --approved-plan SHA256 and --authorize-upload instead of --plan-upload.
+      Only after operator reconciliation, repeat --confirmed-unaccepted INPUT_SHA256
+      for each lost POST verified never accepted, on both preview and execution.
       Cloud requires fresh --authorize-upload. Legacy changes without a selection
       use local Docker. --yes and --allow-env are local only.
       Proves finished packages, each by itself: their fixtures through Harbor
@@ -668,7 +670,7 @@ const OPTIONS = {
     'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
     plan: { 'group-size': { type: 'string' } },
-    check: { env: { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+    check: { env: { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' }, 'confirmed-unaccepted': { type: 'string', multiple: true }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
       'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
       evaluator: { type: 'boolean' }, verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
@@ -1156,7 +1158,7 @@ function dispatch(argv) {
     if (action === 'check') {
       const execution = values['plan-upload'] ? { env: changeEnvironment(repo, name, values.env) ?? 'instabox',
         planUpload: true, authorizeUpload: values['authorize-upload'] } : executionOptions(repo, name, values);
-      const result = checkEval(repo, name, { ...execution, approvedPlan: values['approved-plan'], case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
+      const result = checkEval(repo, name, { ...execution, approvedPlan: values['approved-plan'], confirmedUnaccepted: values['confirmed-unaccepted'], case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
         keepLogs: values['keep-logs'] === true });
       if (result.status === 'preview') return result;
       if (!result.passed) process.exitCode = 1;

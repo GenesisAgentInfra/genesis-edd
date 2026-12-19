@@ -874,7 +874,7 @@ export function planEval(repo, name, { groupSize } = {}) {
 // from the file that answers it. A line no file answers keeps what the
 // template holds. An answer that gives its own run_digest keeps it, so eval
 // confirm still tells an answer for another version of the package.
-export function combineReview(repo, name, review) {
+export function combineReview(repo, name, review, { inspect = false } = {}) {
   const folder = path.join(eddDirectory(repo, name), 'review');
   const files = numbered(folder);
   if (!files.length) throw new Error(`No answer file under .genesis/edd/${name}/review/: eval plan writes one per group there.`);
@@ -914,6 +914,7 @@ export function combineReview(repo, name, review) {
   const lines = template.lines.map((line) => {
     const key = lineKey(line.package, line.then);
     const answer = answers.get(key);
+    if (inspect && !answer) throw new Error('Review group is missing a verdict.');
     answers.delete(key);
     return answer ? { ...line, run_digest: answer.run_digest ?? line.run_digest, verdict: answer.verdict, note: answer.note ?? null } : line;
   });
@@ -922,6 +923,13 @@ export function combineReview(repo, name, review) {
   if (!origin) warnings.push('Not every answer file sets review.origin to review, so review.json gives no origin, which eval confirm needs.');
   const combined = { ...template, review: { origin, note: notes.join('\n') || null }, lines,
     ...(template.packages ? { packages: template.packages.map((entry) => (loosens.has(entry.package) ? { ...entry, loosens: loosens.get(entry.package).loosens, note: loosens.get(entry.package).note ?? null } : entry)) } : {}) };
+  if (inspect) {
+    if (warnings.length || !lines.length || files.some((file) => {
+      const group = readJSON(path.join(folder, file));
+      return !group.lines.length || group.lines.some((line) => !line?.verdict);
+    })) throw new Error('Review groups are incomplete.');
+    return combined;
+  }
   const file = reviewFile(repo, name);
   writeFileSync(file, `${JSON.stringify(combined, null, 2)}\n`);
   const unanswered = lines.filter((line) => !line.verdict).map((line) => ({ package: line.package, then: line.then }));

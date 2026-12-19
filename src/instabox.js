@@ -122,6 +122,24 @@ function checkHosted(kit, names, environment, slackRecordReplies) {
 
 export const hostedService = (name) => usesHostedProvider(name);
 
+// Read-only advice, never a reservation. The runner still admits each POST.
+export function runnerQuota(required) {
+  if (!required) return { required, status: 'ready' };
+  const result = spawnPython(['-I', path.join(ROOT, 'src/hosted_client.py'), '--cloud-quota', String(required)],
+    { encoding: 'utf8', timeout: 12_000, maxBuffer: 4096 });
+  try {
+    if (result.status === 0) {
+      const { limited, limit, remaining, retry_at: retry } = JSON.parse(result.stdout);
+      if (limited === false) return { required, status: 'ready', limited };
+      if (limited === true && Number.isSafeInteger(limit) && Number.isSafeInteger(remaining) && remaining >= 0 && remaining <= limit) {
+        return { required, limited, limit, remaining, retry_at: retry ? new Date(retry * 1000).toISOString() : null,
+          status: required > limit ? 'split' : required > remaining ? 'wait' : 'ready' };
+      }
+    }
+  } catch { /* never echo a runner response or credentials */ }
+  return { required, status: 'unavailable' };
+}
+
 function runnerStatus() {
   // Only the Python client reads the stored ticket, including Windows DPAPI.
   const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--cloud-status'],
