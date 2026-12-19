@@ -253,6 +253,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:ea62ef4402544e26eca0fe3113155e35977364afd9a7c38235d7c57b55bba080',
   ],
   'run-eval/references/runs.md': [
+    'sha256:64a540abb1b52b1ac6ac4d72d02a67bd68c606bbe3cac90bd7846d27dc4f5c18',
     'sha256:a50a1b956bd854c03ea5382baaf71a1498c3434a6a030d0b7760209eca5a6bdb',
     'sha256:4df9326436efdd2fb2575c6adf6b1a52d988868deef36223a021ab93e0b30dac',
     'sha256:7cbcc3f3f0727cede8f786c892713b60432b2cab34edd492a389cd55a689c960',

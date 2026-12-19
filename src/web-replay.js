@@ -1,6 +1,6 @@
+import { spawnPython } from './python.js';
 // A frozen browser source is an explicit dependency. Never reclassify live
 // bindings, use a route signature as evidence, or take a URL from a project.
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { ROOT } from './project.js';
 
@@ -8,7 +8,7 @@ const service = 'web-replay';
 const list = (value) => Array.isArray(value) ? value : [];
 
 function client(action, options) {
-  const call = spawnSync('python3', ['-I', '-B', path.join(ROOT, 'src/replay_client.py')], {
+  const call = spawnPython(['-I', '-B', path.join(ROOT, 'src/replay_client.py')], {
     input: JSON.stringify({ action, ...options }), encoding: 'utf8', timeout: action === 'capture' ? 45000 : 12000,
     maxBuffer: 1 << 20,
   });

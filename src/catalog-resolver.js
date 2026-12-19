@@ -39,7 +39,9 @@ export function createCatalogCache({ directory } = {}) {
       if (directory) {
         try {
           safeDirectory(directory);
-          const fd = openSync(path.join(directory, key + '.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
+          const file = path.join(directory, key + '.json');
+          if (!lstatSync(file).isFile()) return null;
+          const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
           try {
             const stat = fstatSync(fd);
             if (!stat.isFile() || stat.size > 1 << 20) return null;

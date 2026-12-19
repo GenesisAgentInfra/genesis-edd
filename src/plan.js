@@ -1,3 +1,4 @@
+import { spawnPython } from './python.js';
 import { packageViews } from './scenario-set.js';
 import { eventProblem, eventSeed, protectedRoutes } from './external-events.js';
 // eval plan: what the lead hands on once the kit and the packages are laid
@@ -243,7 +244,7 @@ function standinText(standins, { directory, seeds, full, compact = false }) {
 
 // The rule types checks.py decides, as it lists them.
 function ruleTable(warnings) {
-  const listed = spawnSync('python3', [CHECKS_PY, '--list'], { encoding: 'utf8' });
+  const listed = spawnPython([CHECKS_PY, '--list'], { encoding: 'utf8' });
   if (listed.status === 0 && listed.stdout.trim()) return listed.stdout.trim();
   warnings.push(`\`python3 checks.py --list\` gave no rule table (${listed.error?.message ?? listed.stderr?.trim() ?? `exit ${listed.status}`}), so the briefs point to ${CHECKS_PY} instead.`);
   return `Read the rule types in ${CHECKS_PY} (python3 checks.py --list).`;
@@ -1615,10 +1616,10 @@ function simulateFixture(checks, job) {
     const evidence = path.join(folder, 'evidence');
     writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ ...job, evidence }));
     writeFileSync(path.join(folder, 'checks.json'), JSON.stringify(checks));
-    const simulated = spawnSync('python3', ['-I', '-c', SIMULATE, ASSETS, path.join(folder, 'job.json')], { encoding: 'utf8' });
+    const simulated = spawnPython(['-I', '-c', SIMULATE, ASSETS, path.join(folder, 'job.json')], { encoding: 'utf8' });
     if (simulated.status !== 0) return { error: failed(simulated) };
     const rows = path.join(folder, 'rows');
-    const judged = spawnSync('python3', [CHECKS_PY, '--checks', path.join(folder, 'checks.json'), '--evidence', evidence, '--rows', rows, '--out', path.join(folder, 'out')], { encoding: 'utf8' });
+    const judged = spawnPython([CHECKS_PY, '--checks', path.join(folder, 'checks.json'), '--evidence', evidence, '--rows', rows, '--out', path.join(folder, 'out')], { encoding: 'utf8' });
     if (judged.status !== 0 || !existsSync(rows)) return { error: failed(judged) };
     const report = path.join(folder, 'out/nearmiss.json');
     return { report: existsSync(report) ? readJSON(report).checks : {}, results: Object.fromEntries(readFileSync(rows, 'utf8').split('\n').filter(Boolean).map((row) => row.split('\t')).map(([, id, result, text]) => [id, [result, text ?? '']])) };
@@ -1745,7 +1746,7 @@ for key, selector in selectors.items():
     except Unknown:
         positions[key] = 0
 print(json.dumps(positions))`;
-  const bound = spawnSync('python3', ['-B', '-c', program, ASSETS], {
+  const bound = spawnPython(['-B', '-c', program, ASSETS], {
     encoding: 'utf8', input: JSON.stringify([inputs, Object.fromEntries(selectors)]),
   });
   if (bound.status !== 0) throw new Error(`Could not bind the fixture's caller inputs: ${bound.stderr || bound.error}`);

@@ -2,6 +2,7 @@
 import io
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import tempfile
 import tarfile
 import time
 from http.client import IncompleteRead
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from socket import EAI_AGAIN, gaierror, timeout as SocketTimeout
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.parse import urlsplit, urlencode
@@ -27,6 +28,11 @@ DEFAULT_CLOUD_ORIGIN = 'https://genesis-runner-production.up.railway.app'
 GITHUB_DEVICE_URL = 'https://github.com/login/device/code'
 GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token'
 HERE = Path(__file__).resolve().parent
+
+# Resolve siblings from the installed client, never from the project or PYTHONPATH.
+_file_spec = importlib.util.spec_from_file_location('cloud_files', HERE/'cloud_files.py')
+files = importlib.util.module_from_spec(_file_spec)
+_file_spec.loader.exec_module(files)
 INTERRUPTED = (ConnectionError,TimeoutError,SocketTimeout,IncompleteRead)
 
 
@@ -39,16 +45,26 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def access():
+def profile_path():
+    name = 'runner.dpapi' if files.WINDOWS else 'runner.json'
+    return Path.home()/'.config/genesis-edd'/name
+
+
+def runner_profile():
     if os.getenv('GENESIS_EDD_RUNNER_URL') or os.getenv('GENESIS_EDD_RUNNER_TOKEN'):
-        return os.environ['GENESIS_EDD_RUNNER_URL'], os.environ['GENESIS_EDD_RUNNER_TOKEN']
-    file = Path.home()/'.config/genesis-edd/runner.json'
-    with os.fdopen(os.open(file,os.O_RDONLY | os.O_NOFOLLOW)) as f:
-        info = os.fstat(f.fileno())
-        if info.st_uid!=os.getuid() or info.st_mode & 0o077:
-            raise ValueError('Use an owner-only runner configuration')
-        cfg = json.load(f)
-    return cfg['url'],cfg['ticket']
+        return dict(url=os.environ['GENESIS_EDD_RUNNER_URL'], ticket=os.environ['GENESIS_EDD_RUNNER_TOKEN'])
+    with files.read_file(profile_path(), private=True) as stream:
+        payload = stream.read(65537)
+    if len(payload) > 65536:
+        raise ValueError('Invalid Cloud profile')
+    if files.WINDOWS:
+        payload = files.native.profile_bytes(payload, decrypt=True)
+    return json.loads(payload)
+
+
+def access():
+    cfg = runner_profile()
+    return cfg['url'], cfg['ticket']
 
 
 def valid_origin(origin):
@@ -92,28 +108,19 @@ def http_json(url, *, data=None, headers=None, timeout=15):
 
 
 def save_runner_profile(origin, ticket, login):
-    directory = Path.home()/'.config/genesis-edd'
+    target = profile_path()
+    directory = target.parent
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-        raise ValueError('Cloud config directory is not owner-controlled')
-    os.chmod(directory, 0o700)
-    target = directory/'runner.json'
-    payload = json.dumps({'url': origin, 'ticket': ticket, 'login': login}, sort_keys=True) + '\n'
-    fd, temporary = tempfile.mkstemp(prefix='.runner-', dir=directory)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w') as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, target)
-        os.chmod(target, 0o600)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    files.check_directory(directory)
+    if not files.WINDOWS:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError('Cloud config directory is not owner-controlled')
+        os.chmod(directory, 0o700)
+    payload = (json.dumps({'url': origin, 'ticket': ticket, 'login': login}, sort_keys=True) + '\n').encode()
+    if files.WINDOWS:
+        payload = files.native.profile_bytes(payload)
+    files.atomic_write(target, payload)
 
 
 def cloud_login(origin):
@@ -180,7 +187,8 @@ def cloud_login(origin):
 
 def cloud_status():
     try:
-        origin, ticket = access()
+        profile = runner_profile()
+        origin, ticket = profile['url'], profile['ticket']
         valid_origin(origin)
         if not isinstance(ticket, str) or not ticket.strip():
             return {'status': 'not_authenticated'}
@@ -188,16 +196,6 @@ def cloud_status():
         expiry = int(stamp) if stamp.isdigit() else None
         if expiry is not None and expiry <= time.time():
             return {'status': 'expired', 'url': origin, 'expires_at': expiry}
-        if os.getenv('GENESIS_EDD_RUNNER_TOKEN'):
-            return {'status': 'authenticated', 'login': None, 'url': origin, 'expires_at': expiry}
-        try:
-            info = os.stat(Path.home()/'.config/genesis-edd/runner.json', follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise ValueError('Use an owner-only runner configuration')
-            with os.fdopen(os.open(Path.home()/'.config/genesis-edd/runner.json', os.O_RDONLY | os.O_NOFOLLOW)) as stream:
-                profile = json.load(stream)
-        except FileNotFoundError:
-            profile = {}
         return {'status': 'authenticated', 'login': profile.get('login'), 'url': origin, 'expires_at': expiry}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         return {'status': 'not_authenticated'}
@@ -206,10 +204,11 @@ def cloud_status():
 def cloud_logout():
     if os.getenv('GENESIS_EDD_RUNNER_URL') or os.getenv('GENESIS_EDD_RUNNER_TOKEN'):
         raise ValueError('Unset GENESIS_EDD_RUNNER_URL and GENESIS_EDD_RUNNER_TOKEN to log out this shell')
-    file = Path.home()/'.config/genesis-edd/runner.json'
+    file = profile_path()
     try:
+        files.check_directory(file.parent)
         info = file.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        if files.linked(file) or not stat.S_ISREG(info.st_mode) or (not files.WINDOWS and info.st_uid != os.getuid()):
             raise ValueError('Runner profile is not an owner-controlled file')
         file.unlink()
     except FileNotFoundError:
@@ -371,18 +370,23 @@ def bundle(task, kit, opts):
     with gzip.GzipFile(fileobj=buf, mode='wb', filename='', mtime=0) as zipped, tarfile.open(fileobj=zipped,mode='w') as archive:
         def add(file, name):
             info = archive.gettarinfo(str(file), name)
+            if files.WINDOWS and file.suffix == '.sh':
+                info.mode = 0o755
             info.uid = info.gid = info.mtime = 0
             info.uname = info.gname = ''
             with file.open('rb') as source:
                 archive.addfile(info, source)
         for root, name in [(task,'task'),(kit,'kit')]:
-            for f in sorted(root.rglob('*')):
+            files.check_directory(root)
+            for f in sorted(root.rglob('*'), key=lambda f: f.relative_to(root).as_posix()):
+                if files.linked(f):
+                    raise ValueError('Unexpected job input')
                 rel = f.relative_to(root)
                 if '__pycache__' in rel.parts or f.is_dir():
                     continue
                 if root==kit and f.suffix!='.py':
                     continue
-                if not f.is_file() or f.is_symlink() or any(part.startswith('.env') for part in rel.parts):
+                if not f.is_file() or any(part.startswith('.env') for part in rel.parts):
                     raise ValueError('Unexpected job input')
                 add(f,name+'/'+rel.as_posix())
         if opts.get('desktop'):
@@ -486,27 +490,14 @@ def cloud_receipt(status, expected):
 
 def save_cloud_state(file, state):
     # No raw task bytes, credentials or provider messages enter the ledger.
-    with tempfile.NamedTemporaryFile(mode='w', dir=file.parent, prefix='.cloud-', delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(state, stream, sort_keys=True, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-            temporary.replace(file)
-            directory = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        finally:
-            temporary.unlink(missing_ok=True)
+    files.atomic_write(file, json.dumps(state, sort_keys=True, indent=2).encode())
 
 
 def read_cloud_state(file):
     try:
-        with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        with files.read_file(file, private=True) as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20 or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            if info.st_size > 1 << 20:
                 raise CloudJobBlocked('job_state_invalid')
             row = json.load(stream)
         if not isinstance(row, dict) or row.get('format') != 'genesis.cloud-job/1':
@@ -533,7 +524,7 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
     pause = time.sleep if pause is None else pause
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink():
+    if files.linked(target):
         raise CloudJobBlocked('job_state_invalid')
     file = target/'job.json'
     identity['input_sha256'] = hashlib.sha256(payload).hexdigest() if payload is not None else options.get('input_sha256')
@@ -541,12 +532,13 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
         raise CloudJobBlocked('input_identity_invalid')
     scope = dict(origin=runner[0], principal_sha256=hashlib.sha256(runner[1].strip().encode()).hexdigest())
     # Advisory locks release on process death, so restart can safely resume GET.
-    import fcntl
-    with os.fdopen(os.open(target/'job.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'w') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise CloudJobBlocked('job_busy') from None
+    try:
+        lock = files.job_lock(target/'job.lock')
+    except BlockingIOError:
+        raise CloudJobBlocked('job_busy') from None
+    except (ValueError, OSError):
+        raise CloudJobBlocked('job_state_invalid') from None
+    with lock:
         row = read_cloud_state(file)
         if row is not None:
             if row.get('identity') != identity or row.get('scope') != scope:
@@ -600,7 +592,7 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
 
 def publish_cloud_tree(source, destination):
     """Idempotently publish validated files after a download/restart, without overwrites."""
-    if destination.is_symlink():
+    if files.linked(destination):
         raise CloudJobBlocked('result_publication_conflict')
     if source.is_dir():
         if destination.exists() and not destination.is_dir():
@@ -686,6 +678,22 @@ def verify_runtime_trial(evidence, checks, service_states=None):
         raise CloudJobBlocked('runtime_probe_incomplete')
 
 
+# Match Windows device aliases consistently, including on POSIX and older
+# Python releases where pathlib recognizes different spellings.
+_DEVICE = re.compile(r'(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])', re.I)
+
+
+def archive_parts(name):
+    # VM paths are POSIX on every host. Never let Windows reinterpret a
+    # component as an absolute drive, a device, or an alternate data stream.
+    path = PurePosixPath(name)
+    if (not path.parts or path.is_absolute() or '..' in path.parts or path.as_posix() != name
+            or '\\' in name or any(':' in part or part.endswith((' ', '.'))
+            or _DEVICE.fullmatch(part.split('.', 1)[0].rstrip(' ')) for part in path.parts)):
+        raise ValueError('Invalid job result')
+    return path.parts
+
+
 def cloud_result(data, status, expected, proof=None, verified_checks=None, service_states=None):
     """Validate the artifact, bound VM receipt, mode proof and verified cleanup."""
     cloud_receipt(status, expected)
@@ -710,11 +718,10 @@ def cloud_result(data, status, expected, proof=None, verified_checks=None, servi
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
             for member in archive:
-                parts = Path(member.name).parts
+                parts = archive_parts(member.name)
                 expanded += member.size
-                normalized = Path(member.name).as_posix()
-                if (not member.isfile() or not parts or Path(member.name).is_absolute() or '..' in parts
-                        or normalized != member.name or normalized in seen or len(seen) >= 10000
+                normalized = member.name.casefold() if files.WINDOWS else member.name
+                if (not member.isfile() or normalized in seen or len(seen) >= 10000
                         or member.size < 0 or expanded > MAX_RESULT):
                     raise CloudJobBlocked('invalid_job_result')
                 seen.add(normalized)
@@ -807,12 +814,13 @@ def cloud_result(data, status, expected, proof=None, verified_checks=None, servi
 
 def cloud_download(status, expected, target, runner, proof=None):
     cached = target/'result.tgz'
-    if cached.is_symlink():
+    if files.linked(cached):
         raise CloudJobBlocked('result_publication_conflict')
     if cached.exists():
         if not cached.is_file() or cached.stat().st_size > MAX_RESULT:
             raise CloudJobBlocked('result_publication_conflict')
-        data = cached.read_bytes()
+        with files.read_file(cached) as stream:
+            data = stream.read(MAX_RESULT + 1)
     else:
         checksum = status.get('audit', {}).get('result_sha256')
         if not isinstance(checksum, str) or not re.fullmatch('[a-f0-9]{64}', checksum):
@@ -831,20 +839,7 @@ def cloud_download(status, expected, target, runner, proof=None):
         raise
     if not cached.exists():
         # Interrupted downloads never leave a partial authoritative cache.
-        with tempfile.NamedTemporaryFile(dir=target, prefix='.cloud-result-', delete=False) as output:
-            temporary = Path(output.name)
-            try:
-                output.write(data)
-                output.flush()
-                os.fsync(output.fileno())
-                temporary.replace(cached)
-                directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
-            finally:
-                temporary.unlink(missing_ok=True)
+        files.atomic_write(cached, data)
     return data, receipt
 
 
@@ -855,9 +850,9 @@ def receive(data, logs, number, expected=None, *, desktop=False, diagnostics=Non
     movies = []
     with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as tar:
         for e in tar:
-            parts = Path(e.name).parts
+            parts = archive_parts(e.name)
             expanded += e.size
-            if not e.isfile() or not parts or '..' in parts or Path(e.name).is_absolute() or expanded > MAX_RESULT:
+            if not e.isfile() or expanded > MAX_RESULT:
                 raise ValueError('Invalid job result')
             if screen and parts[-1].lower() in ('desktop.mp4','browser.mp4'):
                 raise RuntimeError('Unexpected second recording')
@@ -958,9 +953,11 @@ def submit_model_key(job, digest, provider, local, runner):
     options = dict(repo=local['repo'], provider=provider, source=local['source'],
                    job=job, digest=digest, public_key=offer['public_key'])
     fields = ['HOME','DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS']
+    if files.WINDOWS:
+        fields.extend(['SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'])
     if options['source']=='environment':
         fields.append({'openai':'OPENAI_API_KEY','anthropic':'ANTHROPIC_API_KEY'}[provider])
-    result = subprocess.run([local['node'],str(HERE/'model-wrap.mjs')],cwd='/',
+    result = subprocess.run([local['node'],str(HERE/'model-wrap.mjs')],cwd=Path(sys.executable).anchor,
                             input=json.dumps(options).encode(),stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=65,
                             env={k:os.environ[k] for k in fields if k in os.environ})
@@ -1174,7 +1171,7 @@ def packed_job(target, manifest, *, resume=False, runner=None):
     if not isinstance(approved, str) or not re.fullmatch('[a-f0-9]{64}', approved):
         raise CloudJobBlocked('input_identity_invalid')
     identity['input_sha256'] = approved
-    if target.is_symlink():
+    if files.linked(target):
         raise CloudJobBlocked('job_state_invalid')
     if resume:
         saved = read_cloud_state(target/'job.json')
@@ -1187,7 +1184,7 @@ def packed_job(target, manifest, *, resume=False, runner=None):
         meta['job'] = saved['job']
         payload = None
     else:
-        with os.fdopen(os.open(target/'input.tgz', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+        with files.read_file(target/'input.tgz') as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise CloudJobBlocked('input_identity_invalid')
             payload = source.read(MAX+1)
@@ -1266,7 +1263,7 @@ if __name__=='__main__':
         except Exception:
             sys.exit(1)
         sys.exit(0)
-    if sys.argv[1:] == ['--catalog']:
+    elif sys.argv[1:] == ['--catalog']:
         # No project name, case, selected services, or run data leave this host.
         try:
             print(json.dumps(request('GET', '/v1/catalog')))

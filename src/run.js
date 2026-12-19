@@ -1120,13 +1120,13 @@ export function savePatch(repo, snapshot, file) {
     { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024, ...options });
   try {
     mkdirSync(path.join(scratch, 'objects/info'), { recursive: true });
-    writeFileSync(path.join(scratch, 'objects/info/alternates'), `${path.resolve(repo, objects.stdout.trim())}\n`);
+    writeFileSync(path.join(scratch, 'objects/info/alternates'), `${path.resolve(repo, objects.stdout.trim()).split(path.sep).join('/')}\n`);
     const read = git(['read-tree', ...(snapshot.commit ? [snapshot.commit] : ['--empty'])]);
     if (read.status !== 0) return failed('read-tree', read);
     const added = git(['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'],
       { input: snapshot.changed_files.join('\0') });
     if (added.status !== 0) return failed('add', added);
-    const base = snapshot.commit ?? git(['hash-object', '-t', 'tree', '/dev/null']).stdout.trim();
+    const base = snapshot.commit ?? git(['hash-object', '-t', 'tree', '--stdin'], { input: '' }).stdout.trim();
     const diff = git(['diff', '--cached', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames',
       '--src-prefix=a/', '--dst-prefix=b/', base], { encoding: 'buffer' });
     if (diff.status !== 0) return failed('diff', diff);
@@ -1952,7 +1952,7 @@ function runCalls(calls, jobs, what) {
   for (const entry of said) if (Number.isInteger(entry?.ended)) left.delete(entry.ended);
   for (const pid of left.values()) {
     // Each call runs in a process group of its own, named by its pid.
-    try { process.kill(-pid, 'SIGTERM'); } catch { /* it has ended */ }
+    try { process.kill(process.platform === 'win32' ? pid : -pid, 'SIGTERM'); } catch { /* it has ended */ }
   }
   const reason = `The helper that starts Harbor ended before it could say how its calls ended (${pool.signal ? `signal ${pool.signal}` : saidBy(pool)}).`;
   for (const call of calls) { try { appendFileSync(call.log, `${reason}\n`); } catch { /* the error says it */ } }
