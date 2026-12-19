@@ -21,6 +21,8 @@ from urllib.error import HTTPError, URLError
 
 MAX = 32 << 20
 MAX_RESULT = 128 << 20
+CLOUD_SESSION_TTL = 7 * 24 * 3600
+CLOUD_CLOCK_SKEW = 100
 DEFAULT_CLOUD_ORIGIN = 'https://genesis-runner-production.up.railway.app'
 GITHUB_DEVICE_URL = 'https://github.com/login/device/code'
 GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token'
@@ -163,13 +165,14 @@ def cloud_login(origin):
         raise ValueError('GitHub device authorization expired')
     session = request('POST', '/v1/auth/exchange', json.dumps({'github_token': token}).encode(),
                       runner=(origin, 'public'), timeout=30)
+    now = time.time()
     if (not isinstance(session, dict) or not isinstance(session.get('ticket'), str)
             or not re.fullmatch(r'[0-9]{10}\.[1-9][0-9]{0,19}\.[a-f0-9]{32}\.[a-f0-9]{64}', session['ticket'])
             or not isinstance(session.get('login'), str)
             or not re.fullmatch(r'[A-Za-z0-9-]{1,39}', session['login'])
             or type(session.get('expires_at')) is not int
             or session['expires_at'] != int(session['ticket'].split('.', 1)[0])
-            or not time.time() < session['expires_at'] <= time.time() + 3700):
+            or not now < session['expires_at'] <= now + CLOUD_SESSION_TTL + CLOUD_CLOCK_SKEW):
         raise ValueError('Genesis Cloud returned an invalid session')
     save_runner_profile(origin, session['ticket'], session['login'])
     return {'status': 'authenticated', 'login': session['login'], 'expires_at': session['expires_at']}
@@ -230,6 +233,9 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
         headers.update({'X-Genesis-Browser-Origin':screen, 'X-Genesis-Screen-Consent':'yes'})
     elif path.startswith(('/v1/browser/', '/v1/auth/')) or path.endswith('/model-key'):
         headers['Content-Type']='application/json'
+    if path in ('/v1/auth/config', '/v1/auth/exchange'):
+        # Older runners ignore this capability and still issue one-hour tickets.
+        headers['X-Genesis-Session-TTL'] = str(CLOUD_SESSION_TTL)
     req = Request(origin+path,body,headers,method=method)
     limit = MAX_RESULT if path.endswith(('/result','/screen')) else MAX
     if path.startswith('/v1/replays/'):
