@@ -28,7 +28,8 @@ function bookstore(t) {
   const wrapper = t.mock.method(childProcess, 'spawnSync', (command, ...args) => {
     if (command === 'python3') {
       probe.calls++;
-      if (probe.failure) return probe.failure;
+      if (Array.isArray(probe.failure) && probe.failure.length) return probe.failure.shift();
+      if (probe.failure && !Array.isArray(probe.failure)) return probe.failure;
     }
     return spawn(command, ...args);
   });
@@ -85,4 +86,18 @@ test('failed fingerprint computation is retried before any result is reused', (t
   assert.equal(read().routes_sha256, hash);
   assert.equal(read().routes_sha256, hash);
   assert.equal(probe.calls, failures.length + 1);
+});
+
+
+test('only a local interpreter timeout retries once, and a second timeout leaves no cached result', (t) => {
+  const { write, probe, read } = bookstore(t);
+  const expected = write('Middlemarch');
+  const timeout = { status: null, error: { code: 'ETIMEDOUT' } };
+  probe.failure = timeout;
+  assert.throws(() => read(), /Python timed out/);
+  assert.equal(probe.calls, 2);
+  probe.failure = [timeout];
+  assert.equal(read().routes_sha256, expected);
+  assert.equal(read().routes_sha256, expected);
+  assert.equal(probe.calls, 4);
 });

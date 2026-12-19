@@ -32,10 +32,15 @@ test('status, check and evaluate-only preview a proof provider without creating 
   assert.equal(status.json.layers.packages.ready_for_run, false);
   assert.ok(status.json.layers.packages.waiting_for_check.length);
   const proof = status.json.actions.find(({ command }) => command[1] === 'check');
-  assert.deepEqual(proof.command.slice(-3), ['--env', 'instabox', '--authorize-upload']);
-  assert.ok(proof.needs.includes('upload_authorization'));
+  assert.deepEqual(proof.command.slice(-3), ['--env', 'instabox', '--plan-upload']);
+  assert.ok(!proof.needs.includes('upload_authorization'));
+  assert.deepEqual(proof.satisfies, ['upload_plan']);
+  assert.match(proof.note, /one approval/);
   assert.equal(invoke('eval', 'validate', '--env', 'instabox').json.ready_for_run, false);
-  assert.equal((await evaluateOnly(repo, name, { env: 'cloud' })).stages.write_eval.status, 'incomplete');
+  const pending = (await evaluateOnly(repo, name, { env: 'cloud' })).stages.write_eval;
+  assert.equal(pending.status, 'incomplete');
+  assert.equal(pending.command.at(-1), '--plan-upload');
+  assert.equal(pending.command.includes('--authorize-upload'), false);
   assert.deepEqual(readdirSync(root), before);
   assert.equal(existsSync(preference), false);
   assert.equal(invoke('run', 'start', '--trial').status, 2);

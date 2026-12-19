@@ -8,6 +8,7 @@ import { cloudPlan } from './capabilities.js';
 import { localCatalog } from './catalog.js';
 import { hostedService, runtimeSidecar, stageInstaBox } from './instabox.js';
 import { cloudBlocked, cloudJobOptions } from './hosted-job.js';
+import { preflightShell } from './eval-shell.js';
 import { localPath } from './project.js';
 
 // A first run has no comparison to pin. A hosted baseline, however, must
@@ -22,6 +23,7 @@ export function hostedBaselineBindings(base, id) {
 
 export function stageHostedEval(task, { catalog, baseline, modelProvider, modelMapping, uploadAuthorized }) {
   if (uploadAuthorized !== true) throw cloudBlocked('upload_not_authorized');
+  preflightShell(task);
   const env = path.join(task, 'environment');
   const doc = parse(readFileSync(localPath(env, 'docker-compose.yaml'), 'utf8'), { merge: true });
   const names = Object.keys(doc?.services ?? {}).filter((name) => name !== 'main');

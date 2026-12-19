@@ -486,7 +486,8 @@ test('init keeps a .gitignore of the user\'s own in a skill folder and names ski
 
   // An earlier install whose folders were committed stays tracked: init says so.
   git(['add', '-f', '.claude/skills/agent-spec', '.claude/skills/write-eval']);
-  git(['commit', '-q', '-m', 'Commit installed skills']);
+  // A detached Git maintenance process can recreate .git/objects during teardown.
+  git(['-c', 'maintenance.auto=false', 'commit', '-q', '-m', 'Commit installed skills']);
   const again = initProject(repo, 'new', 'claude');
   assert.equal(again.warnings.length, 1);
   assert.equal(again.warnings[0], 'Git still tracks skill folders an earlier install committed: .claude/skills/agent-spec, .claude/skills/write-eval. They point at this machine\'s checkout, and their .gitignore does not untrack them; `git rm -r --cached` of those folders takes them out of Git and leaves the files on disk.');

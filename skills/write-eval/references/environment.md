@@ -273,3 +273,27 @@ Put the reachable source in the simulated world; name a needed stand-in explicit
 When the adapter sends each nonempty instruction line verbatim as one invocation’s stdin, declare `"stdin_mode": "lines"` in harness.json. Generated fixtures then use those exact inputs and invocation order. Reply and read selectors must identify actual invocations by number or stdin. For an adapter that transforms its inputs, use its own public contract.
 
 A get/list route can return related records from the same service. On a books route, `"related":{"collection":"authors","from":"author_id","key":"id"}` lets an envelope use `"authors":"{related}"`. Set `when` on the route if the client must request expansion. The read verifier checks the primary collection separately from expanded records. A list can project each returned item with `each` and `{item.field}`.
+
+## Missing HTTP service
+
+Distinguish catalog access failure from an absent service or unsupported
+operation. Report affected stages and outcomes. Never replace a pinned provider,
+use a live endpoint or omit a check. For a project HTTP mock, reuse an existing
+verified config first. Otherwise derive only from the application's documented
+API, not the expected eval answers. For simple collection routes, exercise the
+contract locally without any network access:
+
+`python3 -I -B <write-eval>/scripts/check-standin.py contract.json --out crm.json`
+
+```json
+{"service":"crm","collections":{"contacts":[{"id":"c1"}]},
+ "routes":[{"method":"GET","path":"/contacts/{id}","action":"get","collection":"contacts"}],
+ "probes":[{"route":1,"path":"/contacts/c1","status":200,"response":{"id":"c1"}}]}
+```
+
+Use synthetic data. Include a positive example per route and negative cases,
+including reads after writes when relevant. The new file is a draft, not an
+installed service. Verify each required behavior before copying it into a custom
+kit. Label it a project stand-in in the report. Re-run stage preflight. Cloud
+supports eligible mixed kits, not custom-only services. A mock is not a fallback
+when official coverage was required.

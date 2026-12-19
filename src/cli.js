@@ -221,6 +221,8 @@ Eval packages
   eval new NAME [--draft] [--trace-input PATH | --journey [--case-file FILE | --case-brief] [--preflight] [--cloud]]
       --preflight checks required pages with --case-brief or stage bindings with --case-file, without writing a package. --cloud adds hosted discovery.
       --case-file binds one shared caller instruction, initial world and expected result to a journey.
+      For mutually exclusive Workflow triggers, use a scenario_version: 1 manifest
+      with spec and scenarios [{id, trigger, outcomes, case_file}]. Preflight before writing.
       Writes one Harbor task package per scenario that has none, under
       .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
       a sealed docker-compose.yaml. It never rewrites an existing package.
@@ -291,6 +293,8 @@ Eval packages
   eval check NAME [--case ID]... [--timeout MINUTES] [--jobs N] [--keep-logs]
                   [--env docker|instabox|cloud] [--authorize-upload]
                   [--yes | --allow-env NAME[,NAME]] [--full]
+      Preview one Cloud batch with --plan-upload (no upload). After approval add
+      --approved-plan SHA256 and --authorize-upload instead of --plan-upload.
       Cloud requires fresh --authorize-upload. Legacy changes without a selection
       use local Docker. --yes and --allow-env are local only.
       Proves finished packages, each by itself: their fixtures through Harbor
@@ -664,7 +668,7 @@ const OPTIONS = {
     'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
     plan: { 'group-size': { type: 'string' } },
-    check: { env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+    check: { env: { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
       'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
       evaluator: { type: 'boolean' }, verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
@@ -1150,8 +1154,11 @@ function dispatch(argv) {
       return result;
     }
     if (action === 'check') {
-      const result = checkEval(repo, name, { ...executionOptions(repo, name, values), case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
+      const execution = values['plan-upload'] ? { env: changeEnvironment(repo, name, values.env) ?? 'instabox',
+        planUpload: true, authorizeUpload: values['authorize-upload'] } : executionOptions(repo, name, values);
+      const result = checkEval(repo, name, { ...execution, approvedPlan: values['approved-plan'], case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
         keepLogs: values['keep-logs'] === true });
+      if (result.status === 'preview') return result;
       if (!result.passed) process.exitCode = 1;
       return values.full ? result : shortCheck(result);
     }

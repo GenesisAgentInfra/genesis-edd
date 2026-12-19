@@ -55,14 +55,14 @@ const journey = {
   stages: ['stage-find-s1', 'stage-pick-s1'].map((id) => ({ record: 1, covers: [id], needs: [] })),
 };
 const write = (file, value) => writeFileSync(file, JSON.stringify(value));
-function setup(t) {
+function setup(t, source = spec) {
   const repo = projectRoot(mkdtempSync(path.join(os.tmpdir(), 'edd-workflow-consumer-')));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   initProject(repo, 'new', 'none');
   newSpec(repo, change);
   const input = path.join(repo, 'openspec/changes', change, 'specs/books/spec.md');
   mkdirSync(path.dirname(input), { recursive: true });
-  writeFileSync(input, spec);
+  writeFileSync(input, source);
   exportSpec(repo, change);
   const caseFile = path.join(repo, 'case.json');
   write(caseFile, journey);
@@ -251,4 +251,145 @@ test('a Workflow keeps the shared input when Harbor declares its own step instru
     assert.ok(validateEval(repo, change).gaps.some((gap) => /Workflow.*Harbor steps/.test(gap.message)));
     assert.equal(rebindEval(repo, change).stale.length, 1);
   }
+});
+
+test('a frozen Workflow can have distinct triggers, projected outcomes and mandatory cross-case constraints', (t) => {
+  const { repo, input, create, caseFile, checks } = setup(t);
+  const specDigest = designJourney(repo, change, { caseFile }).spec;
+  const matrix = { scenario_version: 1, spec: specDigest, scenarios: [
+    { id: 'find-only', trigger: 'Only the lookup is requested', outcomes: { find: [1] }, case_file: 'lookup.json' },
+    { id: 'choose', trigger: 'The reader asks for a recommendation', outcomes: { pick: [1] }, case_file: 'choice.json' },
+  ] };
+  write(path.join(repo, 'lookup.json'), { ...journey, instruction: 'List books', expected: 'The list is returned' });
+  write(path.join(repo, 'choice.json'), journey);
+  write(caseFile, matrix);
+  assert.throws(() => create({ preflight: true }), /uses candidates/);
+  matrix.scenarios[1].outcomes.find = [1];
+  const root = path.resolve(checks, '../../..');
+  write(caseFile, matrix);
+  const preview = create({ preflight: true });
+  assert.equal(preview.preflight.status, 'checked', JSON.stringify(preview));
+  assert.equal(existsSync(path.join(root, 'journey-choose')), false);
+  assert.deepEqual(create().created, ['journey-find-only', 'journey-choose']);
+  assert.throws(() => create(), /Preserve existing/);
+  const file = (id) => path.join(root, 'journey-' + id, 'tests/checks.json');
+  assert.deepEqual(readJSON(file('find-only')).checks.map((c) => c.reply_fields), [['titles'], ['titles']]);
+  assert.deepEqual(readJSON(file('choose')).checks.map((c) => c.reply_fields), [['titles'], ['choice'], ['titles']]);
+  const plan = planEval(repo, change);
+  assert.deepEqual(plan.errors, []);
+  assert.equal(plan.groups.length, 2);
+  const validated = validateEval(repo, change);
+  assert.equal(validated.coverage?.lines.total, 3, JSON.stringify(validated.gaps).slice(0,1200));
+  assert.equal(validated.coverage.lines.uncovered, 0);
+  assert.equal(validated.then_lines.length, 5);
+  assert.equal(readFileSync(input, 'utf8'), spec);
+  assert.equal(readJSON(file('choose')).spec_ref.sha256, specDigest);
+  rmSync(path.dirname(path.dirname(file('choose'))), { recursive: true });
+  assert.ok(validateEval(repo, change).gaps.some((g) => g.code === 'scenario_set_invalid'));
+  assert.match(planEval(repo, change).errors[0], /missing or extra/);
+});
+
+test('scenario sets cannot drop an outcome or change the Spec digest', (t) => {
+  const { repo, caseFile, create } = setup(t);
+  const digest = designJourney(repo, change, { caseFile }).spec;
+  const scenarios = ['first', 'second'].map((id) => ({ id, trigger: id, outcomes: { find: [1] } }));
+  write(caseFile, { scenario_version: 1, spec: digest, scenarios });
+  assert.throws(() => create(), /uncovered outcomes: pick:1/);
+  write(caseFile, { scenario_version: 1, spec: 'stale', scenarios });
+  assert.throws(() => create(), /current Workflow Spec digest/);
+});
+
+test('one send stage: success and timeout split without dropping any of 28 frozen acceptance lines', (t) => {
+  const common = Array.from({ length: 25 }, (_, i) => `- Preserve draft field ${i+1}\n- **EVIDENCE** reply field${i+1}`);
+  const source = `---
+genesis_spec: 2
+revision: 1
+sources:
+  mail: {kind: user, ref: "test/mail", quote: "Send an approved campaign and keep the draft when delivery times out."}
+requirements:
+  REQ-stage-send: {source: mail, state: explicit}
+open_questions: []
+---
+# Send an approved campaign
+
+## Objective
+Send the approved campaign.
+
+## Initial State
+- The draft is approved
+
+## Workflow
+### Stage 1 [send] Send campaign
+TRIGGER
+The user sends the approved campaign
+EXPECTED
+- Return a delivery receipt on success
+- **EVIDENCE** reply receipt
+- Keep the draft pending on a timeout
+- **EVIDENCE** reply pending
+${common.join('\n')}
+
+## Constraints
+- Keep the original recipient
+- **EVIDENCE** reply recipient
+`;
+  const { repo, input, caseFile, create, checks } = setup(t, source);
+  const brief = newEval(repo, change, { journey: true, caseBrief: true });
+  const shared = Array.from({ length: 25 }, (_, i) => i + 3);
+  const scenarios = ['delivered', 'timeout'].map((id, i) => {
+    const case_file = id + '.json';
+    write(path.join(repo, case_file), { instruction: '{"action":"send"}', world: `Mail provider: ${id}`,
+      expected: i ? 'Draft remains pending' : 'Sent with a receipt', stages: [{ record: 1, covers: ['stage-send-s1'], needs: [] }] });
+    return { id, trigger: `Mail provider: ${id}`, outcomes: { send: [i+1, ...shared] }, case_file };
+  });
+  write(caseFile, { scenario_version: 1, spec: brief.spec, scenarios });
+  assert.equal(create({ preflight: true }).preflight.status, 'checked');
+  assert.equal(create().created.length, 2);
+  assert.deepEqual(planEval(repo, change).errors, []);
+  assert.equal(rebindEval(repo, change).stale.length, 0);
+  const result = validateEval(repo, change);
+  assert.equal(result.coverage.lines.total, 28);
+  assert.equal(result.coverage.lines.uncovered, 0);
+  assert.equal(result.then_lines.length, 54);
+  assert.equal(readFileSync(input, 'utf8'), source);
+  const file = (id) => path.resolve(checks, '../../../journey-' + id, 'tests/checks.json');
+  const delivered = readJSON(file('delivered'));
+  const timeout = readJSON(file('timeout'));
+  assert.deepEqual(delivered.checks[0].reply_fields, ['receipt']);
+  assert.deepEqual(timeout.checks[0].reply_fields, ['pending']);
+  assert.deepEqual(timeout.checks.at(-1).reply_fields, ['recipient']);
+  const shortened = structuredClone(timeout);
+  shortened.checks.pop();
+  write(file('timeout'), shortened);
+  const incomplete = validateEval(repo, change);
+  assert.equal(incomplete.coverage.lines.uncovered, 1);
+  assert.ok(incomplete.gaps.some((g) => g.code === 'then_uncovered' && g.case === 'journey-timeout'));
+  timeout.journey_case.world = delivered.journey_case.world;
+  write(file('timeout'), timeout);
+  assert.match(planEval(repo, change).errors[0], /distinct caller inputs/);
+  assert.ok(validateEval(repo, change).gaps.some((g) => g.code === 'scenario_set_invalid'));
+});
+
+test('a short scenario rebinds across metadata edits but still checks the entire frozen Workflow', (t) => {
+  const source = spec.replace('PRODUCES candidates\n', '').replace('USES candidates\n', '');
+  const { repo, input, caseFile, create } = setup(t, source);
+  const brief = newEval(repo, change, { journey: true, caseBrief: true });
+  write(path.join(repo, 'lookup.json'), { ...journey, instruction: 'List books', expected: 'The list is returned' });
+  write(path.join(repo, 'pick.json'), { ...journey, stages: journey.stages.slice(1) });
+  write(caseFile, { scenario_version: 1, spec: brief.spec, scenarios: [
+    { id: 'list', trigger: 'Just list titles', outcomes: { find: [1] }, case_file: 'lookup.json' },
+    { id: 'pick', trigger: 'Choose from the titles supplied', outcomes: { pick: [1] }, case_file: 'pick.json' },
+  ] });
+  create();
+  const revision = source.replace('revision: 1', 'revision: 2');
+  writeFileSync(input, revision);
+  exportSpec(repo, change);
+  const changed = rebindEval(repo, change);
+  assert.deepEqual(changed.stale, []);
+  assert.equal(changed.rebound.length, 2);
+  writeFileSync(input, revision.replace('The reader asks for a recommendation', 'The reader requests every title'));
+  exportSpec(repo, change);
+  const edited = rebindEval(repo, change);
+  assert.equal(edited.rebound.length, 0);
+  assert.ok(edited.stale.find(({ case: id }) => id === 'journey-pick').reasons.includes('the frozen Workflow has changed'));
 });

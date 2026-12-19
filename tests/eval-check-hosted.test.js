@@ -233,3 +233,53 @@ test('Cloud stability checks bind both attempts, reject a swapped VM receipt and
   rmSync(record(FAILURE, 'pass/cloud-2.tgz'));
   assert.equal(readCheckRecord(repo, CHANGE, FAILURE, hosted), null);
 });
+
+test('CRLF distribution is normalized; a broken sibling blocks the entire Cloud batch before upload', async (t) => {
+  const project = readyProject(t, { check: false });
+  const { check, calls } = offline(t, project);
+  const { shellTemplate } = await import('../src/eval-shell.js');
+  const tests = path.join(project.root, 'evals', SUCCESS, 'tests');
+  const file = path.join(tests, 'genesis.sh');
+  const lf = readFileSync(file, 'utf8');
+  writeFileSync(file, lf.replaceAll('\n', '\r\n'));
+  assert.equal(shellTemplate(file), lf);
+  assert.throws(() => check(), { code: 'shell_crlf' });
+  syncEval(project.repo, CHANGE);
+  assert.equal(readFileSync(file, 'utf8'), lf);
+  appendFileSync(path.join(tests, 'test.sh'), '\nif then\n');
+  assert.throws(() => check(), { code: 'shell_syntax_invalid' });
+  assert.deepEqual(calls(), []);
+});
+
+test('one reviewed batch binds all selected Cloud fixtures, kit and staged build inputs without granting reusable consent', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project' });
+  const { check, calls } = offline(t, project);
+  const preview = () => check({ authorizeUpload: false, planUpload: true });
+  const { plan } = preview();
+  assert.deepEqual(plan.packages.map((item) => item.case).sort(), [FAILURE, SUCCESS].sort());
+  assert.ok(plan.packages.every((item) => item.probe && item.bytes.task > 0));
+  assert.deepEqual(plan, preview().plan);
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'),
+    'eval', 'check', CHANGE, '--repo', project.repo, '--env', 'cloud', '--plan-upload', ...args], { encoding: 'utf8' }));
+  assert.equal(cli('--case', SUCCESS, '--case', FAILURE).plan.digest, plan.digest);
+  assert.equal(cli('--case', FAILURE).plan.packages.length, 1);
+  assert.ok(plan.packages.every((item) => item.bytes.application > 0));
+  const approvedPlan = plan.digest;
+  assert.throws(() => check({ approvedPlan, authorizeUpload: false }), { code: 'upload_not_authorized' });
+  assert.throws(() => check({ approvedPlan, case: FAILURE }), { code: 'upload_plan_changed' });
+  assert.throws(() => check({ approvedPlan, timeout: 60 }), { code: 'upload_plan_changed' });
+  const app = path.join(project.repo, 'app', 'results.json');
+  const saved = readFileSync(app);
+  appendFileSync(app, '\n');
+  assert.throws(() => check({ approvedPlan }), { code: 'upload_plan_changed' });
+  writeFileSync(app, saved);
+  const input = path.join(project.root, 'evals', FAILURE, 'instruction.md');
+  const original = readFileSync(input);
+  appendFileSync(input, '\nOne more instruction\n');
+  assert.throws(() => check({ approvedPlan }), { code: 'upload_plan_changed' });
+  writeFileSync(input, original);
+  assert.deepEqual(calls(), []);
+  const result = check({ approvedPlan });
+  assert.ok(result.passed, JSON.stringify(result.failed));
+  assert.equal(calls().length, plan.max_jobs);
+});

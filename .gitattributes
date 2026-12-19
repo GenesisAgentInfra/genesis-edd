@@ -1,0 +1,2 @@
+# Shell scripts are copied into Linux Harbor packages, including from WSL.
+*.sh text eol=lf

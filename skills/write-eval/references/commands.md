@@ -205,8 +205,7 @@ writes it.
   (`probe_judged`, `probe_errored`, `fixture_failed`,
   `package_changed_during_check`) and keeps Harbor's logs only for those.
   `live_not_contacted` says the program did not run, so it called no live
-  dependency. Cloud requires separate upload approval and `--authorize-upload`
-  on every invocation. It never falls back to local Docker. Reuse only proofs
+  dependency. Cloud requires approval for the batch and `--authorize-upload` on its executing invocation, not a new question for each fixture. It never falls back to local Docker. Reuse only proofs
   for the selected provider. Legacy untagged records are local. Local proof
   needs Docker and Harbor (`docker_unavailable`, `harbor_missing`). On Docker,
   host variables pass only with `--yes` or
@@ -501,3 +500,38 @@ records in `handoffs` separately when an event precedes a later worker call.
 no state evidence. Determine whether the outcome needs a state read or an
 independent effect receipt. A successful request alone need not establish
 that the change took effect. This review does not change the run verdict.
+
+## Independent Workflow scenarios
+
+When a send cannot succeed and time out in the same attempt, prepare a separate
+case file per trigger. Do not fork the Spec, hide a failed outcome as a branch,
+or replace the original design. Use a fresh evals directory. The manifest is:
+
+```json
+{"scenario_version":1,"spec":"<current Spec digest>","scenarios":[
+  {"id":"delivered","trigger":"Provider accepts","outcomes":{"send":[1]},"case_file":"success.json"},
+  {"id":"timeout","trigger":"Provider times out","outcomes":{"send":[2]},"case_file":"timeout.json"}
+]}
+```
+
+Each `case_file` resolves from the project root and contains a normal shared
+case with real caller input, initial world and ordered stage bindings. Use
+one-based EXPECTED bullet numbers per stage ID, in ascending order. Bind the
+final stage for global constraints even on a short path. For selected outcomes,
+include the earlier stages that produce their USES values. Keep prerequisite
+identities and triggers observable; a trigger label alone is not proof. The
+union must cover every EXPECTED line. Every package retains the constraints.
+Run `edd eval new <change> --journey --case-file scenarios.json --preflight`
+(add `--cloud` when appropriate), then repeat without `--preflight`. Run
+`eval plan`, work through every returned group, sync and validate together.
+Do not run the single-case finish script on a set.
+
+## Cloud proof batches
+
+`edd eval check <change> --env cloud --plan-upload` inventories local portable
+inputs without creating jobs. Repeat `--case ID` for a subset. Counts are
+upper bounds before cached fixtures are skipped. Sizes are before compression.
+After the user approves that plan replace `--plan-upload` with
+`--approved-plan <plan.digest> --authorize-upload`. Do not re-use consent for
+an edited plan or an additional batch. Do not authorize actual model usage or
+formal runs this way. Status reads may retry; an uncertain POST is not retried.
