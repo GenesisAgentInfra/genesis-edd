@@ -7,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { ROOT, readJSON } from '../src/project.js';
 import { readCheckRecord, syncEval, validateEval } from '../src/eval.js';
+import { reviewEval } from '../src/confirm.js';
+import { combineReview } from '../src/plan.js';
 import { checkEval } from '../src/run.js';
 import { CHANGE, commit, editChecks, git, readyProject } from './helpers/edd.js';
 import { FAILURE, SUCCESS } from './helpers/run.js';
@@ -282,4 +284,90 @@ test('one reviewed batch binds all selected Cloud fixtures, kit and staged build
   const result = check({ approvedPlan });
   assert.ok(result.passed, JSON.stringify(result.failed));
   assert.equal(calls().length, plan.max_jobs);
+});
+
+const previewOnly = { authorizeUpload: false, planUpload: true };
+
+test('quota is fresh, outside the approval digest and blocks the whole batch before any upload', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project' });
+  const { check, calls } = offline(t, project);
+  const { plan, quota } = check(previewOnly);
+  assert.equal(quota.status, 'ready');
+  assert.equal(quota.required, plan.max_jobs);
+  process.env.PACKAGE_TEST_MODE = 'short';
+  const short = check(previewOnly);
+  assert.equal(short.plan.digest, plan.digest);
+  assert.equal(short.quota.status, 'wait');
+  assert.ok(short.quota.retry_at.endsWith('Z'));
+  assert.equal(check({ approvedPlan: plan.digest }).reason, 'self_service_hourly_limit');
+  assert.equal(check().status, 'paused');
+  process.env.PACKAGE_TEST_MODE = 'unavailable';
+  assert.equal(check().reason, 'cloud_quota_unavailable');
+  assert.deepEqual(calls(), []);
+});
+
+test('a rejected probe pauses later waves but keeps a successful sibling and only budgets the remainder', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project', authorFixtures: false });
+  const { check, calls, record } = offline(t, project);
+  const { plan } = check(previewOnly);
+  process.env.PACKAGE_TEST_MODE = 'limit';
+  const stop = check({ jobs: 2, approvedPlan: plan.digest });
+  assert.equal(stop.reason, 'self_service_hourly_limit');
+  assert.equal(stop.passed, false);
+  assert.deepEqual(stop.failed.fixture_failed, []);
+  assert.deepEqual(stop.failed.probe_errored, []);
+  assert.equal(calls().length, 2);
+  assert.equal(readJSON(record(FAILURE, '_probe/logs/attempt-1/job.json')).state, 'rejected');
+  assert.equal(readJSON(record(FAILURE)).fixtures[0].ok, true);
+  process.env.PACKAGE_TEST_MODE = 'ok';
+  const next = check(previewOnly);
+  assert.equal(next.quota.required, plan.max_jobs - 1);
+  assert.equal(next.plan.max_jobs, next.quota.required);
+  assert.deepEqual(next.plan.packages.find((p) => p.case === FAILURE).fixtures, []);
+  assert.throws(() => check({ approvedPlan: plan.digest }), { code: 'upload_plan_changed' });
+  assert.equal(check({ approvedPlan: next.plan.digest }).passed, true);
+  assert.equal(calls().length, plan.max_jobs + 1);
+});
+
+test('a lost reply stops the batch and survives fresh approval until specifically reconciled', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project', authorFixtures: false });
+  const { check, calls, record } = offline(t, project);
+  process.env.PACKAGE_TEST_MODE = 'lost';
+  assert.equal(check({ jobs: 1 }).reason, 'outcome_unknown');
+  const file = record(FAILURE, 'review-c1/logs/attempt-1/job.json');
+  const confirmedUnaccepted = [readJSON(file).identity.input_sha256];
+  process.env.PACKAGE_TEST_MODE = 'ok';
+  assert.throws(() => check(), { code: 'outcome_unknown' });
+  assert.throws(() => check({ ...previewOnly, confirmedUnaccepted: ['0'.repeat(64)] }), { code: 'outcome_unknown' });
+  assert.throws(() => check({ confirmedUnaccepted }), { code: 'upload_plan_required' });
+  const { plan } = check({ ...previewOnly, confirmedUnaccepted });
+  assert.equal(plan.confirmed_unaccepted.length, 1);
+  assert.equal(calls().length, 1);
+  assert.equal(readJSON(file).state, 'outcome_unknown');
+  assert.equal(check({ approvedPlan: plan.digest, confirmedUnaccepted }).passed, true);
+  assert.equal(readdirSync(path.join(project.root, 'checks/.reconciled')).length, 1);
+});
+
+test('grouped reviews must be complete, current and frozen through all Cloud waves', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project' });
+  const { check, calls } = offline(t, project);
+  const folder = path.join(project.root, 'review');
+  mkdirSync(folder, { recursive: true });
+  const review = reviewEval(project.repo, CHANGE);
+  const group = structuredClone(review.review_template);
+  const file = path.join(folder, '1.json');
+  writeFileSync(file, JSON.stringify(group));
+  assert.throws(() => check(previewOnly), { code: 'independent_review_required' });
+  group.review.origin = 'review';
+  for (const line of group.lines) line.verdict = 'faithful';
+  writeFileSync(file, JSON.stringify(group));
+  combineReview(project.repo, CHANGE, review);
+  const { plan } = check(previewOnly);
+  appendFileSync(file, '\n');
+  assert.throws(() => check({ approvedPlan: plan.digest }), { code: 'upload_plan_changed' });
+  assert.equal(calls().length, 0);
+  process.env.PACKAGE_TEST_MODE = 'review-edit';
+  const stop = check({ approvedPlan: check(previewOnly).plan.digest, jobs: 1 });
+  assert.equal(stop.reason, 'upload_plan_changed');
+  assert.equal(calls().length, 1);
 });

@@ -13,6 +13,12 @@ from hosted_job_synthetic import artifact, client, seal
 sys.argv.pop(0)
 mode = os.environ.get('PACKAGE_TEST_MODE')
 attempt = 0
+if sys.argv[1] == '--cloud-quota':
+    if mode == 'unavailable':
+        sys.exit(1)
+    print(json.dumps(dict(limited=True, limit=100, remaining=1 if mode == 'short' else 100,
+                          retry_at=1900000000 if mode == 'short' else None)))
+    sys.exit(0)
 
 
 def raw(value):
@@ -52,6 +58,14 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
                     expected = {'c2': code['submit-success-s1']['c2']}
         with open(os.environ['PACKAGE_TEST_TRACE'], 'a') as trace:
             print(json.dumps(dict(proof=proof, job=job, attempt=attempt)), file=trace)
+        if mode == 'limit' and proof['kind'] == 'package_probe':
+            raise client.HourlyLimit()
+        if mode == 'lost':
+            raise TimeoutError()
+        if mode == 'review-edit':
+            review = Path(sys.argv[3]).resolve().parents[3]/'review'/'1.json'
+            with review.open('a') as f:
+                f.write(' ')
         rows, generated = [], {}
         for check in declared['checks']:
             key = check['id']

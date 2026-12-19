@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -534,8 +534,8 @@ test('the shared journey handoff proves an independently reviewed revision at mo
       const first = ['sync', 'validate', 'check'];
       const commands = () => readFileSync(path.join(project, 'commands'), 'utf8').trim().split('\n');
       if (scenario === 'cloud') {
-        assert.throws(run, /fresh upload authorization/);
-        assert.deepEqual(commands(), first);
+        assert.throws(run, /Complete independent review/);
+        assert.equal(existsSync(path.join(project, 'commands')), false);
         return;
       }
       if (['stale', 'world', 'again', 'failed', 'unchanged'].includes(scenario)) {

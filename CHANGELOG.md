@@ -3,6 +3,17 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.23.1
+
+- Cloud Check now reads the runner's hourly allowance before uploads and
+  counts only pending attempts. A quota refusal pauses later waves without
+  treating unstarted checks as failures. Preview again to reuse valid proofs.
+- Finish and combine grouped assertion reviews before Cloud Check. An edit
+  invalidates the plan. A lost submission reply still requires reconciliation;
+  only use `--confirmed-unaccepted` for operator-verified rejected inputs.
+- Update the plugin and run `init` in the same project. Keep existing proof
+  records. Cloud Check requires a runner with `GET /v1/quota` support.
+
 ## 0.23.0
 
 - Run the Cloud client from native Windows PowerShell with Git, Node.js

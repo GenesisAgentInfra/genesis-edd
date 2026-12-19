@@ -34,15 +34,17 @@ export function proofBatch(repo, change, root, harness, cases, options) {
         { scratch, tree: repo, harness });
       const doc = parse(readFileSync(path.join(task, 'environment/docker-compose.yaml'), 'utf8'), { merge: true });
       const services = Object.keys(doc.services).filter((key) => key !== 'main' && !runtimeSidecar(key)).sort();
-      const fixtures = (readJSON(path.join(task, 'tests/checks.json')).fixtures ?? []).map((f) => f.name);
-      const probe = ['1.1', '1.2'].includes(item.schema_version);
+      const pending = options.pending.get(item.id);
+      const fixtures = (readJSON(path.join(task, 'tests/checks.json')).fixtures ?? []).map((f) => f.name).filter((id) => pending.fixtures.has(id));
+      const probe = pending.probe;
       return { case: item.id, ...proofInputs(task), twins: services.filter(hostedService),
         custom: services.filter((key) => !hostedService(key)), fixtures, probe,
-        max_jobs: fixtures.length * (item.stability_attempts ? 2 : 1) + Number(probe) };
+        max_jobs: pending.starts };
     });
     const adapter = readFileSync(path.join(ROOT, 'src/harbor/genesis_fixture.py'));
     const scope = { change, purpose: 'eval_check', provider: 'instabox', models: false,
       timeout_minutes_per_attempt: options.timeout ?? 30, adapter: { bytes: adapter.length, digest: digest(adapter) },
+      review_digest: options.reviewDigest, confirmed_unaccepted: options.reconciled,
       packages, max_jobs: packages.reduce((n, item) => n + item.max_jobs, 0) };
     return { ...scope, digest: digest(JSON.stringify(scope)) };
   } finally { rmSync(scratch, { recursive: true, force: true }); }

@@ -126,7 +126,16 @@ test('Spec export, Cloud Check and a fail-to-pass implementation loop without lo
     process.env[name] = value;
   }
   offlinePool(t, 'package-proof-runner.py');
-  const result = checkEval(repo, CHANGE, { env: 'instabox', authorizeUpload: true, jobs: 2 });
+  const preview = () => checkEval(repo, CHANGE, { env: 'instabox', planUpload: true });
+  const { plan, quota } = preview();
+  assert.ok(quota.required > 1 && quota.status === 'ready');
+  process.env.PACKAGE_TEST_MODE = 'limit';
+  const stop = checkEval(repo, CHANGE, { env: 'instabox', authorizeUpload: true, jobs: 1, approvedPlan: plan.digest });
+  assert.equal(stop.reason, 'self_service_hourly_limit');
+  process.env.PACKAGE_TEST_MODE = 'application';
+  const remaining = preview();
+  assert.ok(remaining.quota.required < quota.required);
+  const result = checkEval(repo, CHANGE, { env: 'instabox', authorizeUpload: true, jobs: 2, approvedPlan: remaining.plan.digest });
   assert.equal(result.provider, 'instabox');
   assert.equal(result.passed, true, JSON.stringify(result.failed));
   assert.ok(readFileSync(vars.PACKAGE_TEST_TRACE, 'utf8').trim().split('\n').length > 1);

@@ -529,9 +529,23 @@ Do not run the single-case finish script on a set.
 ## Cloud proof batches
 
 `edd eval check <change> --env cloud --plan-upload` inventories local portable
-inputs without creating jobs. Repeat `--case ID` for a subset. Counts are
-upper bounds before cached fixtures are skipped. Sizes are before compression.
+inputs without creating jobs. Complete independent reviews and combine the
+answers before preview. Repeat `--case ID` for an intentional recheck; omit
+it to reuse valid fixtures and probes. Counts exclude reused proofs. Sizes
+are before compression. The read-only quota query sends only the number of
+starts with normal authentication. Quota is not reserved or part of consent;
+execution checks it again. Wait until `retry_at` or split oversized batches.
+If quota cannot be read, check login and runner compatibility. If a batch
+pauses, let the current wave finish and preview the remaining work again.
 After the user approves that plan replace `--plan-upload` with
 `--approved-plan <plan.digest> --authorize-upload`. Do not re-use consent for
 an edited plan or an additional batch. Do not authorize actual model usage or
 formal runs this way. Status reads may retry; an uncertain POST is not retried.
+
+For `outcome_unknown`, preserve the original logs and obtain operator
+reconciliation. Recover known jobs first. **Only** for an input specifically
+confirmed never accepted, repeat `--confirmed-unaccepted INPUT_SHA256` (64
+hex characters) on the preview and approved command, once for each unresolved
+input in the selection. Compare the returned case, step and input against the
+operator record. Do not infer rejection from a missing ID or a new quota
+window. Confirmed records are archived under `checks/.reconciled/` on execution.

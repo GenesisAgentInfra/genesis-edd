@@ -138,6 +138,23 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn('private provider diagnostics', raw)
         self.assertNotIn(VECTOR['request']['body_base64'], raw)
 
+    def test_hourly_limit_is_an_explicit_durable_rejection_only_for_exact_runner_error(self):
+        exact = b'{"error":"self_service_hourly_limit"}'
+        for n, body in enumerate([exact, b'proxy', b'{"error":"busy"}', exact + b' ' * 1025,
+                                  b'{"error":"busy","error":"self_service_hourly_limit"}', exact]):
+            self.target = self.target.parent/str(n)
+            headers = {'Content-Length': str(len(body) + int(n == 5))}
+            error = client.HTTPError('https://synthetic.invalid/v1/jobs', 429, 'private', headers, io.BytesIO(body))
+            with patch.object(client, 'build_opener') as opener:
+                opener.return_value.open.side_effect = error
+                for _ in range(2):
+                    with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown' if n else 'self_service_hourly_limit'):
+                        self.run_job(client.request)
+                self.assertEqual(opener.return_value.open.call_count, 1)
+            row = json.loads((self.target/'job.json').read_text())
+            self.assertEqual(row['state'], 'outcome_unknown' if n else 'rejected')
+            self.assertNotIn('private', str(row))
+
     def test_crash_before_post_stays_unknown(self):
         original = client.save_cloud_state
         def crash(file, row):

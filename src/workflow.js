@@ -418,7 +418,7 @@ export function workflowStatus(repo, name, requested) {
       const preview = backend === 'instabox';
       action(cmd('eval', 'check'), { satisfies: [preview ? 'upload_plan' : 'checks_proved'],
         blocked_by: [...(preview ? [] : probeCodes), ...(handoff || evals.draft ? [] : exportBlocked)], cases: checkable,
-        ...(preview ? { note: 'Preview only. Obtain one approval for the exact batch, then replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.' } : {}),
+        ...(preview ? { note: 'Preview only. Complete independent reviews and combine grouped answers first. Check remaining quota. Obtain one approval for the exact batch, then replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.' } : {}),
         ...(acceptedElsewhere ? { needed: false, note: 'the change is accepted, and its proofs were recorded where the loop ran; proving the packages here is optional' } : {}) });
     }
   }
