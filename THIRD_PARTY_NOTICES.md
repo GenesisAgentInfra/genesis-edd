@@ -26,3 +26,6 @@ The text is written for this project; no file is copied from it.
 
 The direct `yaml` and `semver` dependencies are ISC-licensed. Transitive packages retain their
 respective licenses. Exact versions and integrity hashes are in `package-lock.json`.
+
+Windows shell syntax preflight uses the BSD-3-Clause `mvdan-sh` parser.
+Its source is not vendored; the package includes its license and notices.

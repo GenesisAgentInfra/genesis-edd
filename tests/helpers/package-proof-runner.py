@@ -33,17 +33,23 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
             names = archive.getnames()
             assert b'NEVER_SEND' not in b''.join(archive.extractfile(name).read() for name in names)
             cfg = json.load(archive.extractfile('options.json'))
-            proof = cfg['proof']
-            assert cfg['cloud']['mode'] == metadata['X-Genesis-Mode'] == 'eval'
-            assert not cfg['desktop'] and 'model' not in cfg and 'model_provider' not in cfg
-            fixture = proof['kind'] == 'package_fixture'
-            assert cfg['agent'] == ('genesis_fixture:FixtureAgent' if fixture else 'nop')
-            assert [s for s in names if s.startswith('kit/')] == (['kit/genesis_fixture.py'] if fixture else [])
-            declared = json.load(archive.extractfile('task/tests/checks.json'))
-            expected = next((f['expect'] for f in declared['fixtures'] if f['name'] == proof.get('fixture')), {})
-            if proof['kind'] == 'package_patch' or not fixture and any(c.get('kind') == 'code_test' for c in declared['checks']):
-                code = json.load(archive.extractfile('task/environment/.edd-source/app/probe.json'))
-                expected = {'c2': code['submit-success-s1']['c2']}
+            if mode == 'application' and 'proof' not in cfg:
+                proof = None
+                declared = json.load(archive.extractfile('task/tests/checks.json'))
+                results = json.load(archive.extractfile('task/environment/.edd-source/app/results.json'))
+                expected = results[Path(sys.argv[1]).name]
+            else:
+                proof = cfg['proof']
+                assert cfg['cloud']['mode'] == metadata['X-Genesis-Mode'] == 'eval'
+                assert not cfg['desktop'] and 'model' not in cfg and 'model_provider' not in cfg
+                fixture = proof['kind'] == 'package_fixture'
+                assert cfg['agent'] == ('genesis_fixture:FixtureAgent' if fixture else 'nop')
+                assert [s for s in names if s.startswith('kit/')] == (['kit/genesis_fixture.py'] if fixture else [])
+                declared = json.load(archive.extractfile('task/tests/checks.json'))
+                expected = next((f['expect'] for f in declared['fixtures'] if f['name'] == proof.get('fixture')), {})
+                if proof['kind'] == 'package_patch' or not fixture and any(c.get('kind') == 'code_test' for c in declared['checks']):
+                    code = json.load(archive.extractfile('task/environment/.edd-source/app/probe.json'))
+                    expected = {'c2': code['submit-success-s1']['c2']}
         with open(os.environ['PACKAGE_TEST_TRACE'], 'a') as trace:
             print(json.dumps(dict(proof=proof, job=job, attempt=attempt)), file=trace)
         rows, generated = [], {}
@@ -66,7 +72,9 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
         identity = dict(cfg['cloud'], input_sha256=hashlib.sha256(body).hexdigest(), job=job)
         if mode == 'swap' and attempt == 2:
             proof['context_sha256'] = '0'*64
-        vm = dict(identity, proof=proof, harbor_exit=0, eval_count=1, runtime_ready=False)
+        vm = dict(identity, harbor_exit=0, eval_count=1, runtime_ready=False)
+        if proof is not None:
+            vm['proof'] = proof
         data, status = artifact(seal(vm, files), files)
         status.update(identity)
         return {'job': job}

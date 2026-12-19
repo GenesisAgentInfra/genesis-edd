@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnPython } from './python.js';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -108,7 +108,7 @@ print(json.dumps([digest(text) for text in json.load(sys.stdin)]))
 `;
   // A busy host can time out starting Python. This is a pure local calculation
   // over the same bytes; never retry a provider call or reuse a stale digest.
-  const compute = () => spawnSync('python3', ['-I', '-B', '-c', code], {
+  const compute = () => spawnPython(['-I', '-B', '-c', code], {
     input, encoding: 'utf8', timeout: 5000,
   });
   let run = compute();

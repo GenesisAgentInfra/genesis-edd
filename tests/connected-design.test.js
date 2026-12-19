@@ -41,6 +41,11 @@ function project(t) {
   writeFileSync(path.join(bin, 'python3'), `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+// Local preflight is not a request to the browser or catalog provider.
+if (args.at(-1) === '--cloud-status') {
+  console.log(JSON.stringify({ status: 'authenticated', url: process.env.GENESIS_EDD_RUNNER_URL }));
+  process.exit(0);
+}
 if (args[2] === '-c') {
   const { createHash } = require('node:crypto');
   const rows = JSON.parse(fs.readFileSync(0, 'utf8'));

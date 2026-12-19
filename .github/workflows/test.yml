@@ -45,9 +45,37 @@ jobs:
           node "$bundle/skills/agent-spec/scripts/run.mjs" init --repo "$project" --mode existing --agent claude
           node "$project/.claude/skills/agent-spec/scripts/run.mjs" spec new directory-smoke --repo "$project" --mode existing
 
+  windows-cloud:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.20.0', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --ignore-scripts
+      - name: Native PowerShell Cloud client (offline)
+        shell: pwsh
+        env:
+          GENESIS_EDD_SKIP_MAP: '1'
+        run: |
+          $env:Path = @((Split-Path (Get-Command node.exe).Source), (Split-Path (Get-Command python.exe).Source), (Split-Path (Get-Command git.exe).Source), "$env:SystemRoot\System32", $env:SystemRoot) -join ';'
+          node --test tests/windows-cloud.test.js tests/hosted-job.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test --test-name-pattern='^standalone, offline prepare|^hosted verification requires|^hosted (shape|unbound|swapped) failure' tests/prepare.test.js tests/runtime-hosted.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test --test-name-pattern='^a prepared and proved existing app|^project installation includes an evaluate-only launcher|^default CLI resolves a live catalog|^portable Cloud pack consumes|^configure writes only the Twin' tests/evaluate-only.test.js tests/twin-only.test.js
+
   publish-claude-directory:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, windows-cloud]
     runs-on: ubuntu-latest
     permissions:
       contents: write

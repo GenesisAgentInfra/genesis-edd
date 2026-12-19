@@ -49,6 +49,14 @@ and notifications, and Genesis records that case as `unknown`.
 
 You need Node.js 22.20.0 or later.
 
+**Windows (Cloud client):** Use PowerShell with Git, Node.js and Python 3.10+
+(`python`, `python3` or `py -3`) on PATH. Choose `--env instabox` to run
+Linux tasks remotely, without installing WSL, Bash, Docker or Harbor locally.
+Run `genesis-edd cloud login` and then `genesis-edd cloud status` from the same Windows account.
+A WSL login is separate. Windows encrypts the Cloud session with user-scoped
+DPAPI. For model-backed runs use `--model-source environment`; saved model keys
+require macOS Keychain or Linux Secret Service.
+
 In Claude Code, enter these in a session, then start a new one.
 
 ```text
@@ -105,7 +113,7 @@ The agent recommends one of two paths, and you pick.
 | --- | --- | --- |
 | Good for | Small, deterministic changes a reviewer can read: rules, formats, error handling | Behavior that depends on an outside environment or a model, and long-lived code many people change |
 | Checked by | Your project's own tests, run by the CLI | One happy path against the candidate, with before-and-after comparison for an existing change |
-| You need | Git, and a test command that writes a JUnit XML report | Git, plus Docker and [Harbor](https://docs.harborframework.com) for local runs; hosted runs use `edd cloud login` |
+| You need | Git, and a test command that writes a JUnit XML report | Git, plus Docker and [Harbor](https://docs.harborframework.com) for local runs; hosted runs use `genesis-edd cloud login` |
 
 On the direct path, the agent implements the change, the CLI runs the tests
 named in the plan, and you accept or decline. The tests run on your machine

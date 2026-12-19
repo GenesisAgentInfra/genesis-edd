@@ -34,7 +34,7 @@ let printed = false;
 // Tells a child's whole process group, or the child alone where a group
 // cannot be signalled.
 function tell(child, signal) {
-  try { process.kill(-child.pid, signal); } catch {
+  try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, signal); } catch {
     try { child.kill(signal); } catch { /* it has ended */ }
   }
 }
@@ -72,7 +72,7 @@ function start() {
     try {
       const output = openSync(log, 'w');
       try {
-        child = spawn(command[0], command.slice(1), { stdio: ['ignore', output, output], detached: true, ...(cwd ? { cwd } : {}),
+        child = spawn(command[0], command.slice(1), { stdio: ['ignore', output, output], detached: process.platform !== 'win32', windowsHide: true, ...(cwd ? { cwd } : {}),
           env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !unset.includes(key))), ...env } });
       } finally { closeSync(output); }
     } catch (error) {

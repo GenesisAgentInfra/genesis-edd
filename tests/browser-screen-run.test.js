@@ -98,6 +98,7 @@ function fakeRunner(t) {
   const json = (value) => ({ status: 0, stdout: JSON.stringify(value) });
   const mock = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     if (args.some((word) => word.endsWith('/hosted_client.py'))) {
+      if (args.at(-1) === '--cloud-status') return spawn(command, args, options);
       if (args.at(-1) === '--catalog') {
         provider.calls.push('catalog');
         return json({ version: 1, services: { unused: { kind: 'twin', routes_sha256: 'a'.repeat(64), interfaces: ['http'],

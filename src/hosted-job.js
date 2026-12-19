@@ -1,3 +1,4 @@
+import { pythonCommand, pythonEnvironment } from './python.js';
 // Public Cloud protocol checks. A cached receipt never authorizes another upload.
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
@@ -106,8 +107,9 @@ export function inspectCloudResult(data, receipt, expected, proof, verifiedCheck
     args.push(JSON.stringify(serviceStates));
   }
   try {
-    return JSON.parse(execFileSync('python3', ['-I', '-B', fileURLToPath(new URL('./hosted_client.py', import.meta.url)),
+    const [command, ...flags] = pythonCommand();
+    return JSON.parse(execFileSync(command, [...flags, '-I', '-B', fileURLToPath(new URL('./hosted_client.py', import.meta.url)),
       '--inspect-result', JSON.stringify(receipt), JSON.stringify(expected), ...args],
-    { input: data, encoding: 'utf8', maxBuffer: 128 * 1024, timeout: 30_000, env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'pipe'] }));
+    { input: data, encoding: 'utf8', maxBuffer: 128 * 1024, timeout: 30_000, env: pythonEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] }));
   } catch { throw cloudBlocked('vm_receipt_invalid'); }
 }

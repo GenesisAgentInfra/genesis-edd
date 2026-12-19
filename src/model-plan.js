@@ -6,8 +6,8 @@ export function inspectModel(repo) {
   return { detected: providers, advisory: true, supported: Object.keys(MODEL_PROVIDER_ENV),
     ...(providers.length ? { must_decide: { by: 'user', decision: 'model_access',
       question: 'Does the evaluated path need a model key? Choose its provider and local retention before authoring.',
-      retention: ['run', '1h', '24h', 'forever'], alternatives: ['already_configured', 'not_required', 'defer'],
-      cloud_retention: 'one attempt in VM memory', input: 'Local hidden prompt or existing provider environment variable. Never paste a key in chat.' } } : {}) };
+      retention: process.platform === 'win32' ? ['run'] : ['run', '1h', '24h', 'forever'], alternatives: ['already_configured', 'not_required', 'defer'],
+      cloud_retention: 'one attempt in VM memory', input: process.platform === 'win32' ? 'Existing provider environment variable only. Never paste a key in chat.' : 'Local hidden prompt or existing provider environment variable. Never paste a key in chat.' } } : {}) };
 }
 
 // The API root is a run argument, never inferred from the application, its

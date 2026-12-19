@@ -71,6 +71,7 @@ echo "$@" >> "${path.join(directory, 'npm.log')}"
 /bin/mkdir -p node_modules/@fission-ai node_modules/@balena || exit 1
 /bin/ln -s "${path.join(modules, '@balena/dockerignore')}" node_modules/@balena/dockerignore || exit 1
 /bin/ln -s "${path.join(modules, 'yaml')}" node_modules/yaml || exit 1
+/bin/ln -s "${path.join(modules, 'mvdan-sh')}" node_modules/mvdan-sh || exit 1
 /bin/ln -s "${path.join(modules, 'semver')}" node_modules/semver || exit 1
 /bin/ln -s "${path.join(modules, '@fission-ai/openspec')}" node_modules/@fission-ai/openspec || exit 1
 `, { mode: 0o755 });

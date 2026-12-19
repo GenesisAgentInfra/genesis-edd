@@ -581,7 +581,12 @@ class ClientTests(unittest.TestCase):
         self.target.mkdir()
         outside = Path(self.temp.name)/'outside.json'
         outside.write_text('{}')
-        (self.target/'job.json').symlink_to(outside)
+        if os.name == 'nt':
+            # Windows CI may not grant SeCreateSymbolicLinkPrivilege. A copied
+            # file with an inherited ACL must not authorize a resume either.
+            (self.target/'job.json').write_text('{"format":"genesis.cloud-job/1"}')
+        else:
+            (self.target/'job.json').symlink_to(outside)
         with self.assertRaisesRegex(client.CloudJobBlocked, 'job_state_invalid'):
             self.run_job(lambda *a, **k: self.fail('invalid state must not send'))
 

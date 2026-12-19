@@ -9,7 +9,9 @@ export const MODEL_PROVIDER_ENV = Object.freeze({ openai: 'OPENAI_API_KEY', anth
 export const MODEL_SOURCES = Object.freeze(['environment', 'keychain', 'shared-keychain']);
 const helper = fileURLToPath(new URL('model-keychain.py', import.meta.url));
 const durations = ['1h', '24h', 'forever'];
-const unavailable = 'Could not access the local system keychain. Check Python 3 and your unlocked macOS Keychain or Linux Secret Service with secret-tool.';
+const unavailable = process.platform === 'win32'
+  ? 'Use --model-source environment for a single run on Windows; saved model keys require macOS or Linux.'
+  : 'Could not access the local system keychain. Check Python 3 and your unlocked macOS Keychain or Linux Secret Service with secret-tool.';
 
 function providerName(provider) {
   if (typeof provider !== 'string' || !Object.hasOwn(MODEL_PROVIDER_ENV, provider)) {
@@ -20,6 +22,7 @@ function providerName(provider) {
 
 function invoke(repo, action, provider, ttl, stdin, shared = false) {
   if (typeof shared !== 'boolean') throw new Error('--shared takes no value.');
+  if (process.platform === 'win32') return { status: null };
   const root = realpathSync(repo);
   if (!statSync(root).isDirectory()) throw new Error('Project path must be a directory.');
   // A canonical directory cannot contain a NUL. Preserve all existing project IDs.

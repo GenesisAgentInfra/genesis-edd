@@ -1,11 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { listFiles } from './project.js';
 import { cloudBlocked } from './hosted-job.js';
 
 // Only normalize shipped templates. Never repair a user's reviewed bytes at upload.
 export const shellTemplate = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+
+const parser = fileURLToPath(new URL('./parse-shell.cjs', import.meta.url));
+export function parsePortableShell(input) {
+  return spawnSync(process.execPath, [parser], { input, timeout: 5000, windowsHide: true,
+    env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {} });
+}
 
 export function preflightShell(task) {
   // The verifier and FixtureAgent invoke these files with sh, even if a fixture
@@ -21,8 +28,10 @@ export function preflightShell(task) {
       throw error;
     };
     if (input.includes('\r\n')) reject('shell_crlf', 'Expected LF line endings. Run eval sync for shared helpers.');
-    const result = spawnSync('/bin/sh', ['-n'], { input, env: {}, timeout: 5000 });
-    if (result.error) reject('shell_preflight_unavailable', 'Cannot check syntax with /bin/sh -n. Use Linux or WSL.');
+    const result = process.platform === 'win32' ? parsePortableShell(input) : spawnSync('/bin/sh', ['-n'], { input, env: {}, timeout: 5000 });
+    if (result.error || (process.platform === 'win32' && ![0, 2].includes(result.status))) {
+      reject('shell_preflight_unavailable', 'Cannot start the POSIX syntax checker. Check the plugin installation.');
+    }
     if (input.includes(0) || result.status !== 0) reject('shell_syntax_invalid', 'Invalid sh script; check locally with sh -n.');
   }
 }

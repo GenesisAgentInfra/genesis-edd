@@ -131,13 +131,10 @@ test('default CLI resolves a live catalog before freezing bindings, without inje
   const cli = fileURLToPath(new URL('../bin/genesis-edd-twin.js', import.meta.url));
   writeFileSync(path.join(repo, 'twin-request.json'), JSON.stringify({ services: [{ id: 'gitlab' }] }));
   // Stub only the catalog transport; run the real CLI, resolver and sidecar writer.
-  writeFileSync(path.join(repo, 'python3'), `#!/bin/sh
-[ "$4" = --catalog ] || exit 1
-printf '%s' '${JSON.stringify(vector.catalog)}'
-`, { mode: 0o700 });
-  const result = JSON.parse(execFileSync(process.execPath, [cli, 'configure', '--repo', repo,
+  const preload = new URL('./helpers/hosted-cli.mjs', import.meta.url).href;
+  const result = JSON.parse(execFileSync(process.execPath, ['--import', preload, cli, 'configure', '--repo', repo,
     '--task', relative, '--request', 'twin-request.json', '--write'], {
-    env: { ...process.env, PATH: repo + path.delimiter + process.env.PATH,
+    env: { ...process.env,
       GENESIS_EDD_RUNNER_URL: 'https://runner.invalid', GENESIS_EDD_RUNNER_TOKEN: 'fake-ticket' },
   }));
   assert.equal(result.status, 'configured');

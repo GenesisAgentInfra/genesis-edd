@@ -1,6 +1,6 @@
+import { spawnPython } from './python.js';
 // A diagnostic for authoring. Never run arbitrary verifier code from the
 // project, confer a workflow confirmation or infer a real service connection.
-import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { designJourney } from './eval.js';
@@ -65,7 +65,7 @@ export function auditJourney(repo, name, { caseFile, draft = false, controls } =
       ({ scenario, line, source, manual: outstanding === 'manual_review' })) };
   const { design_digest, ...runs } = readControls(path.resolve(repo, controls));
   if (design_digest !== hash) throw new Error('Controls belong to a different design. Regenerate them against the current plan.');
-  const result = spawnSync('python3', ['-I', '-B', path.join(ROOT, 'services/runner/journey_audit.py')], {
+  const result = spawnPython(['-I', '-B', path.join(ROOT, 'services/runner/journey_audit.py')], {
     input: JSON.stringify({ design, ...runs }), encoding: 'utf8', timeout: 15000, maxBuffer: 4 * 1024 * 1024,
   });
   if (result.error) throw new Error('Could not run the isolated audit helper. Check python3 and input size.');

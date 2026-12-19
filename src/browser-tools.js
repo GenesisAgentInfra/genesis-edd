@@ -1,6 +1,6 @@
+import { spawnPython } from './python.js';
 // The client sends control messages only. The user signs in on the separate
 // private desktop. Never forward project input, credentials or state files.
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { ROOT } from './project.js';
 import { screenOrigin } from './capabilities.js';
@@ -22,7 +22,7 @@ export function browserControl(operation, { origin, consent, request } = {}) {
   if (['save', 'abort'].includes(operation) ? !validRequest(request) : request !== undefined) {
     throw new Error('Only save and abort require the matching --request from connect.');
   }
-  const r = spawnSync('python3', ['-I','-B',path.join(ROOT,'src/hosted_client.py'),'--browser',operation],
+  const r = spawnPython(['-I','-B',path.join(ROOT,'src/hosted_client.py'),'--browser',operation],
     { input: JSON.stringify({ origin, consent, request }), timeout: operation === 'connect' ? 80000 : 65000, encoding: 'utf8', maxBuffer: 8192 });
   const unavailable = { status: 'unavailable', origin, message: 'Check the configured runner, private desktop, site policy and owner ticket.' };
   if (r.status !== 0) return unavailable;

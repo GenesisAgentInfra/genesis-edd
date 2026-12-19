@@ -15,6 +15,7 @@ import { versionedService } from '../src/catalog-metadata.js';
 import { newEval } from '../src/eval.js';
 import { hostProposal, inspectProject } from '../src/runtime-host.js';
 import { startRun } from '../src/run.js';
+import { offlinePool } from './helpers/hosted-pool.js';
 import { CHANGE, SPECS, cli, git, writeSpec } from './helpers/edd.js';
 
 function project(t) {
@@ -24,18 +25,19 @@ function project(t) {
   const file = (key) => path.join(repo, key);
   const put = (key, value) => writeFileSync(file(key), typeof value === 'string' ? value : JSON.stringify(value));
   mkdirSync(repo);
-  const py = execFileSync('python3', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim();
+  const py = process.platform === 'win32' ? null : execFileSync('python3', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim();
   const previous = { ...process.env };
   t.after(() => {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
     Object.assign(process.env, previous);
     rmSync(root, { recursive: true, force: true });
   });
-  Object.assign(process.env, { PATH: root + path.delimiter + previous.PATH, GENESIS_EDD_HARBOR: 'not JSON',
+  Object.assign(process.env, { PATH: root + path.delimiter + process.env.PATH, GENESIS_EDD_HARBOR: 'not JSON',
     GENESIS_EDD_RUNNER_URL: 'https://synthetic.invalid', GENESIS_EDD_RUNNER_TOKEN: 'NEVER_SEND',
     PROBE_TEST_TRACE: path.join(root, 'sent'), PROBE_TEST_MODE: 'ok' });
   writeFileSync(path.join(root, 'docker'), `#!/bin/sh\ntouch "${root}/local"\nexit 1\n`, { mode: 0o755 });
-  writeFileSync(path.join(root, 'python3'), `#!/bin/sh
+  if (process.platform === 'win32') offlinePool(t, 'probe-runner.py');
+  else writeFileSync(path.join(root, 'python3'), `#!/bin/sh
 if [ "$4" = --catalog ]; then
   cat "$PROBE_TEST_CATALOG"
   exit 0

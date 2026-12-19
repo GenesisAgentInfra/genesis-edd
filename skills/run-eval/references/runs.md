@@ -79,7 +79,7 @@ affected pages. Never switch to local Docker without the user's explicit
 choice or substitute a simulated visit for a required live one.
 
 After reviewing and approving the upload, use `--env instabox` for a hosted run. The CLI submits one sealed package per
-attempt. The machine running the skill needs Python 3.10+ and an authenticated Cloud session. Existing operator-issued tickets remain supported through `GENESIS_EDD_RUNNER_URL` and `GENESIS_EDD_RUNNER_TOKEN`, or `~/.config/genesis-edd/runner.json`; new users should use `edd cloud login`. Never put a ticket in the application repository. Check the staged build inputs and
+attempt. The machine running the skill needs Python 3.10+ and an authenticated Cloud session. Existing operator-issued tickets remain supported through `GENESIS_EDD_RUNNER_URL` and `GENESIS_EDD_RUNNER_TOKEN`, or, on macOS and Linux only, `~/.config/genesis-edd/runner.json`; new users should use `edd cloud login`. Never put a ticket in the application repository. Check the staged build inputs and
 exclude secrets with `.dockerignore` before sending a project to the cloud.
 
 ```sh
@@ -87,7 +87,7 @@ edd workflow status <change> --env instabox --repo <app>
 edd run start <change> --env instabox --trial --result --jobs 1 --repo <app>
 ```
 
-Before the first hosted run, sign in with `edd cloud login`; use `edd cloud status` to check the saved account and `edd cloud logout` to remove it from this machine (the ticket remains valid until it expires). The default is Genesis Cloud. To use a trusted custom server, override it with `edd cloud login --url https://<cloud-origin>` or set `GENESIS_EDD_CLOUD_URL`. Login prints a GitHub device authorization URL and code and saves the Genesis ticket, not the GitHub token, in `~/.config/genesis-edd/runner.json` with owner-only permissions.
+Before the first hosted run, sign in with `edd cloud login`; use `edd cloud status` to check the saved account and `edd cloud logout` to remove it from this machine (the ticket remains valid until it expires). The default is Genesis Cloud. To use a trusted custom server, override it with `edd cloud login --url https://<cloud-origin>` or set `GENESIS_EDD_CLOUD_URL`. Login prints a GitHub device authorization URL and code and saves the Genesis ticket, not the GitHub token, in an owner-only `~/.config/genesis-edd/runner.json` on macOS and Linux. Native Windows uses a user-scoped DPAPI-encrypted `runner.dpapi` instead. Do not copy a WSL ticket or ask for WSL, Bash, Docker or Harbor for Cloud. Use PowerShell with Git, Node.js and Python 3.10+ (`python`, `python3` or `py -3`). For model-backed runs on Windows choose `--model-source environment` for one run; saved model keys require macOS or Linux.
 
 New sign-ins last seven days from issuance with EDD 0.21.0 or later and an updated runner. Older plugins or runners use one hour. Sessions do not renew automatically; sign in again to replace an existing session. This does not change model key retention or VM quotas.
 
