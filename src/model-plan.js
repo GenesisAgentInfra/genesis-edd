@@ -7,7 +7,7 @@ export function inspectModel(repo) {
     ...(providers.length ? { must_decide: { by: 'user', decision: 'model_access',
       question: 'Does the evaluated path need a model key? Choose its provider and local retention before authoring.',
       retention: process.platform === 'win32' ? ['run'] : ['run', '1h', '24h', 'forever'], alternatives: ['already_configured', 'not_required', 'defer'],
-      cloud_retention: 'one attempt in VM memory', input: process.platform === 'win32' ? 'Existing provider environment variable only. Never paste a key in chat.' : 'Local hidden prompt or existing provider environment variable. Never paste a key in chat.' } } : {}) };
+      cloud_retention: 'one attempt in VM memory', input: 'Prefer --model-source prompt for one local masked dialog per approved Cloud run. The agent starts and follows the run. Never paste a key in chat.' } } : {}) };
 }
 
 // The API root is a run argument, never inferred from the application, its
@@ -52,13 +52,13 @@ export function modelSelection(repo, options) {
     throw new Error('Model access requires --env instabox without --browser-origin or --unavailable.');
   }
   if (typeof provider !== 'string' || !Object.hasOwn(MODEL_PROVIDER_ENV, provider) || !MODEL_SOURCES.includes(source)) {
-    throw new Error('Choose --model-provider openai|anthropic and --model-source environment|keychain|shared-keychain together.');
+    throw new Error('Choose --model-provider openai|anthropic and --model-source prompt|environment|keychain|shared-keychain together.');
   }
   const withheld = [options.withoutEnv ?? []].flat().flatMap((name) => String(name).split(',')).map((s) => s.trim());
   if (withheld.includes(MODEL_PROVIDER_ENV[provider])) throw new Error('Cannot withhold the selected provider key.');
   const access = { provider, source };
   if (modelBaseUrl !== undefined) {
-    if (source !== 'environment') throw new Error('For a custom upstream, supply a dedicated run key with --model-source environment.');
+    if (!['prompt', 'environment'].includes(source)) throw new Error('For a custom upstream, supply a dedicated run key with --model-source prompt or environment.');
     access.baseUrl = upstream(modelBaseUrl);
   }
   if (modelEnv !== undefined || modelName !== undefined) {
@@ -72,6 +72,7 @@ export function requireModelSource(repo, { provider, source }) {
   if (typeof provider !== 'string' || !Object.hasOwn(MODEL_PROVIDER_ENV, provider) || !MODEL_SOURCES.includes(source)) {
     throw new Error('Invalid model access selection.');
   }
+  if (source === 'prompt') return; // Open only after the approved tasks have staged.
   const status = source === 'environment'
     ? modelAccess(repo, 'set', { provider, ttl: 'run' })
     : modelAccess(repo, 'status', { provider, shared: source === 'shared-keychain' });

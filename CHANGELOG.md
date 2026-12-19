@@ -3,6 +3,25 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.24.0
+
+- For an approved Cloud eval, use `--env cloud --authorize-upload` and
+  `--model-source prompt` with the model and approval options. Enter a
+  dedicated key once per run in a masked desktop dialog. No shell variables
+  are needed. Cancellation or an unavailable dialog stops before upload.
+- Approve cases, attempts and loop limits rather than estimating provider
+  prices. Optional `--max-cost` applies to reported Loop costs after runs,
+  not a separate baseline. Missing costs are unknown, not zero.
+- Wait for the VM's model key offer and retry transient reads only. Pause
+  later groups on uncertain submissions, handoff or infrastructure errors.
+  A paused run cannot pass or become a baseline.
+- Use `run reconcile NAME --run ID` to check direct Cloud eval jobs without
+  a packed manifest. `--recover-results` verifies and caches available
+  result archives without resubmitting or changing the original verdict.
+- Update the plugin and run `init` in the same project to refresh skills.
+  Keep existing eval packages and run records. Reconcile uncertain jobs
+  before approving another run.
+
 ## 0.23.1
 
 - Cloud Check now reads the runner's hourly allowance before uploads and

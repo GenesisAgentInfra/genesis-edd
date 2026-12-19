@@ -484,11 +484,11 @@ const attemptsLater = 'No package declares its dependencies yet, since none is c
 // What the CLI cannot see, and so no estimate counts.
 const NOT_COUNTED = [
   'the reviewer\'s passes in eval review and in the final review, which run in your coding agent',
-  'model calls, which fixtures do not make; the baseline shows their cost',
+  'provider charges; fixtures make no model calls and a baseline may not report cost',
 ];
 
 // Where a cost comes from. The CLI prices nothing itself.
-const COST_BASIS = 'Genesis EDD has a cost only when the agent adapter reports one for an attempt (cost_usd): a run then shows it, and otherwise the tokens the adapter reports, if any, and no cost. This estimate never holds a cost, whatever a run reported: its cost_usd is null.';
+const COST_BASIS = 'Approve cases and attempts, not a guessed dollar amount. One attempt can make multiple model calls. No USD estimate: missing cost_usd is unknown, not zero. Optional --max-cost is a Loop stop after runs on adapter-reported cost only. It can overshoot and excludes a separate baseline and the coding agent. Use the provider for a hard spending cap.';
 
 // What the loops this change already had used, as `loop start` counts each
 // loop: its head runs from its start until the next loop started, the trials
@@ -1274,7 +1274,7 @@ export function reviewEval(repo, name) {
   // A plan that runs a package more than once can cost money; a cap is the
   // user's, and only the cost an adapter reports counts toward it.
   if (plan.live.length && typeof plan.budget.max_cost_usd !== 'number') {
-    warnings.push(`${plan.live.join(', ')} ${plan.live.length === 1 ? 'declares' : 'declare'} a live dependency, and no cost cap is set. A cap is the user's (\`eval confirm --max-cost USD\`); it counts the cost the adapter reports, and an adapter that reports none leaves it unenforced.`);
+    warnings.push(`${plan.live.join(', ')} ${plan.live.length === 1 ? 'declares' : 'declare'} a live dependency, and no cost cap is set. ${COST_BASIS}`);
   }
   if (plan.basis === null && !state.ready.length && requireProject(repo).mode === 'new') warnings.push('The CLI has no estimate of a run yet: in a new project nothing gives minutes until the packages are connected and `eval check` has run them.');
   if (dependenciesUnknown(repo, state) && (latest?.run_plan?.attempts ?? null) === null) warnings.push(attemptsLater);
@@ -1570,7 +1570,7 @@ export function confirmEval(repo, name, options = {}) {
     warnings.push(`No package declares a live dependency, so ${sealedSchedule(evals.cases, model)}: --attempts ${options.attempts} takes effect only for a package that declares one later.`);
   }
   if (needs.live.length && typeof plan.budget.max_cost_usd !== 'number') {
-    warnings.push(`${needs.live.join(', ')} ${needs.live.length === 1 ? 'declares' : 'declare'} a live dependency, and this confirmation sets no cost cap (\`--max-cost USD\`). A cap counts the cost the adapter reports, and an adapter that reports none leaves it unenforced.`);
+    warnings.push(`${needs.live.join(', ')} ${needs.live.length === 1 ? 'declares' : 'declare'} a live dependency, and this confirmation sets no cost cap (\`--max-cost USD\`). ${COST_BASIS}`);
   }
   // The answers of another file than the review.json eval review reads may
   // not be the ones the user saw with the review: shown is the digest of the
