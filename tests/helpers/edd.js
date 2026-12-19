@@ -3,9 +3,10 @@
 // model. The "application" is app/results.json, which the fake Harbor reads as
 // the verifier's results (see fake-harbor.mjs). Rewriting it is changing the code.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ import { newEval, reviewFile } from '../../src/eval.js';
 import { checkEval, startRun } from '../../src/run.js';
 import { confirmEval, reviewEval } from '../../src/confirm.js';
 import { startLoop as startLoopOf } from '../../src/loop.js';
+import { fakeDocker, fakeDockerWaits } from './fake-docker.mjs';
 
 // No test installs Genesis Map: every CLI and launcher a test starts takes
 // its environment from this process, and with this set the automatic install
@@ -102,13 +104,11 @@ export const BEFORE = { 'submit-failure-s1': { c1: 'fail' }, 'submit-success-s1'
 // The code after the change: every check passes.
 export const AFTER = everyCheck('pass');
 
-// Fake Docker for tests. `docker info` reports a running daemon unless
-// FAKE_DOCKER_DOWN is set: its version, then its CPU count, which is
-// FAKE_DOCKER_NCPU, 1 when that is not set and missing when it is empty. Every
-// other command goes to DOCKER_OBJECTS (below), which lists and removes
-// compose containers, networks and volumes, and answers `docker build -q`
-// with an image ID.
-const dockerScript = (objects) => `#!/bin/sh
+// The fake Docker is fake-docker.mjs, which says what it answers. This is
+// the `docker` on PATH that runs it. It answers `docker info` and a stopped
+// daemon itself, as that file does, without starting Node.
+const FAKE_DOCKER = fileURLToPath(new URL('./fake-docker.mjs', import.meta.url));
+const dockerScript = `#!/bin/sh
 if [ -n "\${FAKE_DOCKER_DOWN:-}" ]; then
   echo "Cannot connect to the Docker daemon (fake)" >&2
   exit 1
@@ -117,125 +117,7 @@ if [ "$1" = "info" ]; then
   echo "27.0.0-fake \${FAKE_DOCKER_NCPU-1}"
   exit 0
 fi
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(objects)} "$@"
-`;
-// The objects of the fake Docker are FAKE_DOCKER_OBJECTS, a JSON file of
-// { containers: [{ id, project }], networks: [...], volumes: [...] } (none
-// when it does not exist). It answers what `run cleanup` asks: `ps -a`,
-// `network ls` and `volume ls` with --filter label=com.docker.compose.project
-// (every object with a project) or label=com.docker.compose.project=NAME, and
-// either --format (prints the project) or -q (prints the ids); `rm -f IDS`,
-// `network rm IDS` and `volume rm IDS` remove objects, and exit 1 for an id
-// that does not exist. Each such call is appended to FAKE_DOCKER_LOG; a
-// build is logged with attestations_off, the value of
-// BUILDX_NO_DEFAULT_ATTESTATIONS it was started with (null when unset).
-//
-// `build -q -f DOCKERFILE CONTEXT`, the one build the CLI makes, prints an
-// image ID and builds nothing; `-f -` reads the Dockerfile from stdin. The ID
-// is sha256 over what a build is made of: the Dockerfile's text and, for
-// every COPY or ADD in it, the relative path and the content of every file
-// under each source, read from CONTEXT. So the image changes when a file the
-// Dockerfile copies changes, and with nothing else: a Dockerfile that copies
-// nothing gives one image whatever the project holds, as a real build does.
-// Flags (--chown=...) are skipped, and a --from copy reads another stage,
-// not the context. A source that does not exist, one outside the context
-// and a URL add nothing. The source `.` is the whole context without a
-// top-level .genesis and .git, which stands for the .dockerignore a project
-// that builds from its root has. A source is a path: no wildcard is read.
-// Permission bits are not part of it, and no absolute path is, so a project
-// copied from a template gets the same ID. No variable of the caller is
-// read. The state file's images key overrides the ID: { '<package>':
-// 'sha256:...' | 'fail' | 'varies' }, by the package folder that holds the
-// Dockerfile's environment/ folder (the context's for `-f -`), '*' for every
-// build; 'fail' exits 1, and 'varies' prints another ID on every call, as a
-// build that is not repeatable does. build_wait_ms there makes every build
-// take that long. A Dockerfile that cannot be read exits 1, and so does any
-// other form of build.
-const DOCKER_OBJECTS = `import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
-const argv = process.argv.slice(2);
-if (process.env.FAKE_DOCKER_LOG) appendFileSync(process.env.FAKE_DOCKER_LOG, JSON.stringify({ argv, ...(argv[0] === 'build' ? { attestations_off: process.env.BUILDX_NO_DEFAULT_ATTESTATIONS ?? null } : {}) }) + '\\n');
-const file = process.env.FAKE_DOCKER_OBJECTS;
-const state = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-if (argv[0] === 'build') {
-  const stop = (message) => { process.stderr.write('fake docker: ' + message + '\\n'); process.exit(1); };
-  if (argv.length !== 5 || argv[1] !== '-q' || argv[2] !== '-f') stop('unsupported build: ' + argv.join(' '));
-  const [, , , given, context] = argv;
-  let text;
-  try { text = readFileSync(given === '-' ? 0 : given, 'utf8'); } catch (error) { stop('cannot read the Dockerfile ' + given + ': ' + error.code); }
-  let folder = false;
-  try { folder = statSync(context).isDirectory(); } catch { /* no such context */ }
-  if (!folder) stop('the build context ' + context + ' is no folder');
-  // The package folder: the one that holds environment/.
-  const holder = path.resolve(given === '-' ? context : path.dirname(given));
-  const owner = path.basename(path.basename(holder) === 'environment' ? path.dirname(holder) : holder);
-  const images = state.images && typeof state.images === 'object' ? state.images : {};
-  const forced = images[owner] ?? images['*'] ?? null;
-  if (Number.isInteger(state.build_wait_ms) && state.build_wait_ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.build_wait_ms);
-  if (forced === 'fail') stop('the build of ' + owner + ' failed');
-  if (forced === 'varies') { process.stdout.write('sha256:' + randomBytes(32).toString('hex') + '\\n'); process.exit(0); }
-  if (typeof forced === 'string') { process.stdout.write(forced + '\\n'); process.exit(0); }
-  const hash = createHash('sha256').update(text);
-  const root = path.resolve(context);
-  const slashed = (file) => path.relative(root, file).split(path.sep).join('/');
-  const add = (file) => hash.update('\\0' + slashed(file) + '\\0').update(readFileSync(file));
-  const walk = (directory, top) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (top && ['.genesis', '.git'].includes(entry.name)) continue;
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) walk(entryPath, false);
-      else if (entry.isFile()) add(entryPath);
-    }
-  };
-  // The instructions, each on one line: a backslash at the end of a line
-  // carries it on, and a comment line is none.
-  const instructions = text.replace(/\\\\[ \\t]*\\r?\\n/g, ' ').split(/\\r?\\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
-  for (const line of instructions) {
-    const found = /^(?:COPY|ADD)\\s+(.*)$/i.exec(line);
-    if (!found) continue;
-    let words;
-    let said = found[1].trim();
-    const flags = [];
-    for (let flag = /^(--\\S+)\\s+/.exec(said); flag; flag = /^(--\\S+)\\s+/.exec(said)) { flags.push(flag[1]); said = said.slice(flag[0].length); }
-    // Another stage or image is copied from, not the context.
-    if (flags.some((flag) => flag.startsWith('--from='))) continue;
-    try { words = said.startsWith('[') ? JSON.parse(said) : said.split(/\\s+/); } catch { words = []; }
-    // The last word is where the files go in the image.
-    for (const source of words.slice(0, -1)) {
-      if (typeof source !== 'string' || /^[a-z][a-z0-9+.-]*:\\/\\//i.test(source)) continue;
-      const file = path.resolve(root, './' + source);
-      const inside = path.relative(root, file);
-      if (inside === '..' || inside.startsWith('..' + path.sep) || path.isAbsolute(inside)) continue;
-      let stat = null;
-      try { stat = statSync(file); } catch { /* no such source */ }
-      if (stat?.isDirectory()) walk(file, file === root);
-      else if (stat?.isFile()) add(file);
-    }
-  }
-  process.stdout.write('sha256:' + hash.digest('hex') + '\\n');
-  process.exit(0);
-}
-const kinds = { ps: 'containers', network: 'networks', volume: 'volumes', rm: 'containers' };
-const kind = kinds[argv[0]];
-if (!kind) { process.stderr.write('fake docker: unsupported command: ' + argv.join(' ') + '\\n'); process.exit(1); }
-const objects = Array.isArray(state[kind]) ? state[kind] : [];
-const removing = argv[0] === 'rm' || argv[1] === 'rm';
-if (removing) {
-  const ids = argv.slice(argv[0] === 'rm' ? 1 : 2).filter((word) => !word.startsWith('-'));
-  const unknown = ids.filter((id) => !objects.some((entry) => entry.id === id));
-  state[kind] = objects.filter((entry) => !ids.includes(entry.id));
-  if (file) writeFileSync(file, JSON.stringify(state, null, 2) + '\\n');
-  if (unknown.length) { process.stderr.write('fake docker: no such object: ' + unknown.join(', ') + '\\n'); process.exit(1); }
-  process.stdout.write(ids.join('\\n') + (ids.length ? '\\n' : ''));
-  process.exit(0);
-}
-const filter = argv[argv.indexOf('--filter') + 1] ?? '';
-const label = 'label=com.docker.compose.project';
-const project = filter.startsWith(label + '=') ? filter.slice(label.length + 1) : null;
-const listed = objects.filter((entry) => entry.project && (project === null || entry.project === project));
-const lines = argv.includes('-q') ? listed.map((entry) => entry.id) : listed.map((entry) => entry.project);
-process.stdout.write(lines.join('\\n') + (lines.length ? '\\n' : ''));
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_DOCKER)} "$@"
 `;
 // An image ID for tools.dockerImages, the same for the same label.
 export const imageId = (label) => `sha256:${createHash('sha256').update(String(label)).digest('hex')}`;
@@ -249,6 +131,39 @@ const GIT_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_DIR', 'GIT_WO
 const GIT_SETTINGS = [['maintenance.auto', 'false'], ['gc.auto', '0']];
 const ENV_KEYS = ['GENESIS_EDD_HARBOR', 'GENESIS_EDD_PROGRESS', 'PATH', 'FAKE_HARBOR_LOG', 'FAKE_HARBOR_MEET', 'FAKE_DOCKER_DOWN', 'FAKE_DOCKER_NCPU', 'FAKE_DOCKER_OBJECTS', 'FAKE_DOCKER_LOG', ...GIT_KEYS];
 let active = null;
+
+// While a test holds the fake tools, a `docker` that this process starts
+// with spawnSync is answered here by fakeDocker, the function the command
+// runs, and no process is started: a test file makes hundreds of such calls,
+// and starting Node for each took most of their time. The result has pid 0.
+// A call the function cannot answer exactly as the command would starts the
+// command as before: one with a folder to start in, a shell, or output that
+// goes elsewhere than back to the caller, one that takes time (a build under
+// tools.dockerBuildWait, which the caller's timeout may end), and one whose
+// PATH does not begin with the fake's folder. A CLI or launcher that a test
+// starts is another process and runs the command.
+const PIPED = [undefined, null, 'pipe'];
+function answeredHere(command, args, options) {
+  if (!active || command !== 'docker' || !Array.isArray(args)) return false;
+  const { cwd, env = process.env, shell, stdio } = options ?? {};
+  if (cwd !== undefined || shell) return false;
+  if (String(env.PATH ?? '').split(path.delimiter)[0] !== path.dirname(active.dockerCommand)) return false;
+  if (stdio !== undefined && stdio !== 'pipe'
+    && !(Array.isArray(stdio) && stdio.length <= 3 && [...PIPED, 'ignore'].includes(stdio[0]) && PIPED.includes(stdio[1]) && PIPED.includes(stdio[2]))) return false;
+  return !fakeDockerWaits(args, env);
+}
+const startProcess = childProcess.spawnSync;
+childProcess.spawnSync = function spawnSync(...given) {
+  const [command, args, options] = given;
+  if (!answeredHere(command, args, options)) return startProcess.apply(this, given);
+  const { env = process.env, input, encoding } = options ?? {};
+  const stdin = () => (input === undefined || input === null ? '' : typeof input === 'string' ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength).toString('utf8'));
+  const answer = fakeDocker(args.map(String), { env, stdin });
+  const [stdout, stderr] = [answer.stdout, answer.stderr].map((text) => (encoding && encoding !== 'buffer' ? Buffer.from(text).toString(encoding) : Buffer.from(text)));
+  return { status: answer.status, signal: null, output: [null, stdout, stderr], pid: 0, stdout, stderr };
+};
+// Modules that import { spawnSync } get the function above.
+syncBuiltinESMExports();
 
 const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
 
@@ -291,6 +206,8 @@ const readLines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split
 //                          argument, what is set now
 //   tools.dockerBuildWait(ms) every build takes ms milliseconds more
 //   tools.dockerCalls()    every Docker call but `docker info`: [{ argv }]
+//   tools.dockerCommand    the fake `docker` on PATH by its full path; started by
+//                          that path it is always a process of its own
 //   tools.dockerBuilds()   only the `build` calls
 //   tools.harbor(false)    the Harbor command cannot be started until harbor(true)
 //   tools.progress(true)   runs report their progress on stderr until progress(false)
@@ -299,9 +216,8 @@ export function useFakeTools(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-tools-'));
   const bin = path.join(directory, 'bin');
   mkdirSync(bin);
-  const objectsScript = path.join(directory, 'docker-objects.mjs');
-  writeFileSync(objectsScript, DOCKER_OBJECTS);
-  writeFileSync(path.join(bin, 'docker'), dockerScript(objectsScript), { mode: 0o755 });
+  const dockerCommand = path.join(bin, 'docker');
+  writeFileSync(dockerCommand, dockerScript, { mode: 0o755 });
   const log = path.join(directory, 'harbor-calls.jsonl');
   const objects = path.join(directory, 'docker-objects.json');
   const dockerLog = path.join(directory, 'docker-calls.jsonl');
@@ -330,7 +246,7 @@ export function useFakeTools(t) {
   // What the fake Docker holds: its compose objects, and what its builds answer.
   const dockerState = () => (existsSync(objects) ? readJSON(objects) : {});
   const tools = {
-    directory, log, calls, gitConfig,
+    directory, log, calls, gitConfig, dockerCommand,
     runs: () => calls().filter((call) => call.argv[0] === 'run'),
     docker(running) {
       if (running) delete process.env.FAKE_DOCKER_DOWN;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -261,6 +261,97 @@ test('the fake Docker answers a build with an image ID that follows the Dockerfi
   assert.deepEqual(tools.dockerCalls().at(-1).argv, ['image', 'inspect', first]);
   tools.docker(false);
   assert.equal(build(FAILURE).status, 1);
+});
+
+test('the fake Docker answers a call of this process without starting a process, and gives what the command on PATH gives', (t) => {
+  const { repo, tools, root } = readyProject(t);
+  const environment = path.join(root, 'evals', FAILURE, 'environment');
+  const dockerfile = path.join(environment, 'Dockerfile');
+  const build = ['build', '-q', '-f', dockerfile, environment];
+  const label = 'label=com.docker.compose.project';
+  const held = { containers: [{ id: 'c-1', project: 'p' }, { id: 'c-2', project: 'q' }], networks: [{ id: 'n-1', project: 'p' }], volumes: [{ id: 'v-1', project: 'q' }] };
+  const withEnv = (more) => ({ env: { ...process.env, ...more } });
+  // One call, as `docker` or by the full path of the command: whether a
+  // process was started for it, and its answer, which is what came back, what
+  // the fake logged and what it holds afterwards.
+  const call = (command, argv, { images = {}, ...options } = {}) => {
+    tools.dockerObjects(held);
+    tools.dockerImages(images);
+    const logged = tools.dockerCalls().length;
+    const { pid, status, signal, stdout, stderr, output, error } = spawnSync(command, argv, { encoding: 'utf8', ...options });
+    return { started: pid > 0, answer: { status, signal, stdout, stderr, output, error: error?.code ?? null, logged: tools.dockerCalls().slice(logged), holds: tools.dockerObjects() } };
+  };
+  const calls = [
+    [['info']],
+    [['info', '--format', '{{.ServerVersion}} {{.NCPU}}'], withEnv({ FAKE_DOCKER_NCPU: '6' })],
+    [['info'], withEnv({ FAKE_DOCKER_NCPU: '' })],
+    [['info'], withEnv({ FAKE_DOCKER_DOWN: '1' })],
+    [build, withEnv({ FAKE_DOCKER_DOWN: '1' })],
+    [build],
+    // As the CLI makes it.
+    [build, { stdio: ['ignore', 'pipe', 'pipe'], ...withEnv({ BUILDX_NO_DEFAULT_ATTESTATIONS: '1' }) }],
+    [['build', '-q', '-f', dockerfile, repo]],
+    [['build', '-q', '-f', '-', repo], { input: 'FROM alpine:3.21\nCOPY app /srv/app\n' }],
+    [['build', '-q', '-f', '-', repo], { input: Buffer.from('FROM alpine:3.21\nCOPY . /srv\n') }],
+    [['build', '-q', '-f', '-', environment]],
+    [['build', '-q', '-f', path.join(environment, 'none'), environment]],
+    [['build', '-q', '-f', dockerfile, path.join(repo, 'none')]],
+    [['build', '-t', 'name', environment]],
+    [build, { images: { [FAILURE]: imageId('held') } }],
+    [build, { images: { '*': 'fail' } }],
+    [['ps', '-a', '--filter', label, '--format', '{{.Label "com.docker.compose.project"}}']],
+    [['network', 'ls', '--filter', label, '--format', '{{.Label "com.docker.compose.project"}}']],
+    [['volume', 'ls', '-q', '--filter', `${label}=q`]],
+    [['ps', '-a', '-q', '--filter', `${label}=p`]],
+    [['rm', '-f', 'c-1']],
+    [['rm', '-f', 'c-1', 'c-9']],
+    [['network', 'rm', 'n-1']],
+    [['volume', 'rm', 'v-9']],
+    [['image', 'inspect', imageId('held')]],
+  ];
+  const answers = [];
+  for (const [argv, options] of calls) {
+    const here = call('docker', argv, options);
+    const there = call(tools.dockerCommand, argv, options);
+    assert.deepEqual([here.started, there.started], [false, true], argv.join(' '));
+    assert.deepEqual(here.answer, there.answer, argv.join(' '));
+    answers.push(here.answer);
+  }
+  // The calls were of every kind: answered and refused, with and without
+  // output, logged and not, and some removed objects.
+  assert.deepEqual([0, 1].map((status) => answers.filter((answer) => answer.status === status).length), [16, 9]);
+  assert.ok(answers.every((answer) => (answer.status === 0) === (answer.stderr === '') && answer.signal === null && answer.error === null));
+  assert.equal(answers.filter((answer) => /^sha256:[0-9a-f]{64}\n$/.test(answer.stdout)).length, 7);
+  assert.equal(new Set(answers.map((answer) => answer.stdout)).size, 14);
+  assert.deepEqual(answers.filter((answer) => !answer.logged.length).map((answer) => answer.stdout || answer.stderr),
+    ['27.0.0-fake 1\n', '27.0.0-fake 6\n', '27.0.0-fake \n', 'Cannot connect to the Docker daemon (fake)\n', 'Cannot connect to the Docker daemon (fake)\n']);
+  assert.equal(answers.filter((answer) => JSON.stringify(answer.holds) !== JSON.stringify(held)).length, 3);
+  // Without an encoding the output is bytes, and a build that varies gives
+  // an image ID either way.
+  const [bytesHere, bytesThere] = ['docker', tools.dockerCommand].map((command) => spawnSync(command, ['info']));
+  assert.deepEqual([bytesHere.pid, bytesHere.stdout, bytesHere.stderr, bytesHere.output], [0, bytesThere.stdout, bytesThere.stderr, bytesThere.output]);
+  assert.ok(Buffer.isBuffer(bytesHere.stdout) && Buffer.isBuffer(bytesHere.stderr));
+  tools.dockerImages({ '*': 'varies' });
+  for (const command of ['docker', tools.dockerCommand]) assert.match(spawnSync(command, build, { encoding: 'utf8' }).stdout, /^sha256:[0-9a-f]{64}\n$/);
+  tools.dockerImages({});
+  // A call this process cannot answer as the command would starts the
+  // command: one with a folder to start in, one whose output does not come
+  // back, one whose PATH begins elsewhere, and a build that takes time, which
+  // its caller's timeout ends.
+  const docker = (argv, options) => spawnSync('docker', argv, { encoding: 'utf8', ...options });
+  assert.deepEqual([docker(['info']).pid, docker(build).pid], [0, 0]);
+  assert.ok(docker(['info'], { cwd: repo }).pid > 0);
+  const silent = docker(['info'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  assert.deepEqual([silent.pid > 0, silent.status, silent.stdout], [true, 0, null]);
+  const empty = path.join(tools.directory, 'empty');
+  mkdirSync(empty);
+  const behind = docker(['info'], withEnv({ PATH: [empty, process.env.PATH].join(path.delimiter) }));
+  assert.deepEqual([behind.pid > 0, behind.stdout], [true, '27.0.0-fake 1\n']);
+  tools.dockerBuildWait(2000);
+  const late = docker(build, { timeout: 100 });
+  assert.deepEqual([late.pid > 0, late.status, late.error?.code], [true, null, 'ETIMEDOUT']);
+  tools.dockerBuildWait(0);
+  assert.equal(docker(build).pid, 0);
 });
 
 test('readyProject gives packages the documented layout when asked: images built from the project, which follow the folders they copy', (t) => {
