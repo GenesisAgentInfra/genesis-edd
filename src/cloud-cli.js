@@ -1,3 +1,4 @@
+import { pythonCommand, spawnPython } from './python.js';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -17,7 +18,7 @@ const json = (file) => {
 };
 
 function login(url) {
-  const result = spawnSync('python3', ['-I', client, '--cloud-login', url ?? ''], {
+  const result = spawnPython(['-I', client, '--cloud-login', url ?? ''], {
     cwd: process.cwd(), stdio: 'inherit', timeout: 20 * 60_000,
   });
   if (result.error?.code === 'ENOENT') throw cloudBlocked('python_missing');
@@ -41,7 +42,7 @@ export function cloudMain(argv) {
   if (['login', 'status', 'logout'].includes(action)) {
     const { values } = parseArgs({ args: argv.slice(1), options: action === 'login' ? { url: text } : {}, strict: true });
     if (action === 'login') return login(values.url);
-    return call(['python3', '-I', client, action === 'status' ? '--cloud-status' : '--cloud-logout'], process.cwd());
+    return call([...pythonCommand(), '-I', client, action === 'status' ? '--cloud-status' : '--cloud-logout'], process.cwd());
   }
   if (!['pack', 'submit', 'resume'].includes(action)) throw new Error('cloud takes login, status, logout, pack, submit or resume.');
   const { values } = parseArgs({ args: argv.slice(1), options: { repo: text, ...(action === 'pack'
@@ -91,5 +92,5 @@ export function cloudMain(argv) {
   if (action === 'submit' && (!/^[a-f0-9]{64}$/.test(values['approve-sha256'] ?? '') || values['approve-sha256'] !== manifest.input_sha256)) {
     throw cloudBlocked('upload_not_authorized');
   }
-  return call(['python3', '-I', client, `--${action}-packed`, state, JSON.stringify(manifest)], repo);
+  return call([...pythonCommand(), '-I', client, `--${action}-packed`, state, JSON.stringify(manifest)], repo);
 }

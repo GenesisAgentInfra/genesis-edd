@@ -1,5 +1,6 @@
 """Immutable local replay cache. Only explicit capture and fetch perform network I/O."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,11 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+
+# Resolve siblings from the installed client, never from the project or PYTHONPATH.
+_file_spec = importlib.util.spec_from_file_location('cloud_files', HERE/'cloud_files.py')
+files = importlib.util.module_from_spec(_file_spec)
+_file_spec.loader.exec_module(files)
 sys.path.insert(0, str(HERE.parent/'skills/write-eval/scripts'))
 from web_capture import capture, validate, encode, read_public, MAX_BYTES, _origin, _path
 
@@ -32,9 +38,8 @@ def unique(pairs):
 
 
 def read(file, limit):
-    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(fd)
+    with files.read_file(file) as stream:
+        info = os.fstat(stream.fileno())
         need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit, 'Expected a bounded regular file.')
         raw = stream.read(limit + 1)
         need(len(raw) == info.st_size, 'Replay file changed while being read.')
@@ -47,14 +52,16 @@ def load(raw):
 
 def create(file, data):
     """Publish complete bytes without clobbering an existing file or following a link."""
-    with tempfile.NamedTemporaryFile(dir=file.parent, delete=False) as stage:
-        temp = Path(stage.name)
-        try:
+    stage = tempfile.NamedTemporaryFile(dir=file.parent, delete=False)
+    temp = Path(stage.name)
+    try:
+        with stage:
             stage.write(data)
             stage.flush()
-            os.link(temp, file)
-        finally:
-            temp.unlink(missing_ok=True)
+            os.fsync(stage.fileno())
+        os.link(temp, file)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def review(value, digest=None, origin=None):
@@ -111,7 +118,7 @@ def run(args):
             _path(target)
         if not os.path.lexists(folder):
             return dict(origin=args['origin'], snapshots=[], invalid_entries=0)
-    need(not folder.is_symlink() and folder.is_dir(), 'Replay cache missing. Capture or fetch an approved snapshot first.')
+    need(not files.linked(folder) and folder.is_dir(), 'Replay cache missing. Capture or fetch an approved snapshot first.')
     origin = args.get('origin')
     digest = args.get('digest')
     if action == 'capture':

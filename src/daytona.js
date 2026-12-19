@@ -49,7 +49,8 @@ function copyInput(tree, destination, file) {
 // Portable application inputs only. Also used by local runtime verification:
 // don't hand a real checkout, ignored files or EDD artifacts to install scripts.
 export function stageApplication(tree, destination, filters, files = sourceFiles(tree)) {
-  for (const file of files) {
+  for (const input of files) {
+    const file = input.split(path.sep).join('/');
     if (isGenerated(file) || privatePath(file)) continue;
     if (filters.every((filter) => filter.ignores(file))) continue;
     if (existsSync(path.join(tree, file))) copyInput(tree, destination, file);

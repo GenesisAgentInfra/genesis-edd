@@ -1,3 +1,4 @@
+import { pythonCommand, spawnPython } from './python.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { eventProblem } from './external-events.js';
 import { eventProblem as scheduledEventProblem } from './standin.js';
@@ -5,7 +6,6 @@ import { composeText } from './compose.js';
 import { modelStub } from './model-stub.js';
 import { validModelAlias } from './runtime-contract.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'yaml';
@@ -122,31 +122,26 @@ function checkHosted(kit, names, environment, slackRecordReplies) {
 
 export const hostedService = (name) => usesHostedProvider(name);
 
-function access() {
-  const url = process.env.GENESIS_EDD_RUNNER_URL;
-  const ticket = process.env.GENESIS_EDD_RUNNER_TOKEN;
-  if (url || ticket) return { url, ticket };
-  const config = path.join(os.homedir(), '.config/genesis-edd/runner.json');
+function runnerStatus() {
+  // Only the Python client reads the stored ticket, including Windows DPAPI.
+  const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--cloud-status'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 4096 });
   try {
-    const info = lstatSync(config);
-    if (!info.isFile() || (info.mode & 0o077) || info.uid !== process.getuid()) return {};
-    return JSON.parse(readFileSync(config, 'utf8'));
-  } catch { return {}; }
+    const { url, status } = JSON.parse(result.stdout);
+    const origin = new URL(url);
+    if (result.status === 0 && origin.protocol === 'https:' && url === origin.origin) return status;
+  } catch { /* report configuration without echoing credentials */ }
+  return 'not_authenticated';
 }
 
 export function runnerTools() {
   const gaps = [];
-  const { url, ticket } = access() ?? {};
-  let valid = false;
-  try {
-    const origin = new URL(url);
-    valid = origin.protocol === 'https:' && url === origin.origin;
-  } catch { /* report configuration without echoing credentials */ }
-  if (!valid || typeof ticket !== 'string' || !ticket.trim()) {
+  const status = runnerStatus();
+  if (!['expired', 'authenticated'].includes(status)) {
     gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
       message: 'Sign in to Genesis Cloud with `edd cloud login` before running a hosted check or eval.' });
   }
-  if (!gaps.length && /^\d{10}\./.test(ticket) && Number(ticket.slice(0, 10)) * 1000 <= Date.now()) {
+  if (status === 'expired') {
     gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
       message: 'Your Genesis Cloud session has expired. Sign in again with `edd cloud login`.' });
   }
@@ -314,7 +309,7 @@ export function hostedCall(item, target, logs, options, steps) {
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     ...(args.proof ? { proof: args.proof } : {}),
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,
-    command: ['python3','-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args),
+    command: [...pythonCommand(),'-I',path.join(ROOT,'src/hosted_client.py'),item.directory,options.harness,logs,String(attempts),JSON.stringify(args),
       ...(access ? [JSON.stringify({ source: access.source, repo: options.modelRepo, node: process.execPath })] : [])],
     env: {}, unset: options.withheld ?? [] };
 }
@@ -330,7 +325,7 @@ export function cloudJobCall(item, target, logs, options = {}, steps = 1) {
 
 export function cloudPackageCall(task, kit, output, options = {}) {
   const cloud = cloudJobOptions(options.cloud, Object.keys(options.services ?? {}));
-  return ['python3', '-I', path.join(ROOT, 'src/hosted_client.py'), '--pack', task, kit, output,
+  return [...pythonCommand(), '-I', path.join(ROOT, 'src/hosted_client.py'), '--pack', task, kit, output,
     JSON.stringify({ desktop: false, ...options, cloud, ...proofOptions(options, cloud) })];
 }
 
@@ -340,6 +335,6 @@ export function cloudResumeCall(stateDirectory, identity, { upload_authorized = 
   const cloud = cloudJobOptions({ ...identity, upload_authorized });
   if (!/^[a-f0-9]{32}$/.test(identity?.job ?? '')) throw cloudBlocked('receipt_identity_invalid');
   if (!/^[a-f0-9]{64}$/.test(identity?.input_sha256 ?? '')) throw cloudBlocked('input_identity_invalid');
-  return ['python3', '-I', path.join(ROOT, 'src/hosted_client.py'), '--resume', stateDirectory,
+  return [...pythonCommand(), '-I', path.join(ROOT, 'src/hosted_client.py'), '--resume', stateDirectory,
     JSON.stringify({ ...cloud, job: identity.job, input_sha256: identity.input_sha256 })];
 }

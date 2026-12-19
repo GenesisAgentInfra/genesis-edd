@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { exportSpec, newSpec } from '../src/spec.js';
 import { initProject, projectRoot, ROOT } from '../src/project.js';
@@ -64,17 +64,10 @@ test('local compatibility is explicit and never a silent Cloud fallback', async 
 // the CLI; default Cloud readiness must never be satisfied by Docker fixtures.
 function cloudProof({ repo, name, tools }) {
   const dir = tools.directory;
-  const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
-  writeFileSync(path.join(dir, 'python3'), `#!/bin/sh
-if [ "$1" = -I ] && [ "$2" = "${path.join(ROOT, 'src/hosted_client.py')}" ]; then
-  shift
-  exec "${python}" -I -B "${path.join(ROOT, 'tests/helpers/package-proof-runner.py')}" "$@"
-fi
-exec "${python}" "$@"
-`, { mode: 0o755 });
-  const proof = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), 'eval', 'check', name, '--repo', repo,
+  const preload = new URL('./helpers/hosted-cli.mjs', import.meta.url).href;
+  const proof = spawnSync(process.execPath, ['--import', preload, path.join(ROOT, 'bin/genesis-edd.js'), 'eval', 'check', name, '--repo', repo,
     '--env', 'instabox', '--authorize-upload', '--full'], { encoding: 'utf8', env: { ...process.env,
-      PATH: dir + path.delimiter + process.env.PATH, GENESIS_EDD_RUNNER_URL: 'https://synthetic.invalid',
+      GENESIS_EDD_RUNNER_URL: 'https://synthetic.invalid',
       GENESIS_EDD_RUNNER_TOKEN: 'NEVER_SEND', PACKAGE_TEST_TRACE: path.join(dir, 'sent'), PACKAGE_TEST_MODE: 'ok' } });
   assert.equal(proof.status, 0, proof.stderr + proof.stdout);
   assert.equal(JSON.parse(proof.stdout).provider, 'instabox');

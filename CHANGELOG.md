@@ -3,6 +3,18 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.23.0
+
+- Run the Cloud client from native Windows PowerShell with Git, Node.js
+  22.20+ and Python 3.10+. Cloud tasks still run on Linux. No local WSL,
+  Bash, Docker or Harbor is required for the Cloud path.
+- Windows protects Cloud sign-ins with the current user's DPAPI and file
+  permissions. Run `genesis-edd cloud login` once in PowerShell, even if
+  you already signed in under WSL. Check with `genesis-edd cloud status`.
+- For model-backed runs on Windows use `--model-source environment`.
+  The Windows client does not save model keys. Update the plugin and run
+  `init` to refresh installed project skills.
+
 ## 0.22.0
 
 - Use a [scenario set](skills/write-eval/references/commands.md) to check

@@ -39,6 +39,8 @@ Genesis EDD 是一个开源的**规格驱动开发**（spec-driven development�
 
 需要 Node.js 22.20.0 或更高版本。
 
+**Windows（Cloud 客户端）：** 在 PowerShell 中确认能调用 Git、Node.js 和 Python 3.10+（`python`、`python3` 或 `py -3`）。选择 `--env instabox` 在云端运行 Linux 任务，本机无需安装 WSL、Bash、Docker 或 Harbor。在同一个 Windows 用户下执行 `genesis-edd cloud login`，再用 `genesis-edd cloud status` 检查。Windows 用当前用户的 DPAPI 加密 Cloud 登录凭证，不会沿用 WSL 的登录状态。需要调用模型时使用 `--model-source environment`，本版本不在 Windows 上持久化模型密钥。
+
 在 Claude Code 的会话里输入下面两行，然后新开一个会话。
 
 ```text

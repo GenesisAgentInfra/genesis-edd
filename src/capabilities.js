@@ -1,7 +1,7 @@
+import { spawnPython } from './python.js';
 // Only service metadata crosses the discovery boundary. The CLI never sends
 // the case, kit, names or seed to a provider to decide whether a plan fits.
 import { cliInputPlan } from './input-bindings.js';
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT, readJSON } from './project.js';
@@ -36,7 +36,7 @@ export const checkServiceBindings = bindingDrift;
 
 function fetchCloudCatalog() {
   if (runnerTools().gaps.length) return { status: 'unconfigured' };
-  const r = spawnSync('python3', ['-I', '-B', path.join(ROOT,'src/hosted_client.py'), '--catalog'], {
+  const r = spawnPython(['-I', '-B', path.join(ROOT,'src/hosted_client.py'), '--catalog'], {
     // Allow one bounded retry for a transient catalog GET, never a job POST.
     encoding: 'utf8', timeout: 12_000, maxBuffer: 1 << 20, stdio: ['ignore', 'pipe', 'ignore'],
   });

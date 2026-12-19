@@ -1,6 +1,6 @@
+import { spawnPython } from './python.js';
 // Public request examples exercise the initial world in memory. They are never
 // candidate evidence, never make network calls and never execute project code.
-import { spawnSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,7 +69,7 @@ function probeSources(job) {
     writeFileSync(file, JSON.stringify(job), { mode: 0o600 });
     input = openSync(file, 'r');
     if (process.platform !== 'win32') unlinkSync(file);
-    return spawnSync('python3', ['-I', '-B', '-c', probe, path.join(ROOT, 'skills/write-eval/assets')], {
+    return spawnPython(['-I', '-B', '-c', probe, path.join(ROOT, 'skills/write-eval/assets')], {
       stdio: [input, 'pipe', 'pipe'], encoding: 'utf8', timeout: 10000,
     });
   } finally {

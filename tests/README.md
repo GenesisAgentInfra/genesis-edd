@@ -8,6 +8,15 @@ Cloud checkout to also compare its public catalog vectors, protocol fixture,
 validators and ledger with the client;
 the optional comparison never starts a server or invokes a Cloud provider.
 
+Run `node --test tests/windows-cloud.test.js tests/hosted-job.test.js` in native
+PowerShell after `npm ci --ignore-scripts`. The Windows job in
+`.github/workflows/test.yml` also selects the portable Prepare, Verify,
+Evaluate-only and Twin-only tests. The host tests use temporary profiles,
+synthetic credentials and an offline transport. They exercise real file locks,
+interrupted writes, login expiry and a baseline followed by failing and passing
+head runs. Only native Windows exercises DPAPI and Windows ACLs; nothing here
+proves a live GitHub sign-in or a hosted VM run.
+
 `install-smoke.test.js`, `workflow-intent.test.js`, `evaluate-only.test.js`
 and `twin-only.test.js` exercise installed launchers and independent entry
 points. `hosted-mixed.test.js` checks portable service placement and baseline

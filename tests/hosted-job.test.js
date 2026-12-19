@@ -6,10 +6,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { pythonCommand, pythonEnvironment } from '../src/python.js';
+
 import { cloudJobCall, cloudPackageCall, cloudResumeCall, hostedCall } from '../src/instabox.js';
 import { cloudJobOptions, cloudJobHeaders, cloudServiceBindings, inspectCloudResult, validateCloudReceipt } from '../src/hosted-job.js';
 import { cloudVerificationStatus, verificationStatus } from '../src/runtime-receipt.js';
 
+const [python, ...flags] = pythonCommand();
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/cloud-job-protocol-v1.json', import.meta.url), 'utf8'));
 const bindings = JSON.parse(fixture.request.headers['X-Genesis-Service-Bindings']);
 const options = (mode = 'eval') => ({ mode, source: 'cloud', runtime: 'instabox', service_bindings: bindings, upload_authorized: true });
@@ -38,7 +42,7 @@ with tarfile.open(fileobj=output, mode='w:gz') as archive:
         member.size = len(data)
         archive.addfile(member, io.BytesIO(data))
 sys.stdout.buffer.write(output.getvalue())`;
-  const data = execFileSync('python3', ['-I', '-B', '-c', script],
+  const data = execFileSync(python, [...flags, '-I', '-B', '-c', script],
     { input: Buffer.concat([vmRaw, Buffer.from('\n'), payload]) });
   const receipt = { ...expected, stage: 'complete', audit: { ...expected, result_sha256: checksum(data),
     vm_receipt_sha256: checksum(vmRaw), receipt_path: 'instabox.json', machine_deleted: true, cleanup_verified: true,
@@ -248,18 +252,18 @@ test('cloud-only packaging uses no Docker/Harbor and strips transport consent fr
   writeFileSync(path.join(task, 'task.toml'), 'version = "1.0"\n');
   writeFileSync(path.join(kit, 'adapter.py'), 'print("synthetic")\n');
   const [command, ...args] = cloudPackageCall(task, kit, output, { cloud: options('verify'), services: { gitlab: '127.0.0.2' } });
-  const result = JSON.parse(execFileSync(command, args, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } }));
+  const result = JSON.parse(execFileSync(command, args, { encoding: 'utf8', env: process.platform === 'win32' ? pythonEnvironment() : { PATH: '/usr/bin:/bin' } }));
   assert.equal(result.input_sha256, createHash('sha256').update(readFileSync(output)).digest('hex'));
   assert.ok(result.bytes > 0);
 });
 
 test('Python transport and persisted recovery use offline synthetic responses only', () => {
-  execFileSync('python3', ['-I', '-B', 'tests/hosted_job_synthetic.py'], { stdio: 'pipe' });
+  execFileSync(python, [...flags, '-I', '-B', 'tests/hosted_job_synthetic.py'], { stdio: 'pipe' });
 });
 
 test('Client and Runner modules agree on synthetic packages, proofs, recovery and tombstones',
   { skip: process.env.GENESIS_EDD_SYNTHETIC_CLOUD_ROOT ? false : 'Separate Cloud checkout was not supplied for this optional cross-repository test.' }, () => {
-    execFileSync('python3', ['-I', '-B', 'tests/hosted_cloud_cross.py', process.env.GENESIS_EDD_SYNTHETIC_CLOUD_ROOT], { stdio: 'pipe' });
+    execFileSync(python, [...flags, '-I', '-B', 'tests/hosted_cloud_cross.py', process.env.GENESIS_EDD_SYNTHETIC_CLOUD_ROOT], { stdio: 'pipe' });
   });
 
 test('Cloud CLI packs all modes offline and refuses changed or unapproved upload bytes', (t) => {
@@ -269,7 +273,7 @@ test('Cloud CLI packs all modes offline and refuses changed or unapproved upload
   writeFileSync(path.join(repo, 'task', 'task.toml'), 'version = "1.0"');
   writeFileSync(path.join(repo, 'kit', 'adapter.py'), '# synthetic');
   const run = (...args) => {
-    const result = spawnSync(process.execPath, [new URL('../bin/genesis-edd.js', import.meta.url).pathname,
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/genesis-edd.js', import.meta.url)),
       'cloud', ...args, '--repo', repo], { encoding: 'utf8' });
     return JSON.parse(result.stdout || result.stderr);
   };
