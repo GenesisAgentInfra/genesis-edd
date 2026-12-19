@@ -46,8 +46,9 @@ to Prepare for a reviewed refresh; do not patch generated Compose or the app.
 The optional `agent/model-usage.json` is aggregate diagnostic evidence only.
 No live credentials are needed for a stub. For a live model, ask in the user's language **before writing**
 which provider and route it uses and how long to retain the key locally.
-Use the host's choice control and wait. Offer **this run only**, **1 hour**,
-**24 hours**, **until I remove it**, an existing setup, or defer. Reuse a clear
+Use the host's choice control and wait. Recommend **this run only** via
+`--model-source prompt` or offer existing access or deferral. Offer saved
+keys only for official routes on macOS or Linux (1 hour, 24 hours, until removed). Reuse a clear
 answer for this project. The same advisory in the initial design brief is a
 reminder, so ask only once. Explain that only an approved cloud attempt receives
 temporary model access. Saving a key does not choose the backend or approve billing.
@@ -56,8 +57,9 @@ Use the [local setup instructions](../run-eval/references/runs.md#model-access).
 Keep saved keys project-specific by default. For users who explicitly want
 local reuse across test projects, offer a separate shared keychain entry.
 Never migrate a project key or select a shared key based on project files.
-Have the user enter secrets in their own terminal or secret manager. Never ask
-for a raw key in chat. Keep keys out of fixtures, Compose, prompts, the kit and
+For a one-run key, have run-eval start and track the approved run. The user
+enters the key in one local masked dialog, not chat or a shell command. Do
+not ask for a dollar estimate: approve scope and possible provider charges. Keep keys out of fixtures, Compose, prompts, the kit and
 reviewer briefs. Carry only provider and source into the handoff. The hosted
 gateway sets standard SDK variables on the staged copy. Preserve the real model,
 route and entry point. Never switch a custom endpoint to an official provider.

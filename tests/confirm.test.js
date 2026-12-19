@@ -24,10 +24,10 @@ const EXPECT = { [`${FAILURE}/c1`]: 'fail', [`${SUCCESS}/c1`]: 'pass', [`${SUCCE
 // What eval review's estimate leaves out, as run_plan.not_counted names it.
 const NOT_COUNTED = [
   'the reviewer\'s passes in eval review and in the final review, which run in your coding agent',
-  'model calls, which fixtures do not make; the baseline shows their cost',
+  'provider charges; fixtures make no model calls and a baseline may not report cost',
 ];
 // Where a cost in a run plan comes from, as run_plan.cost_basis says it.
-const COST_BASIS = 'Genesis EDD has a cost only when the agent adapter reports one for an attempt (cost_usd): a run then shows it, and otherwise the tokens the adapter reports, if any, and no cost. This estimate never holds a cost, whatever a run reported: its cost_usd is null.';
+const COST_BASIS = 'Approve cases and attempts, not a guessed dollar amount. One attempt can make multiple model calls. No USD estimate: missing cost_usd is unknown, not zero. Optional --max-cost is a Loop stop after runs on adapter-reported cost only. It can overshoot and excludes a separate baseline and the coding agent. Use the provider for a hard spending cap.';
 
 const codes = (gaps) => (gaps ?? []).map((entry) => entry.code);
 const refusedWith = (code) => (error) => {

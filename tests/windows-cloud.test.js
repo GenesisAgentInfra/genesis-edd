@@ -1,12 +1,14 @@
 // Portable tests run on both CI hosts. Never use the current user's profile.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
+import childProcess, { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AFTER, BEFORE, CHANGE, confirmChecks, expectationsOf, readyProject, setResults, startLoop, writeExpectations } from './helpers/edd.js';
-import { offlinePool } from './helpers/hosted-pool.js';
+import { offlinePool, offlineSpawn } from './helpers/hosted-pool.js';
 import { checkEval, startRun } from '../src/run.js';
 import { inspectModel, requireModelSource } from '../src/model-plan.js';
 import { ROOT } from '../src/project.js';
@@ -166,4 +168,111 @@ test('Spec export, Cloud Check and a fail-to-pass implementation loop without lo
   assert.equal(head.compare.holds, 3);
   assert.equal(head.compare.unverified, 0);
   assert.equal(head.base_run, baseline.run_id);
+});
+
+test('Cloud model approval, cancellation, private pipe, paused baseline and manifest-free reconciliation', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project', parent: root(t) });
+  const { repo, tools } = project;
+  const vars = { GENESIS_EDD_RUNNER_URL: 'https://synthetic.invalid', GENESIS_EDD_RUNNER_TOKEN: 'NEVER_SEND',
+    PACKAGE_TEST_TRACE: path.join(tools.directory, 'trace'), PACKAGE_TEST_MODE: 'application', OPENAI_API_KEY: 'IGNORED' };
+  for (const [name, value] of Object.entries(vars)) {
+    const previous = process.env[name];
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+    process.env[name] = value;
+  }
+  // Copy the real pool beside a transport stub. The production pool only
+  // accepts its own sibling client as the recipient for prompted input.
+  const dir = realpathSync(root(t));
+  const pool = path.join(ROOT, 'src/pool.mjs');
+  const testPool = path.join(dir, 'pool.mjs');
+  const stub = path.join(dir, 'hosted_client.py');
+  writeFileSync(testPool, readFileSync(pool));
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 3072 });
+  const publicOffer = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const adapter = path.join(ROOT, 'tests/helpers/package-proof-runner.py');
+  writeFileSync(stub, `import json,os,sys,pathlib,runpy
+if os.getenv('PACKAGE_TEST_MODE') == 'application-model':
+    sys.argv.insert(0, ${JSON.stringify(adapter)})
+    runpy.run_path(${JSON.stringify(adapter)})
+    sys.exit(0)
+assert sys.stdin.buffer.read() == b'FAKE-LOCAL-KEY'
+assert 'FAKE-LOCAL-KEY' not in str(sys.argv) and 'OPENAI_API_KEY' not in os.environ
+state = runpy.run_path(${JSON.stringify(client)})
+target = pathlib.Path(sys.argv[3])/'attempt-1'
+target.mkdir()
+state['save_cloud_state'](target/'job.json', dict(format='genesis.cloud-job/1',state='outcome_unknown',identity=dict(mode='eval', input_sha256='a'*64)))
+sys.exit(1)`);
+  const spawn = offlineSpawn('package-proof-runner.py');
+  const original = childProcess.spawnSync;
+  let dialogs = 0, submissions = 0, cancel = true, temp;
+  const mock = t.mock.method(childProcess, 'spawnSync', (program, args, opts) => {
+    if (['powershell.exe', 'zenity', 'osascript'].includes(path.basename(program))) {
+      dialogs++;
+      assert.match(JSON.stringify([args, opts.input]), /relay.example/);
+      assert.equal(opts.env.OPENAI_API_KEY, undefined);
+      temp = Buffer.from('FAKE-LOCAL-KEY');
+      return { status: cancel ? 1 : 0, stdout: temp };
+    }
+    if (args[0] === pool && Buffer.isBuffer(opts.input)) {
+      const cut = opts.input.indexOf(0);
+      const plan = JSON.parse(opts.input.subarray(0, cut));
+      assert.equal(opts.input.subarray(cut + 1).toString(), 'FAKE-LOCAL-KEY');
+      assert.doesNotMatch(JSON.stringify(plan), /FAKE-LOCAL-KEY/);
+      for (const { command } of plan.children) {
+        assert.equal(command.at(-7), client);
+        command[command.length - 7] = stub;
+        submissions++;
+      }
+      return original(program, [testPool], { ...opts, env: { ...opts.env, SYNTHETIC_PUBLIC_KEY: publicOffer }, input: Buffer.concat([Buffer.from(JSON.stringify(plan)), opts.input.subarray(cut)]) });
+    }
+    return spawn(program, args, opts);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const cloud = { env: 'instabox', authorizeUpload: true, jobs: 1 };
+  const { plan } = checkEval(repo, CHANGE, { env: 'instabox', planUpload: true });
+  assert.equal(checkEval(repo, CHANGE, { ...cloud, approvedPlan: plan.digest }).passed, true);
+  confirmChecks(project);
+  const expect = writeExpectations(repo, expectationsOf(project.packages, BEFORE));
+  const request = { ...cloud, baseline: true, expect, modelSource: 'prompt', modelProvider: 'openai', modelBaseUrl: 'https://relay.example/v1' };
+  assert.throws(() => startRun(repo, CHANGE, request), error => {
+    const gap = error.gaps[0];
+    assert.equal(gap.code, 'cost_unapproved');
+    assert.ok(gap.cases > 1 && gap.total_attempts === gap.cases);
+    return true;
+  });
+  assert.equal(dialogs, 0);
+  const approved = { ...request, approvedBy: 'tester', ref: 'approved cases once' };
+  assert.throws(() => startRun(repo, CHANGE, approved), /No run started/);
+  assert.ok(temp.every(v => !v));
+  assert.equal(submissions, 0);
+  const runs = path.join(repo, '.genesis/edd', CHANGE, 'runs');
+  assert.equal(existsSync(path.join(runs, 'index.jsonl')), false);
+  cancel = false;
+  process.env.PACKAGE_TEST_MODE = 'application-model';
+  const trial = startRun(repo, CHANGE, { ...approved, trial: true, baseline: false, expect: undefined });
+  assert.equal(trial.execution_status, 'completed', JSON.stringify(trial.cloud_pause));
+  assert.equal(trial.cloud_pause, undefined);
+  assert.equal(dialogs, 2);
+  assert.ok(temp.every(v => !v));
+  assert.ok(submissions > 1 && submissions === trial.cases.length);
+  submissions = 0;
+  process.env.PACKAGE_TEST_MODE = 'application';
+  const failed = startRun(repo, CHANGE, approved);
+  assert.equal(dialogs, 3);
+  assert.equal(submissions, 1);
+  assert.ok(temp.every(v => !v));
+  assert.equal(failed.execution_status, 'error');
+  assert.equal(failed.is_baseline, false);
+  assert.equal(failed.cloud_pause.issues[0].reason, 'outcome_unknown');
+  assert.ok(failed.skipped.some(r => r.reason === 'cloud_paused'));
+  const record = path.join(runs, failed.run_id, 'run.json');
+  const before = readFileSync(record, 'utf8');
+  assert.doesNotMatch(before, /FAKE-LOCAL-KEY/);
+  const out = execFileSync(process.execPath, [cli, ...failed.cloud_pause.reconcile, '--repo', repo], { encoding: 'utf8' });
+  assert.doesNotMatch(out, /NEVER_SEND|FAKE-LOCAL-KEY|principal_sha256/);
+  const report = JSON.parse(out);
+  assert.equal(report.records[0].status, 'outcome_unknown');
+  assert.equal(report.records[1].status, 'not_started');
+  assert.equal(readFileSync(record, 'utf8'), before);
 });

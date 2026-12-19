@@ -375,6 +375,129 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(sum(method == 'POST' for method, _ in calls), 1)
                 self.assertEqual(sum(route.endswith('/result') for _, route in calls), int(mode != 'verify'))
 
+    def test_delayed_offer_then_one_handoff_even_after_restart(self):
+        self.target.mkdir()
+        digest = status()['input_sha256']
+        local = dict(source='prompt', node='node', repo='synthetic')
+        calls = []
+        def send(method, route, body=None, **kwargs):
+            self.assertEqual(route, '/v1/jobs/'+JOB+'/model-key')
+            calls.append(method)
+            if method == 'GET':
+                self.assertFalse((self.target/'model-key.json').exists())
+                return {} if len(calls) < 3 else dict(public_key='test', payload_sha256=digest)
+            self.assertNotIn(b'FAKE-INPUT', body)
+            self.assertEqual(client.read_cloud_state(self.target/'model-key.json')['state'], 'submitting')
+            return {'accepted': True}
+        with patch.object(client, 'request', side_effect=send), patch.object(client.subprocess, 'run') as wrap:
+            wrap.return_value.returncode = 0
+            wrap.return_value.stdout = b'a'*512
+            for want in (None, None, True, True):
+                self.assertIs(client.model_handoff(self.target, JOB, digest, 'openai', local, RUNNER, b'FAKE-INPUT'), want)
+            self.assertEqual(calls, ['GET', 'GET', 'GET', 'POST'])
+            self.assertEqual(wrap.call_count, 1)
+            self.assertNotIn('FAKE-INPUT', str(wrap.call_args.args))
+            self.assertTrue(wrap.call_args.kwargs['input'].endswith(b'\0FAKE-INPUT'))
+            self.assertNotIn('OPENAI_API_KEY', wrap.call_args.kwargs['env'])
+            self.assertNotIn('FAKE-INPUT', (self.target/'model-key.json').read_text())
+
+    def test_lost_model_post_and_legacy_markers_never_resend(self):
+        self.target.mkdir()
+        def lost(*a, before_post, **kw):
+            before_post()
+            raise TimeoutError('private')
+        with patch.object(client, 'submit_model_key', side_effect=lost) as send:
+            def step():
+                return client.model_handoff(self.target, JOB, 'a'*64, 'openai', {}, RUNNER)
+            self.assertFalse(step())
+            marker = self.target/'model-key.json'
+            self.assertEqual(client.read_cloud_state(marker)['state'], 'outcome_unknown')
+            self.assertFalse(step())
+            for saved in ('submitting', 'unavailable', 'accepted'):
+                client.save_cloud_state(marker, dict(format='genesis.cloud-job/1', state=saved))
+                self.assertEqual(step(), saved == 'accepted')
+            self.assertEqual(send.call_count, 1)
+
+    def test_eof_read_retries_do_not_extend_to_writes(self):
+        for method, route, count in [('GET', '/healthz', 3), ('GET', '/v1/jobs/'+JOB+'/model-key', 3),
+                                      ('POST', '/v1/jobs', 1), ('POST', '/v1/jobs/'+JOB+'/model-key', 1)]:
+            with patch.object(client, 'build_opener') as opener, patch.object(client.time, 'sleep'):
+                opener.return_value.open.side_effect = client.SSLEOFError()
+                with self.assertRaises(client.RunnerTransportError):
+                    client.request(method, route, runner=RUNNER)
+                self.assertEqual(opener.return_value.open.call_count, count)
+
+    def test_preflight_failure_is_not_an_unknown_post(self):
+        argv = ['client', 'task', 'kit', self.temp.name, '1', json.dumps(dict(model_provider='openai', cloud=options(), services={'gitlab':'127.0.0.2'}))]
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'request', side_effect=client.RunnerTransportError('private')) as send:
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'runner_preflight_unavailable'):
+                client.main()
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args, ('GET', '/healthz'))
+        self.assertEqual(json.loads((Path(self.temp.name)/'preflight.json').read_text()), dict(stage='health', error='runner_preflight_unavailable'))
+        self.assertFalse((Path(self.temp.name)/'attempt-1').exists())
+
+    def test_blocked_before_offer_keeps_receipt_and_stops_remaining_attempts(self):
+        calls = []
+        def send(method, route, *a, **k):
+            calls.append((method, route))
+            if route == '/healthz':
+                return {'model_key':'rsa-oaep-sha256-v1'}
+            if method == 'POST':
+                return {'job': JOB}
+            if route.endswith('/model-key'):
+                return {}
+            return status(stage='run' if len(calls) == 3 else 'blocked', error='vm_execution_failed', audit=dict(machine_deleted=True))
+        argv = ['client', 'task', 'kit', self.temp.name, '3', json.dumps(dict(model_provider='openai', cloud=options(), services={'gitlab':'127.0.0.2'})), json.dumps({'source':'environment'})]
+        with patch.object(sys, 'argv', argv), patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'bundle', return_value=PAYLOAD), patch.object(client, 'request', side_effect=send), patch.object(client.time, 'sleep'):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'model_handoff_incomplete'):
+                client.main()
+        self.assertEqual([m for m, _ in calls], ['GET', 'POST', 'GET', 'GET', 'GET'])
+        receipt = json.loads((Path(self.temp.name)/'attempt-1'/'receipt.json').read_text())
+        self.assertTrue(receipt['audit']['machine_deleted'])
+
+    def test_run_reconciliation_get_only_cached_bound_no_ledger_changes(self):
+        data, remote = artifact(vm_receipt())
+        self.run_job(lambda method, *a, **k: {'job':JOB} if method == 'POST' else status(stage='blocked'))
+        original = (self.target/'job.json').read_bytes()
+        calls = []
+        def send(method, route, **kw):
+            self.assertEqual(method, 'GET')
+            calls.append(route)
+            return data if route.endswith('/result') else remote
+        with patch.object(client, 'request', side_effect=send):
+            read = lambda **kw: client.reconcile_attempt(self.target, runner=RUNNER, **kw)
+            self.assertEqual(client.reconcile_attempt(self.target, runner=(RUNNER[0], 'other'))['status'], 'job_binding_mismatch')
+            self.assertEqual(calls, [])
+            self.assertEqual(read()['status'], 'complete')
+            self.assertFalse((self.target/'result.tgz').exists())
+            remote['input_sha256'] = '0'*64
+            self.assertEqual(read(recover=True)['status'], 'receipt_binding_mismatch')
+            remote.update(input_sha256=status()['input_sha256'], stage='blocked', error='vm_execution_failed', private='hidden')
+            report = read(recover=True)
+            self.assertTrue(report['machine_deleted'] and report['cleanup_verified'])
+            self.assertEqual(report['error'], 'vm_execution_failed')
+            self.assertNotIn('hidden', str(report))
+            remote.update(stage='complete', error=None)
+            raw = data
+            data = b'bad'
+            self.assertEqual(read(recover=True)['result'], 'result_digest_mismatch')
+            data = raw
+            for _ in range(2):
+                self.assertEqual(read(recover=True)['result'], 'verified_cache')
+            self.assertEqual((self.target/'result.tgz').read_bytes(), data)
+            self.assertEqual(sum(route.endswith('/result') for route in calls), 2)
+        self.assertEqual((self.target/'job.json').read_bytes(), original)
+
+    def test_reconciliation_without_id_never_connects(self):
+        with self.assertRaises(client.CloudJobBlocked):
+            self.run_job(lambda *a, **kw: None)
+        with patch.object(client, 'request') as send, patch.object(client, 'access') as access:
+            self.assertEqual(client.reconcile_attempt(self.target, recover=True)['status'], 'outcome_unknown')
+            self.assertEqual(client.reconcile_attempt(self.target/'missing')['status'], 'job_record_missing')
+            send.assert_not_called()
+            access.assert_not_called()
+
     def test_main_verify_never_fetches_result_or_deletes_or_claims_runtime_ready(self):
         for mode in ('verify',):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:

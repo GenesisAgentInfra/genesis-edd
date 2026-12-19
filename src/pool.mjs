@@ -24,7 +24,20 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, openSync, readFileSync } from 'node:fs';
 
-const { jobs, children } = JSON.parse(readFileSync(0, 'utf8'));
+// Only an explicitly prompted Cloud eval has a private suffix after the JSON.
+// Never pass it to a local agent, a shell, or a non-model job.
+import { fileURLToPath } from 'node:url';
+const input = readFileSync(0);
+const boundary = input.indexOf(0);
+const { jobs, children } = JSON.parse(boundary < 0 ? input : input.subarray(0, boundary));
+const key = boundary < 0 ? null : input.subarray(boundary + 1);
+if (key) {
+  const client = fileURLToPath(new URL('./hosted_client.py', import.meta.url));
+  if (!key.length || key.length > 318 || key.some(byte => byte < 33 || byte > 126) || children.some(({ command }) =>
+    command.at(-7) !== client || command.at(-8) !== '-I' || JSON.parse(command.at(-1)).source !== 'prompt' ||
+    JSON.parse(command.at(-2)).cloud?.mode !== 'eval')) process.exit(1);
+}
+
 const results = children.map(() => ({ started: false, status: null, signal: null, timed_out: false, error: null }));
 const running = new Map();
 let next = 0;
@@ -46,6 +59,7 @@ const LONGEST_TIMER = 2 ** 31 - 1;
 function finish() {
   if (printed) return;
   printed = true;
+  key?.fill(0);
   say(results);
 }
 
@@ -72,12 +86,17 @@ function start() {
     try {
       const output = openSync(log, 'w');
       try {
-        child = spawn(command[0], command.slice(1), { stdio: ['ignore', output, output], detached: process.platform !== 'win32', windowsHide: true, ...(cwd ? { cwd } : {}),
+        child = spawn(command[0], command.slice(1), { stdio: [key ? 'pipe' : 'ignore', output, output], detached: process.platform !== 'win32', windowsHide: true, ...(cwd ? { cwd } : {}),
           env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !unset.includes(key))), ...env } });
       } finally { closeSync(output); }
     } catch (error) {
       end(null, null, error.message);
       continue;
+    }
+    if (key && child.stdin) {
+      // Early child exit is reported by the normal exit/error handlers.
+      child.stdin.on('error', () => {});
+      child.stdin.end(key);
     }
     running.set(index, child);
     if (child.pid) say({ started: index, pid: child.pid });

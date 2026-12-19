@@ -13,6 +13,8 @@ from hosted_job_synthetic import artifact, client, seal
 sys.argv.pop(0)
 mode = os.environ.get('PACKAGE_TEST_MODE')
 attempt = 0
+offers = 0
+handed_off = False
 if sys.argv[1] == '--cloud-quota':
     if mode == 'unavailable':
         sys.exit(1)
@@ -26,7 +28,21 @@ def raw(value):
 
 
 def send(method, route, body=None, *, metadata=None, **kwargs):
-    global data, status, job, attempt
+    global data, status, job, attempt, offers, handed_off
+    if mode == 'application-model':
+        if route == '/healthz':
+            assert method == 'GET'
+            return dict(model_key='rsa-oaep-sha256-v1', model_upstream='openai-https-v1')
+        if route.endswith('/model-key'):
+            assert route == '/v1/jobs/'+job+'/model-key' and not handed_off
+            if method == 'GET':
+                offers += 1
+                if offers < 3:
+                    return {}
+                return dict(public_key=os.environ['SYNTHETIC_PUBLIC_KEY'], payload_sha256=status['input_sha256'])
+            assert method == 'POST' and offers == 3 and len(json.loads(body)['ciphertext']) == 512
+            handed_off = True
+            return {'accepted': True}
     if method == 'POST':
         assert route == '/v1/jobs'
         attempt += 1
@@ -39,7 +55,11 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
             names = archive.getnames()
             assert b'NEVER_SEND' not in b''.join(archive.extractfile(name).read() for name in names)
             cfg = json.load(archive.extractfile('options.json'))
-            if mode == 'application' and 'proof' not in cfg:
+            if mode == 'application-model':
+                assert 'OPENAI_API_KEY' not in os.environ and 'FAKE-LOCAL-KEY' not in str(sys.argv)
+                assert b'FAKE-LOCAL-KEY' not in b''.join(archive.extractfile(name).read() for name in names)
+                assert 'source' not in cfg and cfg['model_provider'] == 'openai'
+            if mode in ('application', 'application-model') and 'proof' not in cfg:
                 proof = None
                 declared = json.load(archive.extractfile('task/tests/checks.json'))
                 results = json.load(archive.extractfile('task/environment/.edd-source/app/results.json'))
@@ -87,6 +107,9 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
         if mode == 'swap' and attempt == 2:
             proof['context_sha256'] = '0'*64
         vm = dict(identity, harbor_exit=0, eval_count=1, runtime_ready=False)
+        if mode == 'application-model':
+            vm['model_access'] = dict(provider='openai', scope='attempt',
+                                      upstream_sha256=hashlib.sha256(cfg['model_base_url'].encode()).hexdigest())
         if proof is not None:
             vm['proof'] = proof
         data, status = artifact(seal(vm, files), files)
@@ -96,10 +119,12 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
     if route == '/v1/jobs/'+job+'/result':
         return data
     assert route == '/v1/jobs/'+job
-    return status
+    return dict(status, stage='run') if mode == 'application-model' and not handed_off else status
 
 
 client.request = send
+if mode == 'application-model':
+    client.time.sleep = lambda _: None
 client.main()
 if mode == 'nonzero':
     sys.exit(9)  # Even after valid results have been published, fail the call.

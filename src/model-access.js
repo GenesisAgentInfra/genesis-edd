@@ -6,11 +6,11 @@ import { realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const MODEL_PROVIDER_ENV = Object.freeze({ openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' });
-export const MODEL_SOURCES = Object.freeze(['environment', 'keychain', 'shared-keychain']);
+export const MODEL_SOURCES = Object.freeze(['prompt', 'environment', 'keychain', 'shared-keychain']);
 const helper = fileURLToPath(new URL('model-keychain.py', import.meta.url));
 const durations = ['1h', '24h', 'forever'];
 const unavailable = process.platform === 'win32'
-  ? 'Use --model-source environment for a single run on Windows; saved model keys require macOS or Linux.'
+  ? 'Use --model-source prompt or environment for a single run on Windows; saved model keys require macOS or Linux.'
   : 'Could not access the local system keychain. Check Python 3 and your unlocked macOS Keychain or Linux Secret Service with secret-tool.';
 
 function providerName(provider) {
