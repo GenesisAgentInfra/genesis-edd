@@ -105,9 +105,10 @@ iterating, and run `npm test` before a commit.
   `.genesis-map.json`. `helpers/edd.js`, which every test file that starts
   the CLI or a launcher imports, sets `GENESIS_EDD_SKIP_MAP=1` in the
   environment they take, so no other test can install Genesis Map.
-- `helpers/edd.js` holds the synthetic project, the fake Harbor and the fake
-  Docker. `readyProject` builds each distinct set of options once per test
-  process and gives every test its own copy of that project.
+- `helpers/edd.js` holds the synthetic project and sets up the fake Harbor
+  (`helpers/fake-harbor.mjs`) and the fake Docker (`helpers/fake-docker.mjs`).
+  `readyProject` builds each distinct set of options once per test process
+  and gives every test its own copy of that project.
 - `helpers/harness.smoke.test.js` checks the harness itself: the fake tools,
   the tiers `readyProject` confirms, and the loop helpers end to end.
 
@@ -118,6 +119,17 @@ Nothing needs Docker, Harbor, a network or a model. The fake Harbor reads
 lists and removes the compose objects a test gives it with
 `tools.dockerObjects()`. Run progress on stderr is off unless a test calls
 `tools.progress(true)`.
+
+A `docker` that the test process itself starts with `spawnSync` is answered
+in that process by the function of `helpers/fake-docker.mjs`, and no process
+is started: a test file makes hundreds of such calls. A CLI or launcher that
+a test starts runs the same file as the `docker` on `PATH`. A call that the
+function cannot answer exactly as the command would also runs the command:
+one with a `cwd`, one whose output does not come back to the caller, and a
+build under `tools.dockerBuildWait`, which the caller's timeout may end.
+`helpers/harness.smoke.test.js` holds both ways to the same answers. A new
+kind of call that the product makes of Docker belongs in that file and in
+that test.
 
 The fake Docker also answers `docker build -q -f DOCKERFILE CONTEXT`, the
 build a run makes of every package before it starts, with an image ID and
