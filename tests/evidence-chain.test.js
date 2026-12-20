@@ -594,3 +594,53 @@ with TemporaryDirectory() as tmp:
   assert.equal(attemptsFor({ ...item, sealed: { value: false } }, {}), 1);
   assert.equal(attemptsFor(item, { model: 'hosted' }), 1);
 });
+
+test('receipt binding rejects presence-only echoes and unrelated writes before upload', (t) => {
+  const { repo, journey } = project(t);
+  const lint = (rule) => {
+    writeFileSync(path.join(journey, 'parts/1.json'), JSON.stringify({ rules: { result: rule } }));
+    return lintPart(repo, 'approval', '1').problems.map(p => p.text).join(' ');
+  };
+  const first = { service: 'post', record: 1, method: 'POST', path: '/drafts', where: { 'response.id': { present: true } } };
+  const then = { service: 'desk', method: 'PATCH', path: '/drafts/{id}', where: {
+    'body.receipt': { present: true }, 'response.receipt': { present: true } } };
+  const weak = { type: 'order', first, then, every_then: true };
+  assert.match(lint({ type: 'all', rules: [weak, weak] }), /receipt_binding_required/);
+  assert.match(lint(weak), /receipt_scope_required/);
+  const asserted = { 'body.receipt': ref('sent.response.id'), 'response.receipt': ref('sent.response.id') };
+  const rule = chain({ type: 'effect', ...first, as: 'sent' },
+    { type: 'effect', ...then, record: 1, where: { 'path.id': 'target' }, assert: asserted },
+    { type: 'effect', ...then, record: 2, where: { 'path.id': 'target' }, assert: asserted });
+  assert.equal(lint(rule), '');
+  const write = (seq, at, id, receipt) => event(seq, at, 'PATCH', '/drafts/' + id, { receipt }, { receipt });
+  const data = { services: { post: { ledger: [event(1, 2, 'POST', '/drafts', { id: 'one' })] },
+    desk: { ledger: [write(1, 1, 'other', 'other'), write(2, 3, 'target', 'one'), write(3, 12, 'target', 'one')] } },
+  replies: [call(0, {}), call(10, {})] };
+  verify(rule, [['pass', data], ['fail', changed(data, e => { e.services.desk.ledger[1] = write(2, 3, 'target', 'wrong'); })],
+    ['fail', changed(data, e => { e.services.desk.ledger[2].response.receipt = 'wrong'; })],
+    ['fail', changed(data, e => { e.services.desk.ledger[1].path = '/drafts/other'; })]]);
+});
+
+test('interleaved VM receipts keep global event IDs but compare retries on service-local sequences', () => {
+  const rule = chain(effect('post', 1, 'POST', '/send', { as: 'original' }),
+    effect('post', 2, 'POST', '/send', { assert: { 'response.id': ref('original.response.id') } }));
+  const row = (seq, local, id) => ({ ...event(seq, seq < 3 ? seq : seq + 10, 'POST', '/send', { id }),
+    dispatched_at: when(seq), provider_time: when(seq), global_seq: seq, global_count: 4, service_seq: local });
+  const services = { desk: { ledger: [row(1, 1, 'a'), row(3, 2, 'b')], events: [] },
+    post: { ledger: [row(2, 1, 'same'), row(4, 2, 'same')], events: [] } };
+  const legacy = changed(services, e => Object.values(e).forEach(s => s.ledger.forEach(r => {
+    delete r.global_count; delete r.global_seq; delete r.service_seq;
+  })));
+  const different = e => { e.post.ledger[1].response.id = 'another'; };
+  const cases = [services, changed(services, different), legacy, changed(legacy, different),
+    changed(services, e => e.desk.ledger.pop()), changed(services, e => { e.post.ledger[1].service_seq = 3; }),
+    changed(services, e => { e.post.ledger[1].global_seq = 3; }), changed(legacy, e => e.desk.ledger.shift())];
+  const result = JSON.parse(python(`from checks import decide, validate_ordinals
+rule, cases, replies = json.load(sys.stdin)
+out=[]
+for services in cases:
+    validate_ordinals(services)
+    out.append(decide(rule, None, dict(services=services, replies=replies))[0])
+print(json.dumps(out))`, [rule, cases, [call(0, {}), call(10, {})]]));
+  assert.deepEqual(result, ['pass', 'fail', 'pass', 'fail', 'unknown', 'unknown', 'unknown', 'unknown']);
+});

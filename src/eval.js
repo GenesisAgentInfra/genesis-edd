@@ -4982,6 +4982,19 @@ function ruleProblems(rule, standin, bindings) {
   if (rule.type === 'effect') checkReviewMissing(rule, add);
   if (rule.type === 'order') {
     if (rule.every_then !== undefined && typeof rule.every_then !== 'boolean') add('order.every_then must be a boolean');
+    // Ordering two independent matches cannot bind a provider-issued receipt.
+    // Reject the ambiguous pattern at authoring time, not after paid execution.
+    const { first, then } = rule;
+    if (first?.service && then?.service && first.service !== then.service &&
+        Object.entries(first.where ?? {}).some(([k, v]) => /^response\.(?:.*\.)?(?:id|[\w-]+_id|receipt)$/i.test(k) && v?.present === true)) {
+      const echoed = Object.entries(then.where ?? {}).some(([k, v]) => k.startsWith('body.') && v?.present === true &&
+        then.where['response.' + k.slice(5)]?.present === true);
+      if (echoed) add('receipt_binding_required: order and presence do not compare the written ID to its receipt. Use chain, name the source with as, and assert both the write and echo equal its response ID via $ref');
+      if (rule.every_then && first.record !== undefined && then.record === undefined && /^(POST|PUT|PATCH)$/.test(then.method) &&
+          then.path?.includes?.('{') && !Object.keys(then.where ?? {}).some((k) => k.startsWith('path.') || k === 'response.id')) {
+        add('receipt_scope_required: scope the destination write to the same record or target ID; an unscoped every_then also matches unrelated writes');
+      }
+    }
     for (const key of ['first', 'then']) if (rule[key] !== undefined) {
       const allowed = [...MATCHER_FIELDS];
       if (key === 'then') allowed.push('review_missing');

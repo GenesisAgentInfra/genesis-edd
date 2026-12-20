@@ -322,3 +322,14 @@ test('direct eval pause distinguishes preflight, unknown writes, lost status, ha
     assert.equal(reason(0), null);
   } finally { rmSync(logs, { recursive: true, force: true }); }
 });
+
+test('a VM failure exposes a bounded diagnostic, never VM logs or a retry instruction', t => {
+  const logs = mkdtempSync(path.join(os.tmpdir(), 'edd-vm-'));
+  t.after(() => rmSync(logs, { recursive: true, force: true }));
+  mkdirSync(path.join(logs, 'attempt-1'));
+  const receipt = { ...identity(), stage: 'blocked', vm_failure: { step: 'seal_evidence', harbor_exit: 1, debug: 'private' } };
+  writeFileSync(path.join(logs, 'attempt-1/job.json'), JSON.stringify({ job: receipt.job, receipt }));
+  const details = {};
+  assert.equal(evalInterruption({ logs, attempts: 1 }, { status: 1 }, false, details), 'remote_job_blocked');
+  assert.deepEqual(details, { vm_step: 'seal_evidence', harbor_exit: 1 });
+});

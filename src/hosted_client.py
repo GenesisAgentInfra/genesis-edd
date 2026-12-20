@@ -519,6 +519,24 @@ def cloud_receipt(status, expected):
     return status
 
 
+def vm_diagnostic(status):
+    if status.get('error') != 'vm_execution_failed':
+        return {}
+    raw = status.get('audit', {}).get('vm_failure')
+    if not isinstance(raw, dict):
+        return {}
+    safe = {k: raw[k] for k in ('harbor_exit', 'record_count', 'record_replies', 'record_replies_planned',
+                                'custom_requests', 'projected_source_files')
+            if type(raw.get(k)) is int and 0 <= raw[k] <= 100000}
+    if raw.get('step') in ('package', 'runtime_setup', 'prepare_twins', 'configure_agent', 'model_setup',
+                           'harbor_run', 'seal_evidence', 'verify_proof'):
+        safe['step'] = raw['step']
+    if raw.get('category') in ('TransportEvidenceMismatch', 'EnvironmentReviewRequired', 'TimeoutExpired',
+                               'CalledProcessError', 'RuntimeError', 'ValueError', 'FileNotFoundError'):
+        safe['category'] = raw['category']
+    return {'vm_failure': safe} if safe else {}
+
+
 def save_cloud_state(file, state):
     # No raw task bytes, credentials or provider messages enter the ledger.
     files.atomic_write(file, json.dumps(state, sort_keys=True, indent=2).encode())
@@ -703,6 +721,7 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
             # Persist only protocol fields and bounded, public evidence hashes.
             row.update(state=status['stage'], receipt={k: status[k] for k in expected}, error=None)
             row['receipt']['stage'] = status['stage']
+            row['receipt'].update(vm_diagnostic(status))
             save_cloud_state(file, row)
             if on_status is not None:
                 on_status(status)
@@ -1478,6 +1497,7 @@ def reconcile_attempt(target, *, recover=False, runner=None):
         if status.get('error') in ('vm_execution_failed', 'job_interrupted', 'eval_cleanup_unverified', 'machine_cleanup_unverified',
                                    'receipt_binding_mismatch', 'receipt_invalid', 'receipt_digest_mismatch'):
             result['error'] = status['error']
+            result.update(vm_diagnostic(status))
         if recover and status['stage'] == 'complete' and not status.get('error'):
             try:
                 cloud_download(status, expected, target, runner, update_ledger=False)

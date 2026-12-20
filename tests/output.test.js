@@ -229,3 +229,12 @@ test('loop accept prints the record\'s file, a summary and must_show; --full ech
   assert.deepEqual(short.must_show, review.must_show);
   assert.equal(short.must_decide, undefined);
 });
+
+test('Windows native JSON pipes are ASCII-safe and round-trip Unicode keys, paths and emoji', () => {
+  const data = { '中文路径': 'C:\\项目\\草稿 📬', text: 'quote " and \\u3042' };
+  const pipe = jsonText(data, { isTTY: false }, 'win32');
+  assert.doesNotMatch(pipe, /[^\x00-\x7f]/);
+  assert.deepEqual(JSON.parse(pipe), data);
+  assert.match(jsonText(data, { isTTY: true }, 'win32'), /草稿/);
+  assert.match(jsonText(data, {}, 'linux'), /草稿/);
+});
