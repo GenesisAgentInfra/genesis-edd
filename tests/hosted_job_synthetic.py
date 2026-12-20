@@ -79,6 +79,77 @@ def artifact(receipt, files=None, name='instabox.json', duplicate=False, raw_rec
     return data, status(receipt.get('mode', 'eval'), audit=audit)
 
 
+class RecoveryTransportTests(unittest.TestCase):
+    def test_real_header_transport_waits_for_a_bound_job_before_model_callback(self):
+        key = 'g1.100000.'+'a'*32+'.'+'b'*64
+        fingerprint = hashlib.sha256(json.dumps(dict(client.cloud_options(options()),
+            input_sha256=hashlib.sha256(PAYLOAD).hexdigest()), sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        def response(data):
+            raw = json.dumps(data).encode()
+            stream = io.BytesIO(raw)
+            stream.headers = {'Content-Length':str(len(raw))}
+            return stream
+        for outcome in ('accepted', 'pending', 'wrong_digest', 'wrong_fingerprint', 'wrong_job', 'stale'):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(client, 'build_opener') as opener, patch.object(client.time, 'sleep'):
+                sent, callbacks = [], []
+                def transport(req, timeout):
+                    self.assertNotIn(key, req.full_url)
+                    path = req.full_url[len(RUNNER[0]):]
+                    headers = dict((name.lower(), value) for name, value in req.header_items())
+                    if path == client.RECOVERY:
+                        self.assertEqual(req.method, 'GET')
+                        self.assertIsNone(req.data)
+                        self.assertEqual(headers['x-genesis-fingerprint'], fingerprint)
+                        data = dict(format='genesis.recovery/1', fingerprint=fingerprint)
+                        if not sent:
+                            return response(dict(data, key=key))
+                        self.assertEqual(headers['idempotency-key'], key)
+                        data.update(request_sha256=hashlib.sha256(key.encode()).hexdigest(), status='pending')
+                        if outcome == 'accepted' or outcome == 'wrong_job':
+                            data.update(status='accepted', job=JOB)
+                        elif outcome == 'wrong_digest':
+                            data.update(request_sha256='a'*64)
+                        elif outcome == 'wrong_fingerprint':
+                            data.update(fingerprint='c'*64)
+                        elif outcome == 'stale':
+                            data.update(status='expired', job=JOB)
+                        return response(data)
+                    if req.method == 'POST':
+                        self.assertEqual(path, client.GUARDED)
+                        self.assertEqual(key, client.read_cloud_state(Path(folder)/'job.json')['idempotency_key'])
+                        sent.append((headers['idempotency-key'], req.data))
+                        if len(sent) == 1:
+                            raise client.SSLEOFError()
+                        return response({'job': JOB})
+                    self.assertEqual(path, '/v1/jobs/'+JOB)
+                    self.assertNotIn('idempotency-key', headers)
+                    if outcome == 'wrong_job':
+                        return response(status(stage='run', job='f'*32))
+                    return response(status(stage='run' if not callbacks else 'complete'))
+                opener.return_value.open.side_effect = transport
+                def submit():
+                    return client.cloud_job(PAYLOAD, options(), folder, runner=RUNNER, on_status=callbacks.append)
+                if outcome in ('accepted', 'pending'):
+                    self.assertEqual(submit()['stage'], 'complete')
+                    self.assertEqual([row['stage'] for row in callbacks], ['run', 'complete'])
+                else:
+                    with self.assertRaises(client.CloudJobBlocked):
+                        submit()
+                    self.assertFalse(callbacks)
+                self.assertEqual(sent, [(key, PAYLOAD)] * (2 if outcome == 'pending' else 1))
+
+    def test_preflight_without_runner_and_missing_recovery_files_never_upload(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'request', side_effect=TimeoutError()) as send:
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'runner_preflight_unavailable'):
+                client.cloud_job(PAYLOAD, options(), folder, runner=RUNNER)
+            self.assertEqual(send.call_args.args, ('GET', client.RECOVERY))
+            self.assertFalse(client.reconcile_attempt(Path(folder), runner=RUNNER)['accepted'])
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'known_job_required'):
+                client.cloud_job(PAYLOAD, dict(options(), job=JOB), Path(folder)/'lost', runner=RUNNER)
+            self.assertEqual(send.call_count, 1)
+
+
 class ClientTests(unittest.TestCase):
     def test_distinct_harbor_job_roots_for_isolated_attempts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +172,10 @@ class ClientTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.target = Path(self.temp.name)/'attempt'
+        # Existing single-POST protocol vectors emulate pre-upgrade runners.
+        legacy = patch.object(client, 'new_recovery_key', side_effect=lambda *a: os.urandom(16).hex())
+        legacy.start()
+        self.addCleanup(legacy.stop)
 
     def run_job(self, send, opts=None, payload=PAYLOAD, runner=RUNNER):
         return client.cloud_job(payload, opts or options(), self.target, services=['gitlab'], runner=runner, send=send, pause=lambda _: None)
@@ -131,7 +206,7 @@ class ClientTests(unittest.TestCase):
         for _ in range(2):
             with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown'):
                 self.run_job(send)
-        self.assertEqual(calls, [('POST', '/v1/jobs')])
+        self.assertEqual(calls, [('POST', '/v1/jobs'), ('GET', client.RECOVERY), ('GET', client.RECOVERY)])
         raw = (self.target/'job.json').read_text()
         self.assertEqual(json.loads(raw)['state'], 'outcome_unknown')
         self.assertNotIn(RUNNER[1], raw)
@@ -150,7 +225,8 @@ class ClientTests(unittest.TestCase):
                 for _ in range(2):
                     with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown' if n else 'self_service_hourly_limit'):
                         self.run_job(client.request)
-                self.assertEqual(opener.return_value.open.call_count, 1)
+                self.assertEqual(opener.return_value.open.call_count, 3 if n else 1)
+                self.assertEqual(sum(c.args[0].method == 'POST' for c in opener.return_value.open.call_args_list), 1)
             row = json.loads((self.target/'job.json').read_text())
             self.assertEqual(row['state'], 'outcome_unknown' if n else 'rejected')
             self.assertNotIn('private', str(row))
@@ -163,7 +239,7 @@ class ClientTests(unittest.TestCase):
         with patch.object(client, 'save_cloud_state', side_effect=crash), self.assertRaises(KeyboardInterrupt):
             self.run_job(lambda *a, **k: self.fail('no POST before durable state'))
         with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown'):
-            self.run_job(lambda *a, **k: self.fail('no POST after uncertain crash'))
+            self.run_job(lambda method, *a, **k: self.assertEqual(method, 'GET'))
 
     def test_known_id_after_disconnect_resumes_only_get_even_after_complete(self):
         calls = []
@@ -474,7 +550,11 @@ class ClientTests(unittest.TestCase):
             remote['input_sha256'] = '0'*64
             self.assertEqual(read(recover=True)['status'], 'receipt_binding_mismatch')
             remote.update(input_sha256=status()['input_sha256'], stage='blocked', error='vm_execution_failed', private='hidden')
+            remote['audit'].update(failure_stage='run', model_handoff='consumed')
             report = read(recover=True)
+            self.assertEqual(report['failure_stage'], 'run')
+            self.assertEqual(report['remote_model_handoff'], 'consumed')
+            self.assertNotIn('cost_usd', report)
             self.assertTrue(report['machine_deleted'] and report['cleanup_verified'])
             self.assertEqual(report['error'], 'vm_execution_failed')
             self.assertNotIn('hidden', str(report))
@@ -489,11 +569,17 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(sum(route.endswith('/result') for route in calls), 2)
         self.assertEqual((self.target/'job.json').read_bytes(), original)
 
-    def test_reconciliation_without_id_never_connects(self):
+    def test_reconciliation_without_id_only_looks_up_saved_keys(self):
         with self.assertRaises(client.CloudJobBlocked):
             self.run_job(lambda *a, **kw: None)
         with patch.object(client, 'request') as send, patch.object(client, 'access') as access:
-            self.assertEqual(client.reconcile_attempt(self.target, recover=True)['status'], 'outcome_unknown')
+            self.assertEqual(client.reconcile_attempt(self.target, runner=RUNNER, recover=True)['status'], 'outcome_unknown')
+            self.assertEqual(send.call_args.args, ('GET', client.RECOVERY))
+            send.reset_mock()
+            row = client.read_cloud_state(self.target/'job.json')
+            del row['idempotency_key']
+            client.save_cloud_state(self.target/'job.json', row)
+            self.assertEqual(client.reconcile_attempt(self.target)['status'], 'outcome_unknown')
             self.assertEqual(client.reconcile_attempt(self.target/'missing')['status'], 'job_record_missing')
             send.assert_not_called()
             access.assert_not_called()

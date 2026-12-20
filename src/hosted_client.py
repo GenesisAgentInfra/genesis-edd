@@ -23,6 +23,9 @@ from urllib.error import HTTPError, URLError
 
 MAX = 32 << 20
 MAX_RESULT = 128 << 20
+RECOVERY = '/v1/jobs/recovery'
+GUARDED = '/v1/jobs/guarded'
+GUARD = re.compile(r'g1\.[0-9]{1,12}\.[a-f0-9]{32}\.[a-f0-9]{64}')
 CLOUD_SESSION_TTL = 7 * 24 * 3600
 CLOUD_CLOCK_SKEW = 100
 DEFAULT_CLOUD_ORIGIN = 'https://genesis-runner-production.up.railway.app'
@@ -224,7 +227,10 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
     valid_origin(origin)
     headers = {'Authorization':'Bearer '+ticket.strip(), 'Content-Type':'application/gzip'}
     if metadata is not None:
-        if method != 'POST' or path != '/v1/jobs':
+        if method == 'GET' and path == RECOVERY:
+            if not set(metadata) <= {'X-Genesis-Fingerprint', 'Idempotency-Key'}:
+                raise ValueError('Invalid recovery metadata')
+        elif method != 'POST' or path not in ('/v1/jobs', GUARDED):
             raise ValueError('Invalid job metadata destination')
         headers.update(metadata)
     if screen:
@@ -240,7 +246,7 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
     limit = MAX_RESULT if path.endswith(('/result','/screen')) else MAX
     if path.startswith('/v1/replays/'):
         limit = 512 << 10
-    if path.startswith('/v1/quota?'):
+    if path.startswith('/v1/quota?') or path == RECOVERY:
         limit = 4096
     if path == '/v1/catalog':
         limit = 1 << 20
@@ -262,13 +268,16 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
                 # A bounded read can return early on disconnect without raising.
                 if length is not None and len(result)<int(length):
                     raise IncompleteRead(b'')
-                if path.startswith('/v1/quota?'):
+                if path.startswith('/v1/quota?') or path == RECOVERY:
                     return cloud_json(result)
                 return result if path.endswith(('/result','/screen')) else json.loads(result)
         except HTTPError as exc:
             # Classify only the runner's exact admission refusal. A generic
             # proxy 429, partial response or lost reply is not a receipt.
-            if method == 'POST' and path == '/v1/jobs' and exc.code == 429:
+            if path == RECOVERY and exc.code == 404 and 'Idempotency-Key' not in (metadata or {}):
+                exc.close()
+                return None  # pre-upgrade runner: single POST, never infer a negative
+            if method == 'POST' and path in ('/v1/jobs', GUARDED) and exc.code == 429:
                 try:
                     raw = exc.read(1025)
                     length = exc.headers.get('Content-Length') if exc.headers else None
@@ -287,7 +296,9 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
                          isinstance(cause,gaierror) and cause.errno==EAI_AGAIN)
             message = 'Genesis runner connection failed: '+type(cause).__name__
         if not transient or attempt+1==attempts:
-            raise RunnerTransportError(message) from None
+            error = RunnerTransportError(message)
+            error.transient = transient
+            raise error from None
         time.sleep(0.5 * (attempt+1))
 
 
@@ -531,8 +542,80 @@ def read_cloud_state(file):
         raise CloudJobBlocked('job_state_invalid') from None
 
 
+def recovery_request(identity, runner, send, key=None):
+    raw = json.dumps(identity, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+    fingerprint = hashlib.sha256(raw.encode()).hexdigest()
+    headers = {'X-Genesis-Fingerprint': fingerprint}
+    if key is not None:
+        headers['Idempotency-Key'] = key
+    data = send('GET', RECOVERY, runner=runner, metadata=headers, timeout=6)
+    if data is None and key is None:
+        return None
+    if (not isinstance(data, dict) or data.get('format') != 'genesis.recovery/1'
+            or data.get('fingerprint') != fingerprint):
+        raise CloudJobBlocked('recovery_binding_mismatch')
+    return data
+
+
+def new_recovery_key(identity, runner, send):
+    data = recovery_request(identity, runner, send)
+    if data is None:
+        return os.urandom(16).hex()
+    key = data.get('key')
+    if not isinstance(key, str) or not GUARD.fullmatch(key):
+        raise CloudJobBlocked('recovery_binding_mismatch')
+    return key
+
+
+def lookup_submission(row, runner, send):
+    """An absent row on an older runner, a reset DB or a network miss proves nothing."""
+    key = row.get('idempotency_key')
+    if not isinstance(key, str) or not (GUARD.fullmatch(key) or re.fullmatch('[a-f0-9]{32}', key)):
+        return 'outcome_unknown', None
+    try:
+        data = recovery_request(row['identity'], runner, send, key)
+    except Exception:
+        return 'outcome_unknown', None
+    if data.get('request_sha256') != hashlib.sha256(key.encode()).hexdigest():
+        return 'outcome_unknown', None
+    state, job = data.get('status'), data.get('job')
+    if state in ('accepted', 'expired') and isinstance(job, str) and re.fullmatch('[a-f0-9]{32}', job):
+        return state, job
+    if (GUARD.fullmatch(key) and state in ('pending', 'not_accepted')
+            and set(data) == {'format', 'fingerprint', 'request_sha256', 'status'}):
+        return state, None
+    return 'outcome_unknown', None
+
+
+def resolve_submission(row, runner, send, *, transmit=None):
+    # Only the live authorized invocation holds the exact bytes. An interrupted
+    # client, a packed resume and a reconcile command are strictly GET-only.
+    for attempt in range(2):
+        transient = False
+        if transmit is not None:
+            try:
+                response = transmit()
+                job = response.get('job') if isinstance(response, dict) else None
+                if isinstance(job, str) and re.fullmatch('[0-9a-f]{32}', job):
+                    return job
+            except HourlyLimit:
+                if not attempt:
+                    raise CloudJobBlocked('self_service_hourly_limit') from None
+            except Exception as error:
+                transient = isinstance(error, INTERRUPTED) or (
+                    isinstance(error, RunnerTransportError) and getattr(error, 'transient', False))
+        state, job = lookup_submission(row, runner, send)
+        if state == 'accepted':
+            return job
+        if state == 'pending' and transient and not attempt:
+            # The same ledger still admits this exact key. Concurrent delivery
+            # of the first POST and this one can reserve only one worker.
+            continue
+        raise CloudJobBlocked({'expired': 'job_expired', 'not_accepted': 'not_accepted'}.get(state, 'outcome_unknown'))
+
+
 def cloud_job(payload, options, target, *, services=None, runner=None, send=None, pause=None, on_status=None):
-    """Submit once, or read the same durable job. Never retry an uncertain POST.
+    """Authorize one reservation, or read the same durable job.
 
     Modern callers explicitly select this protocol; a response that lacks the
     frozen identity is blocked and never falls back to the legacy protocol.
@@ -561,40 +644,52 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
     with lock:
         row = read_cloud_state(file)
         if row is not None:
-            if row.get('identity') != identity or row.get('scope') != scope:
+            if row.get('identity') != identity or (row.get('scope') or {}).get('origin') != scope['origin']:
                 raise CloudJobBlocked('job_binding_mismatch')
-            if row.get('state') == 'rejected' and row.get('error') == 'self_service_hourly_limit' and not row.get('job'):
-                raise CloudJobBlocked('self_service_hourly_limit')
+            if row.get('scope') != scope:
+                # A renewed login can only read a guarded, server-confirmed job.
+                if not GUARD.fullmatch(row.get('idempotency_key') or '') or on_status is not None:
+                    raise CloudJobBlocked('job_binding_mismatch')
+                state, found = lookup_submission(row, runner, send)
+                if state != 'accepted' or row.get('job', found) != found:
+                    raise CloudJobBlocked('job_binding_mismatch')
+                row.update(job=found, scope=scope)
+            if row.get('state') == 'rejected' and not row.get('job'):
+                if row.get('error') in ('self_service_hourly_limit', 'runner_preflight_unavailable', 'not_accepted'):
+                    raise CloudJobBlocked(row['error'])
             job = row.get('job')
+            if job is None and row.get('state') in ('submitting', 'outcome_unknown'):
+                job = resolve_submission(row, runner, send)
             if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
                 raise CloudJobBlocked('outcome_unknown')
             if options.get('job', job) != job:
                 raise CloudJobBlocked('job_binding_mismatch')
         else:
-            if payload is None:
+            if payload is None or 'job' in options:
                 raise CloudJobBlocked('known_job_required')
-            row = dict(format='genesis.cloud-job/1', identity=identity, scope=scope, state='submitting',
-                       idempotency_key=os.urandom(16).hex())
-            # The durable write happens before the only POST. Even a crash
-            # between it and the send conservatively leaves outcome unknown.
+            row = dict(format='genesis.cloud-job/1', identity=identity, scope=scope, state='submitting')
+            try:
+                key = new_recovery_key(identity, runner, send)
+            except Exception:
+                row.update(state='rejected', error='runner_preflight_unavailable')
+                save_cloud_state(file, row)
+                raise CloudJobBlocked('runner_preflight_unavailable') from None
+            row['idempotency_key'] = key
             save_cloud_state(file, row)
+            route = GUARDED if GUARD.fullmatch(key) else '/v1/jobs'
             headers = {'X-Genesis-Mode': identity['mode'], 'X-Genesis-Source': identity['source'],
-                       'X-Genesis-Runtime': identity['runtime'], 'Idempotency-Key': row['idempotency_key'],
+                       'X-Genesis-Runtime': identity['runtime'], 'Idempotency-Key': key,
                        'X-Genesis-Service-Bindings': json.dumps(identity['service_bindings'], sort_keys=True, separators=(',', ':'))}
             try:
-                accepted = send('POST', '/v1/jobs', payload, runner=runner, metadata=headers)
-                job = accepted.get('job') if isinstance(accepted, dict) else None
-                if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
-                    raise CloudJobBlocked('invalid_job_id')
-            except HourlyLimit:
-                row.update(state='rejected', error='self_service_hourly_limit')
+                job = resolve_submission(row, runner, send,
+                    transmit=lambda: send('POST', route, payload, runner=runner, metadata=headers))
+            except CloudJobBlocked as error:
+                rejected = error.code in ('self_service_hourly_limit', 'not_accepted')
+                row.update(state='rejected' if rejected else 'outcome_unknown', error=error.code)
                 save_cloud_state(file, row)
-                raise CloudJobBlocked('self_service_hourly_limit') from None
-            except BaseException:
-                row.update(state='outcome_unknown', error='outcome_unknown')
-                save_cloud_state(file, row)
-                raise CloudJobBlocked('outcome_unknown') from None
-            row.update(job=job, state='accepted')
+                raise
+        if not row.get('job'):
+            row.update(job=job, state='accepted', error=None)
             save_cloud_state(file, row)
         expected = dict(identity, job=job)
         while True:
@@ -1026,10 +1121,61 @@ def model_handoff(target, job, digest, provider, local, runner, prompt_key=None)
     return state['state'] == 'accepted'
 
 
+def checkpoint_attempt(logs, target, slot, digest):
+    """Only a pending slot grants a new POST. An old job is always GET-only."""
+    if not isinstance(slot, dict) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{4}', slot.get('run', '')):
+        raise CloudJobBlocked('checkpoint_invalid')
+    case = logs.parent.name
+    root = logs.parents[2] / slot['run']
+    if files.linked(root) or files.linked(target):
+        raise CloudJobBlocked('checkpoint_invalid')
+    if 'job' not in slot:
+        # Shared across successors: even an orphaned worker cannot spend a
+        # slot twice. A lost slot without a job record is NOT non-admission.
+        pending = root / 'slots' / case / target.name
+        if files.linked(pending.parent) or files.linked(pending.parent.parent):
+            raise CloudJobBlocked('checkpoint_invalid')
+        try:
+            with files.read_file(pending) as stream:
+                if stream.read(65) != digest.encode():
+                    raise CloudJobBlocked('checkpoint_input_changed')
+            pending.unlink()
+        except OSError:
+            raise CloudJobBlocked('checkpoint_claim_missing') from None
+        return None
+    job = slot['job']
+    source = root / case / 'logs' / target.name
+    if (not isinstance(job, str) or not re.fullmatch('[a-f0-9]{32}', job) or source == target
+            or any(files.linked(p) for p in (source, source.parent, source.parent.parent))):
+        raise CloudJobBlocked('checkpoint_invalid')
+    # The successor owns its own private copies. Never edit an older ledger,
+    # reuse extracted files or trust a previous business verdict.
+    row = read_cloud_state(source/'job.json')
+    if not row or row.get('job', job) != job or row.get('identity', {}).get('input_sha256') != digest:
+        raise CloudJobBlocked('job_binding_mismatch')
+    for name in ('model-key.json', 'job.json'):
+        prior = read_cloud_state(source/name)
+        if prior:
+            save_cloud_state(target/name, prior)
+    if (source/'result.tgz').exists():
+        with files.read_file(source/'result.tgz') as stream:
+            data = stream.read(MAX_RESULT + 1)
+        if len(data) > MAX_RESULT:
+            raise CloudJobBlocked('result_publication_conflict')
+        files.atomic_write(target/'result.tgz', data)
+    return job
+
+
 def main():
     task,kit,logs = map(Path,sys.argv[1:4])
     opts = cloud_json(sys.argv[5])
+    checkpoint = opts.pop('checkpoint', None)
+    recover_jobs = opts.pop('recover_jobs', {})
     proof = proof_request(opts)
+    if (not isinstance(recover_jobs, dict) or recover_jobs and (not proof or not opts.get('cloud') or
+            any(not re.fullmatch('attempt-[1-9][0-9]*', k) or not isinstance(v, str) or not re.fullmatch('[a-f0-9]{32}', v)
+                for k, v in recover_jobs.items()))):
+        raise CloudJobBlocked('job_binding_mismatch')
     modern = opts.get('cloud')
     if 'cloud' in opts and modern is None:
         raise CloudJobBlocked('metadata_invalid')
@@ -1042,10 +1188,18 @@ def main():
     if opts.get('browser_origin'):
         opts = dict(opts, desktop=False)
     provider = opts.get('model_provider')
+    slots = None
+    if checkpoint is not None:
+        if (not isinstance(checkpoint, dict) or proof or not modern or modern.get('mode') != 'eval'
+                or recover_jobs or not isinstance(checkpoint.get('slots'), list)
+                or len(checkpoint['slots']) != int(sys.argv[4]) or not all(isinstance(v, dict) for v in checkpoint['slots'])):
+            raise CloudJobBlocked('checkpoint_invalid')
+        slots = checkpoint['slots']
+    needs_start = slots is None or any('job' not in slot for slot in slots)
     runner = access() if provider or modern is not None else None
     bindings = opts.get('input_bindings')
     base_url = opts.get('model_base_url')
-    if bindings or provider:
+    if needs_start and (bindings or provider):
         try:
             health = request('GET','/healthz',runner=runner,timeout=8)
         except RunnerTransportError:
@@ -1060,7 +1214,7 @@ def main():
         if base_url and health.get('model_upstream') != 'openai-https-v1':
             raise RuntimeError('Runner does not support custom model upstreams')
     prompt_key = None
-    if provider:
+    if provider and needs_start:
         local = json.loads(sys.argv[6])
         if (opts.get('browser_origin') or provider not in ('openai','anthropic')
                 or local.get('source') not in ('prompt','environment','keychain','shared-keychain')):
@@ -1073,6 +1227,8 @@ def main():
             raise RuntimeError('Runner does not support temporary model access')
     payload = bundle(task,kit,opts)
     payload_digest = hashlib.sha256(payload).hexdigest()
+    if checkpoint is not None and checkpoint.get('input_sha256') != payload_digest:
+        raise CloudJobBlocked('checkpoint_input_changed')
     for n in range(1,int(sys.argv[4])+1):
         target = logs/('attempt-'+str(n))
         target.mkdir(exist_ok=modern is not None)
@@ -1085,7 +1241,10 @@ def main():
                 delivered = delivery is True
                 failed = delivery is False
         if modern is not None:
-            status = cloud_job(payload, modern, target, services=opts.get('services', {}), runner=runner, on_status=handoff)
+            previous = checkpoint_attempt(logs, target, slots[n-1], payload_digest) if slots else recover_jobs.get(target.name)
+            selected = dict(modern, job=previous) if previous else modern
+            status = cloud_job(payload, selected, target, services=opts.get('services', {}), runner=runner,
+                               on_status=handoff if provider and not previous else None)
             job = status['job']
             last = status['stage']
             # Keep the complete outer audit beside job.json (job + identity)
@@ -1094,6 +1253,12 @@ def main():
             if provider and not delivered:
                 saved = read_cloud_state(target/'model-key.json') or {}
                 delivered = saved.get('state') == 'accepted'
+                if (previous and saved.get('state') in ('outcome_unknown', 'submitting') and last == 'complete'
+                        and status.get('audit', {}).get('model_handoff') == 'consumed'):
+                    # The VM consumed the original envelope; do not submit it
+                    # again. Only update the successor's local acknowledgement.
+                    save_cloud_state(target/'model-key.json', dict(saved, state='accepted', recovered=True))
+                    delivered = True
             if provider and not delivered:
                 ambiguous = saved.get('state') in ('submitting', 'outcome_unknown')
                 raise CloudJobBlocked('model_handoff_unknown' if ambiguous else 'model_handoff_incomplete')
@@ -1197,6 +1362,11 @@ def main():
                         if len(trials) != 1:
                             raise RuntimeError('Expected one trial and one independently recorded browser')
                         measurement.write_text(json.dumps(dict(measured,interrupted=False,trial=trials[0])))
+                    if checkpoint is not None:
+                        names = [p.name for p in (staging/'harbor').iterdir() if (p/'result.json').is_file()]
+                        if len(names) != 1:
+                            raise CloudJobBlocked('eval_execution_incomplete')
+                        save_cloud_state(target/'trial.json', {'trial': names[0]})
                     if modern is not None:
                         publish_cloud_attempt(staging/'harbor', logs, target, int(sys.argv[4]))
                     else:
@@ -1246,22 +1416,44 @@ def reconcile_attempt(target, *, recover=False, runner=None):
         if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
             raise CloudJobBlocked('input_identity_invalid')
         result = {'input_sha256': digest}
-        if not row.get('job'):
-            limited = row.get('state') == 'rejected' and row.get('error') == 'self_service_hourly_limit'
-            return dict(result, status='self_service_hourly_limit' if limited else 'outcome_unknown')
-        job = row['job']
-        if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
-            raise CloudJobBlocked('job_state_invalid')
-        result['job'] = job
-        expected = dict(cloud_options(dict(identity, upload_authorized=True)), input_sha256=digest, job=job)
-        if dict(identity, job=job) != expected:
+        key = row.get('idempotency_key')
+        if isinstance(key, str) and (GUARD.fullmatch(key) or re.fullmatch('[a-f0-9]{32}', key)):
+            result['diagnostic_id'] = 'req-' + hashlib.sha256(key.encode()).hexdigest()[:20]
+        job = row.get('job')
+        if not job:
+            if row.get('state') == 'rejected' and row.get('error') in (
+                    'self_service_hourly_limit', 'runner_preflight_unavailable', 'not_accepted'):
+                return dict(result, status=row['error'], accepted=False)
+            if not row.get('idempotency_key') or row.get('state') not in ('submitting', 'outcome_unknown'):
+                return dict(result, status='outcome_unknown')
+        if identity != dict(cloud_options(dict(identity, upload_authorized=True)), input_sha256=digest):
             raise CloudJobBlocked('job_binding_mismatch')
         try:
             runner = access() if runner is None else runner
         except Exception:
             return dict(result, status='runner_access_missing')
-        if row.get('scope') != dict(origin=runner[0], principal_sha256=hashlib.sha256(runner[1].strip().encode()).hexdigest()):
+        scope = row.get('scope') or {}
+        if scope.get('origin') != runner[0]:
             return dict(result, status='job_binding_mismatch')
+        same_ticket = scope.get('principal_sha256') == hashlib.sha256(runner[1].strip().encode()).hexdigest()
+        if not same_ticket and not GUARD.fullmatch(row.get('idempotency_key') or ''):
+            return dict(result, status='job_binding_mismatch')
+        if not job or not same_ticket:
+            state, found = lookup_submission(row, runner, request)
+            if job and found != job:
+                return dict(result, status='job_binding_mismatch')
+            if state == 'expired':
+                return dict(result, status='job_expired', job=found, accepted=True)
+            if state == 'not_accepted':
+                return dict(result, status=state, accepted=False)
+            if state != 'accepted':
+                return dict(result, status='admission_pending' if state == 'pending' else 'outcome_unknown')
+            job = found
+            result['recovered_by_request'] = True
+        if not isinstance(job, str) or not re.fullmatch('[0-9a-f]{32}', job):
+            raise CloudJobBlocked('job_state_invalid')
+        result['job'] = job
+        expected = dict(identity, job=job)
         marker = read_cloud_state(target/'model-key.json') or {}
         if marker.get('state') in ('accepted', 'outcome_unknown', 'unavailable', 'submitting'):
             result['local_model_handoff'] = marker['state']
@@ -1271,14 +1463,19 @@ def reconcile_attempt(target, *, recover=False, runner=None):
             return dict(result, status=error.code)
         except Exception:
             return dict(result, status='status_unavailable')
+        result['accepted'] = True
         result['status'] = status['stage']
         audit = status.get('audit', {})
-        for key in ('cleanup_verified', 'machine_deleted'):
+        if audit.get('failure_stage') in ('provision', 'run', 'retrieve', 'cleanup'):
+            result['failure_stage'] = audit['failure_stage']
+        if audit.get('model_handoff') in ('offered', 'submitted', 'consumed'):
+            result['remote_model_handoff'] = audit['model_handoff']
+        for key in ('cleanup_verified', 'machine_deleted', 'execution_excluded', 'account_start_credited'):
             result[key] = audit.get(key) if isinstance(audit.get(key), bool) else None
         count = audit.get('eval_count')
         result['eval_count'] = count if type(count) is int and count >= 0 else None
         # Never return arbitrary error text, account data, or provider payloads.
-        if status.get('error') in ('vm_execution_failed', 'eval_cleanup_unverified', 'machine_cleanup_unverified',
+        if status.get('error') in ('vm_execution_failed', 'job_interrupted', 'eval_cleanup_unverified', 'machine_cleanup_unverified',
                                    'receipt_binding_mismatch', 'receipt_invalid', 'receipt_digest_mismatch'):
             result['error'] = status['error']
         if recover and status['stage'] == 'complete' and not status.get('error'):
@@ -1306,9 +1503,8 @@ def packed_job(target, manifest, *, resume=False, runner=None):
             raise CloudJobBlocked('known_job_required')
         if saved.get('identity') != identity:
             raise CloudJobBlocked('job_binding_mismatch')
-        if not saved.get('job'):
-            raise CloudJobBlocked('outcome_unknown')
-        meta['job'] = saved['job']
+        if saved.get('job'):
+            meta['job'] = saved['job']
         payload = None
     else:
         with files.read_file(target/'input.tgz') as source:
@@ -1376,6 +1572,10 @@ if __name__=='__main__':
         sys.exit(0)
     elif len(sys.argv) == 4 and sys.argv[1] == '--resume':
         print(json.dumps(cloud_job(None, json.loads(sys.argv[3]), Path(sys.argv[2]))))
+        sys.exit(0)
+    elif len(sys.argv) == 5 and sys.argv[1] == '--input-digest':
+        options = cloud_json(sys.argv[4])
+        print(hashlib.sha256(bundle(Path(sys.argv[2]), Path(sys.argv[3]), options)).hexdigest())
         sys.exit(0)
     elif len(sys.argv) == 6 and sys.argv[1] == '--pack':
         options = cloud_json(sys.argv[5])

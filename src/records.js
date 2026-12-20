@@ -57,7 +57,7 @@ export const runIndexFile = (runsDirectory) => path.join(runsDirectory, RUN_INDE
 
 export function appendRunIndex(runsDirectory, entry) {
   if (!entry?.event || !entry?.run_id) throw new Error('A run index entry needs event and run_id.');
-  appendLine(runIndexFile(runsDirectory), { at: new Date().toISOString(), ...entry }, Boolean(entry.parallel));
+  appendLine(runIndexFile(runsDirectory), { at: new Date().toISOString(), ...entry }, Boolean(entry.parallel || entry.checkpoint || entry.resumed_from));
 }
 
 // { exists, broken, runs: Map(run_id -> { start, finish }) }, in index order.

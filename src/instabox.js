@@ -313,17 +313,33 @@ function proofOptions(options, cloud) {
   return { proof: cloudProof(options.proof, cloud?.mode), desktop: false };
 }
 
-export function hostedCall(item, target, logs, options, steps) {
-  const attempts = options.attempts ?? 1;
+function hostedArgs(item, options, steps) {
   const access = options.modelAccess;
   const cloud = options.cloud === undefined ? undefined : cloudJobOptions(options.cloud, Object.keys(item.hosts));
-  const args = { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
+  return { steps, agent: options.agent, desktop: options.desktop, model: options.model, services: item.hosts,
     ...(cloud ? { cloud } : {}),
     ...proofOptions(options, cloud),
+    ...(options.recoverJobs ? { recover_jobs: options.recoverJobs } : {}),
     ...(options.browserOrigin ? { browser_origin: options.browserOrigin } : {}),
     ...(item.journey_case?.input_bindings ? { input_bindings: item.journey_case.input_bindings } : {}),
     ...(access ? { model_provider: access.provider, ...(access.baseUrl ? { model_base_url: access.baseUrl } : {}) } : {}),
     hosted_required: Object.keys(item.hosts).filter((name) => usesHostedProvider(name)) };
+}
+
+// Use exactly the worker's deterministic archive, without writing an archive
+// to the project or putting checkpoint/credential metadata inside the bundle.
+export function hostedInputDigest(item, options, steps) {
+  const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--input-digest', item.directory,
+    options.harness, JSON.stringify(hostedArgs(item, options, steps))], { encoding: 'utf8', timeout: 60000, maxBuffer: 4096 });
+  if (result.status !== 0 || !/^[0-9a-f]{64}$/.test(result.stdout.trim())) throw cloudBlocked('checkpoint_pack_failed');
+  return result.stdout.trim();
+}
+
+export function hostedCall(item, target, logs, options, steps) {
+  const attempts = options.attempts ?? 1;
+  const access = options.modelAccess;
+  const args = hostedArgs(item, options, steps);
+  if (options.checkpoint) args.checkpoint = options.checkpoint;
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     ...(args.proof ? { proof: args.proof } : {}),
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,

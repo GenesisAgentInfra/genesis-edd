@@ -3,7 +3,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { digest, localPath, readJSON } from './project.js';
+import { ROOT, digest, localPath, readJSON } from './project.js';
+import { spawnPython } from './python.js';
 import { cloudBlocked } from './hosted-job.js';
 import { reviewEval } from './confirm.js';
 import { combineReview } from './plan.js';
@@ -42,7 +43,21 @@ export function reviewedInputs(repo, name, root) {
 }
 
 const limit = 'self_service_hourly_limit';
-export function submissionState(logs) {
+const refused = new Set([limit, 'runner_preflight_unavailable', 'not_accepted']);
+
+export function inspectAttempt(dir, recover = false) {
+  const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--reconcile-attempt', dir,
+    recover ? 'recover' : 'inspect'], { encoding: 'utf8', timeout: recover ? 240000 : 60000, maxBuffer: 8192 });
+  try {
+    if (result.status === 0) {
+      const row = JSON.parse(result.stdout);
+      if (typeof row?.status === 'string') return row;
+    }
+  } catch { /* interrupted local reader */ }
+  return { status: 'reconciliation_unavailable' };
+}
+
+export function submissionState(logs, includeKnown = false) {
   const entries = [];
   for (const attempt of numbered(logs, /^attempt-\d+$/)) {
     const file = localPath(logs, `${attempt}/job.json`);
@@ -50,33 +65,55 @@ export function submissionState(logs) {
     let row;
     try { row = readJSON(file); } catch { throw cloudBlocked('job_state_invalid'); }
     if (row?.job && ['complete', 'failed', 'blocked'].includes(row.receipt?.stage) && row.receipt.job === row.job) continue;
-    if (!row?.job && row?.state === 'rejected' && row.error === limit) continue;
+    if (!row?.job && row?.state === 'rejected' && refused.has(row.error)) continue;
     const input = row?.identity?.input_sha256;
-    if (row?.job) throw cloudBlocked('known_job_requires_recovery');
-    if (!['outcome_unknown', 'submitting'].includes(row?.state) || typeof input !== 'string' || !/^[a-f0-9]{64}$/.test(input)) throw cloudBlocked('outcome_unknown');
-    entries.push({ attempt, input });
+    if (row?.job && !includeKnown) throw cloudBlocked('known_job_requires_recovery');
+    if ((!row?.job && !['outcome_unknown', 'submitting'].includes(row?.state)) || typeof input !== 'string' || !/^[a-f0-9]{64}$/.test(input)) throw cloudBlocked('outcome_unknown');
+    entries.push({ attempt, input, known: row?.job, guarded: row?.idempotency_key?.startsWith('g1.') });
   }
   return entries;
 }
 
-// A fresh upload approval alone cannot resolve a lost POST. The operator
-// must first confirm the specific case, step and input were never accepted.
-export function reconciliations(root, cases, confirmed) {
-  const entries = [];
+// A preview only reads remote admission. Freeze its disposition in the plan
+// and repeat the lookup before execution. A missing row never grants a retry.
+export function reconciliations(root, cases, confirmed, pending) {
+  const entries = [], recovering = [], manual = [];
   for (const { id } of cases) {
     const dir = localPath(root, `checks/${id}`);
     for (const step of numbered(dir, /./)) {
       if (step === 'check.json') continue;
-      for (const { attempt, input } of submissionState(localPath(dir, `${step}/logs`))) {
-        entries.push({ case: id, step, attempt, input_sha256: input });
+      const logs = localPath(dir, `${step}/logs`);
+      for (const { attempt, input, known, guarded } of submissionState(logs, !!pending)) {
+        const entry = { case: id, step, attempt, input_sha256: input };
+        const report = pending ? inspectAttempt(localPath(logs, attempt)) : null;
+        if (report?.input_sha256 === input && report.accepted === true && /^[0-9a-f]{32}$/.test(report.job)) {
+          const plan = pending.get(id);
+          const fixture = plan.toRun.find(f => f.name === step);
+          const count = step === '_probe' ? Number(plan.probe) : fixture ? plan.attempts(fixture) : 0;
+          if (!/^attempt-[1-9]\d*$/.test(attempt) || Number(attempt.slice(8)) > count
+              || !['complete', 'queued', 'validate', 'provision', 'boot', 'upload', 'run', 'retrieve', 'download', 'cleanup'].includes(report.status)) {
+            throw cloudBlocked('known_job_requires_recovery');
+          }
+          recovering.push({ ...entry, job: report.job });
+          continue;
+        }
+        if (known || report?.job) throw cloudBlocked('known_job_requires_recovery');
+        if (report?.status === 'not_accepted' && report.accepted === false && report.input_sha256 === input) {
+          entries.push({ ...entry, source: 'cloud' });
+          continue;
+        }
+        if (guarded) throw cloudBlocked(report?.status === 'admission_pending' ? 'admission_pending' : 'outcome_unknown');
+        manual.push(input);
+        entries.push(entry);
       }
     }
   }
-  const expected = entries.map((row) => row.input_sha256);
-  if (expected.length !== confirmed.length || new Set(expected).size !== expected.length || new Set(confirmed).size !== confirmed.length || expected.some((id) => !confirmed.includes(id))) {
+  if (manual.length !== confirmed.length || new Set(manual).size !== manual.length || new Set(confirmed).size !== confirmed.length || manual.some(id => !confirmed.includes(id))) {
     throw cloudBlocked('outcome_unknown');
   }
-  return entries;
+  // Never rename a step out from under a job that still needs to be read.
+  if (entries.some(e => recovering.some(r => r.case === e.case && r.step === e.step))) throw cloudBlocked('known_job_requires_recovery');
+  return { entries, recovering };
 }
 
 export function archiveConfirmed(root, id, step, confirmed) {
@@ -98,7 +135,7 @@ export function interruption(call) {
       const file = localPath(call.logs, `attempt-${i}/job.json`);
       if (!existsSync(file)) continue;
       const row = readJSON(file);
-      if (!row.job && row.state === 'rejected' && row.error === limit) return limit;
+      if (!row.job && row.state === 'rejected' && refused.has(row.error)) return row.error;
     }
   } catch (error) { return error.code && error.status === 'blocked' ? error.code : 'job_state_invalid'; }
   return null;
@@ -121,7 +158,7 @@ export function evalInterruption(call, ended, checkModel) {
       const file = localPath(call.logs, `attempt-${i}/job.json`);
       if (!existsSync(file)) return i === 1 ? missingJobReason(call.logs) : 'job_record_missing';
       const row = readJSON(file);
-      if (!row?.job) return row?.state === 'rejected' && row.error === limit ? limit : 'outcome_unknown';
+      if (!row?.job) return row?.state === 'rejected' && refused.has(row.error) ? row.error : 'outcome_unknown';
       if (row.error === 'status_unavailable') return 'status_unavailable';
       if (row.receipt?.job !== row.job || !['blocked', 'failed', 'complete'].includes(row.receipt.stage)) {
         return 'known_job_requires_recovery';
@@ -145,6 +182,6 @@ export function paused(reason, quota) {
     : 'Wait for quota, then preview remaining proofs without --case and approve the new plan. No automatic retry.')
     : reason === 'cloud_quota_unavailable' ? 'Check Cloud login and runner quota support. Preview again before uploading.'
       : reason === 'upload_plan_changed' ? 'Finish independent review, sync and validate again, then preview a new plan.'
-        : 'Stop. Reconcile saved job records with the runner before any new upload. Never retry an unknown POST.';
+        : 'Preserve the check directory. Run --plan-upload again to reconcile automatically before any new upload.';
   return { status: 'paused', passed: false, reason, ...(quota ? { quota } : {}), next };
 }

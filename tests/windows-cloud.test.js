@@ -1,11 +1,12 @@
 // Portable tests run on both CI hosts. Never use the current user's profile.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import childProcess, { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { AFTER, BEFORE, CHANGE, confirmChecks, expectationsOf, readyProject, setResults, startLoop, writeExpectations } from './helpers/edd.js';
 import { offlinePool, offlineSpawn } from './helpers/hosted-pool.js';
@@ -204,7 +205,7 @@ state['save_cloud_state'](target/'job.json', dict(format='genesis.cloud-job/1',s
 sys.exit(1)`);
   const spawn = offlineSpawn('package-proof-runner.py');
   const original = childProcess.spawnSync;
-  let dialogs = 0, submissions = 0, cancel = true, temp;
+  let dialogs = 0, submissions = 0, cancel = true, temp, interruptAt;
   const mock = t.mock.method(childProcess, 'spawnSync', (program, args, opts) => {
     if (['powershell.exe', 'zenity', 'osascript'].includes(path.basename(program))) {
       dialogs++;
@@ -223,7 +224,9 @@ sys.exit(1)`);
         command[command.length - 7] = stub;
         submissions++;
       }
-      return original(program, [testPool], { ...opts, env: { ...opts.env, SYNTHETIC_PUBLIC_KEY: publicOffer }, input: Buffer.concat([Buffer.from(JSON.stringify(plan)), opts.input.subarray(cut)]) });
+      const executed = original(program, [testPool], { ...opts, env: { ...opts.env, SYNTHETIC_PUBLIC_KEY: publicOffer }, input: Buffer.concat([Buffer.from(JSON.stringify(plan)), opts.input.subarray(cut)]) });
+      if (submissions === interruptAt) throw new Error('simulated parent exit');
+      return executed;
     }
     return spawn(program, args, opts);
   });
@@ -274,5 +277,132 @@ sys.exit(1)`);
   const report = JSON.parse(out);
   assert.equal(report.records[0].status, 'outcome_unknown');
   assert.equal(report.records[1].status, 'not_started');
+  assert.equal(report.next, 'reconcile_again');
+  assert.equal(report.counts.unresolved, 1);
+  assert.equal(report.counts.not_submitted, report.records.length - 1);
   assert.equal(readFileSync(record, 'utf8'), before);
+  assert.equal(startRun(repo, CHANGE, { resume: failed.run_id }).execution_status, 'blocked');
+  assert.equal(dialogs, 3);
+
+  // Crash the parent after the last worker finished, before run.json. Start a
+  // distinct CLI process. Its only transport is the synthetic Runner, and it
+  // cannot read the original prompt pipe or invoke a model.
+  process.env.PACKAGE_TEST_MODE = 'application-model';
+  submissions = 0;
+  interruptAt = trial.cases.length;
+  assert.throws(() => startRun(repo, CHANGE, approved), /simulated parent exit/);
+  const last = JSON.parse(readFileSync(path.join(runs, 'index.jsonl'), 'utf8').trim().split('\n').at(-1));
+  assert.equal(last.event, 'start');
+  assert.equal(existsSync(path.join(runs, last.run_id, 'run.json')), false);
+  const loader = path.join(dir, 'offline.mjs');
+  writeFileSync(loader, `import { offlineSpawn } from '${new URL('./helpers/hosted-pool.js', import.meta.url).href}';
+    import child from 'node:child_process'; import { createRequire, syncBuiltinESMExports } from 'node:module';
+    child.spawnSync = offlineSpawn('package-proof-runner.py'); syncBuiltinESMExports();`);
+  const posted = readFileSync(vars.PACKAGE_TEST_TRACE, 'utf8');
+  assert.throws(() => startRun(repo, CHANGE, { resume: last.run_id, modelBaseUrl: 'https://changed.example/v1' }),
+    { code: 'checkpoint_input_changed' });
+  // A lost handoff ACK can be reconciled only against confirmed consumption
+  // and a valid model-bound VM result. The source marker remains untouched.
+  const marker = path.join(runs, last.run_id, last.cases[0], 'logs/attempt-1/model-key.json');
+  writeFileSync(marker, JSON.stringify({ format: 'genesis.cloud-job/1', state: 'outcome_unknown' }));
+  const next = (...args) => JSON.parse(execFileSync(process.execPath, ['--import', pathToFileURL(loader).href, cli, 'run', 'resume', CHANGE,
+    '--repo', repo, '--run', last.run_id, ...args], { encoding: 'utf8', timeout: 60000 }));
+  const preview = next('--plan');
+  assert.equal(preview.recovery.starts, 0, JSON.stringify(preview.recovery));
+  assert.equal(preview.recovery.recover, trial.cases.length);
+  assert.equal(preview.execution_status, 'preview');
+  const completed = next();
+  assert.equal(completed.execution_status, 'completed', JSON.stringify(completed.cloud_pause));
+  assert.equal(completed.is_baseline, true);
+  assert.equal(completed.resumed_from, last.run_id);
+  assert.equal(completed.usage.attempts, 0);
+  assert.equal(JSON.parse(readFileSync(marker)).state, 'outcome_unknown');
+  const recoveredMarker = path.join(runs, completed.run_id, last.cases[0], 'logs/attempt-1/model-key.json');
+  assert.equal(JSON.parse(readFileSync(recoveredMarker)).recovered, true);
+  assert.equal(readFileSync(vars.PACKAGE_TEST_TRACE, 'utf8'), posted);
+  assert.equal(existsSync(path.join(runs, last.run_id, 'run.json')), false);
+  assert.doesNotMatch(JSON.stringify(completed), /FAKE-LOCAL-KEY|NEVER_SEND|principal_sha256/);
+});
+
+test('formal checkpoint verifies completed attempts, resumes once and rejects drift, lost records and a second replacement', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project', parent: root(t) });
+  const { repo, tools } = project;
+  const trace = path.join(tools.directory, 'trace');
+  for (const [name, value] of Object.entries({ GENESIS_EDD_RUNNER_URL: 'https://synthetic.invalid', GENESIS_EDD_RUNNER_TOKEN: 'NEVER_SEND',
+    PACKAGE_TEST_TRACE: trace, PACKAGE_TEST_MODE: 'application', PACKAGE_TEST_BREAK: '', PACKAGE_TEST_USAGE: 'yes' })) {
+    const previous = process.env[name];
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+    process.env[name] = value;
+  }
+  offlinePool(t, 'package-proof-runner.py');
+  const cloud = { env: 'instabox', authorizeUpload: true, jobs: 1 };
+  const { plan } = checkEval(repo, CHANGE, { env: 'instabox', planUpload: true });
+  assert.equal(checkEval(repo, CHANGE, { ...cloud, approvedPlan: plan.digest }).passed, true);
+  confirmChecks(project);
+  const posted = () => readFileSync(trace, 'utf8').trim().split('\n').map(row => JSON.parse(row)).filter(row => !row.proof);
+  process.env.PACKAGE_TEST_BREAK = 'lost-status';
+  const failed = startRun(repo, CHANGE, { ...cloud, trial: true, attempts: 2 });
+  assert.equal(failed.execution_status, 'error');
+  assert.equal(posted().length, 2);
+  assert.equal(failed.cloud_pause.issues[0].reason, 'status_unavailable');
+  const source = path.join(failed.directory, 'run.json');
+  const original = readFileSync(source);
+  const resume = (extra = {}) => startRun(repo, CHANGE, { resume: failed.run_id, ...extra });
+  process.env.PACKAGE_TEST_BREAK = '';
+  setResults(repo, AFTER);
+  assert.throws(() => resume(), { code: 'checkpoint_input_changed' });
+  setResults(repo, BEFORE);
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+  const lock = new DatabaseSync(path.join(failed.directory, '..', 'cloud-lock.sqlite'));
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    assert.throws(() => resume(), { code: 'cloud_run_active' });
+  } finally { lock.close(); }
+  const id = failed.cloud_pause.issues[0].case;
+  const checks = path.join(repo, '.genesis/edd', CHANGE, 'evals', id, 'tests/checks.json');
+  const saved = readFileSync(checks);
+  writeFileSync(checks, saved + '\n');
+  assert.throws(() => resume(), { code: 'checkpoint_input_changed' });
+  writeFileSync(checks, saved);
+  const cached = path.join(failed.directory, id, 'logs/attempt-1/result.tgz');
+  const originalBytes = readFileSync(cached);
+  writeFileSync(cached, 'bad archive');
+  const damaged = resume({ preview: true });
+  assert.equal(damaged.execution_status, 'blocked');
+  assert.equal(damaged.recovery.records[0].reason, 'result_digest_mismatch');
+  writeFileSync(cached, originalBytes);
+  const preview = resume({ preview: true });
+  assert.equal(preview.execution_status, 'preview', JSON.stringify(preview.recovery));
+  assert.equal(preview.recovery.recover, 2);
+  assert.equal(preview.recovery.starts, failed.skipped.length * 2);
+  assert.equal(preview.recovery.quota.required, preview.recovery.starts);
+  assert.equal(posted().length, 2);
+  assert.throws(() => resume({ authorizeUpload: true, approvedPlan: 'changed' }), { code: 'recovery_plan_changed' });
+  const restored = resume({ authorizeUpload: true, approvedPlan: preview.recovery.digest });
+  assert.equal(restored.execution_status, 'completed', JSON.stringify(restored.cloud_pause));
+  assert.equal(restored.resumed_from, failed.run_id);
+  assert.equal(failed.usage.cost_usd, 0.1);
+  assert.equal(restored.usage.cost_usd, Number((0.2 + failed.skipped.length * 0.3).toFixed(2)));
+  assert.equal(restored.usage.attempts, preview.recovery.starts + 1);
+  assert.notEqual(restored.run_id, failed.run_id);
+  assert.deepEqual(readFileSync(source), original);
+  assert.equal(posted().length, 2 + preview.recovery.starts);
+  assert.throws(() => resume(), { code: 'checkpoint_already_resumed' });
+  assert.throws(() => startRun(repo, CHANGE, { resume: restored.run_id }), { code: 'checkpoint_not_paused' });
+
+  process.env.PACKAGE_TEST_BREAK = 'provision';
+  const expect = writeExpectations(repo, expectationsOf(project.packages, BEFORE));
+  const base = startRun(repo, CHANGE, { ...cloud, baseline: true, expect });
+  assert.equal(base.is_baseline, false);
+  const proposed = startRun(repo, CHANGE, { resume: base.run_id });
+  assert.equal(proposed.recovery.replacements, 1, JSON.stringify(proposed.recovery));
+  const before = posted().length;
+  const retry = startRun(repo, CHANGE, { resume: base.run_id, authorizeUpload: true, approvedPlan: proposed.recovery.digest });
+  const blocked = startRun(repo, CHANGE, { resume: retry.run_id, preview: true });
+  assert.equal(blocked.execution_status, 'blocked');
+  assert.equal(blocked.recovery.replacements, 0);
+  assert.equal(posted().length, before + 1);
+  rmSync(path.join(retry.directory, proposed.recovery.records[0].case, 'logs/attempt-1/job.json'));
+  assert.equal(startRun(repo, CHANGE, { resume: retry.run_id }).recovery.records[0].status, 'job_record_missing');
+  assert.equal(posted().length, before + 1);
 });

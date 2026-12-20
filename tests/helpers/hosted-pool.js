@@ -14,6 +14,11 @@ export function offlineSpawn(adapter) {
   return (program, args, options) => {
     assert.notEqual(program, 'docker');
     assert.notEqual(program, 'harbor');
+    if (args.includes(client) && args.includes('--reconcile-attempt') && adapter === 'package-proof-runner.py') {
+      const cmd = [...args];
+      cmd.splice(cmd.indexOf(client), 0, replacement);
+      return original(program, cmd, options);
+    }
     if (args.includes(client) && args.includes('--cloud-quota')) {
       return { status: 0, stdout: JSON.stringify({ limited: false }) };
     }
