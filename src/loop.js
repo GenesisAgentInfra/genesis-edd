@@ -213,12 +213,15 @@ const readLoopSafe = (repo, name) => {
 // counts the cost the adapter reports.
 function budgetOptions(options, fallback = { iterations: 5, minutes: null, run_minutes: 60 }) {
   const iterations = options.iterations ?? fallback.iterations;
+  const technical = options.technicalRuns ?? fallback.technical_runs;
+  if (technical !== undefined && (!Number.isSafeInteger(technical) || technical < 1)) throw new Error('--max-technical-runs must be a positive integer.');
   const clock = typeof fallback.minutes === 'number';
   const minutes = options.minutes ?? (clock ? fallback.minutes : fallback.run_minutes);
   const cost = options.maxCost ?? fallback.max_cost_usd;
   if (!Number.isInteger(iterations) || iterations < 1 || !(minutes > 0)) throw new Error('--max-iterations is a whole number of 1 or more and --max-minutes a number above 0.');
   if (cost !== undefined && cost !== null && !(cost > 0)) throw new Error('--max-cost is an amount in US dollars above 0.');
-  return { iterations, ...(clock ? { minutes } : { minutes: null, run_minutes: minutes }), ...(typeof cost === 'number' ? { max_cost_usd: cost } : {}) };
+  return { iterations, ...(technical !== undefined ? { technical_runs: technical } : {}),
+    ...(clock ? { minutes } : { minutes: null, run_minutes: minutes }), ...(typeof cost === 'number' ? { max_cost_usd: cost } : {}) };
 }
 
 // The minutes a budget allows, in its own measure.
@@ -226,7 +229,8 @@ const minutesOf = (budget) => (typeof budget.run_minutes === 'number' ? budget.r
 // The cost cap of a budget, or no cap.
 const capOf = (budget) => (typeof budget?.max_cost_usd === 'number' ? budget.max_cost_usd : Infinity);
 // Whether a budget allows more than another, in any of its limits.
-const exceeds = (budget, than) => budget.iterations > than.iterations || minutesOf(budget) > minutesOf(than) || capOf(budget) > capOf(than);
+const exceeds = (budget, than) => budget.iterations > than.iterations || (budget.technical_runs ?? budget.iterations) > (than.technical_runs ?? than.iterations)
+  || minutesOf(budget) > minutesOf(than) || capOf(budget) > capOf(than);
 
 const without = (value, key) => Object.fromEntries(Object.entries(value).filter(([entry]) => entry !== key));
 
@@ -848,9 +852,10 @@ export function startLoop(repo, name, options = {}) {
   const warnings = [...inputWarnings, ...(ledger.note && !ledger.gap ? [ledger.note] : [])];
   // The budget is the one the user confirmed with the checks, unless the
   // flags give another.
-  const flagged = options.iterations !== undefined || options.minutes !== undefined || options.maxCost !== undefined;
+  const flagged = options.iterations !== undefined || options.technicalRuns !== undefined || options.minutes !== undefined || options.maxCost !== undefined;
   const confirmedBudget = confirmation?.run_plan?.budget ?? null;
   const budget = budgetOptions(options, confirmedBudget ?? undefined);
+  if (budget.technical_runs < budget.iterations) throw new Error('--max-technical-runs must cover --max-iterations.');
   const { iterations } = budget;
   const minutes = minutesOf(budget);
   const unit = typeof budget.run_minutes === 'number' ? 'run minutes' : 'minutes';
@@ -2331,7 +2336,7 @@ export function writeReport(repo, name, options = {}) {
   // the loop before it and a lost full run included, so that the header and
   // loop status give one count.
   const place = budgetPlace(all, status.loop, id) || index + 1;
-  const of = status.loop.budget ? ` of ${status.loop.budget.iterations}` : '';
+  const of = status.loop.budget ? ` of ${status.loop.budget.technical_runs ?? status.loop.budget.iterations}` : '';
   const text = `# ${name}: run ${id}${screen ? ` (final run of ${screen.run_id})` : ''}
 
 Code \`${short(run.code_snapshot?.commit)}\`${run.code_snapshot?.patch ? ' + code.patch' : ''} · verdict \`${run.verdict}\` · baseline \`${baseline}\` · full run ${place}${of} · tier \`${status.loop.tier}\`
@@ -2664,8 +2669,8 @@ export function reviewLoop(repo, name, options = {}) {
 // original budget, every revision and the budget each run fell under.
 export function budgetLoop(repo, name, options = {}) {
   if (!nonempty(options.by) || !nonempty(options.ref)) throw new Error('--by and --ref name who agreed to the budget and where they said so. A budget is the user\'s decision.');
-  const values = { iterations: options.maxIterations ?? options.iterations, minutes: options.maxMinutes ?? options.minutes, maxCost: options.maxCost };
-  if (values.iterations === undefined && values.minutes === undefined && values.maxCost === undefined) throw new Error('Give at least one of --max-iterations, --max-minutes and --max-cost.');
+  const values = { iterations: options.maxIterations ?? options.iterations, technicalRuns: options.technicalRuns, minutes: options.maxMinutes ?? options.minutes, maxCost: options.maxCost };
+  if (Object.values(values).every(value => value === undefined)) throw new Error('Give at least one of --max-iterations, --max-minutes and --max-cost, or --max-technical-runs.');
   const { loop, status } = recordableLoop(repo, name, 'The budget cannot be revised');
   const phase = loopPhase(status);
   const budgetEnd = status.ended?.reason === 'stop_budget';
@@ -2678,6 +2683,7 @@ export function budgetLoop(repo, name, options = {}) {
   if (!isRecord(loop.budget)) gaps.push(gap('budget_unknown', 'loop', 'loop.json records no budget for this loop, so there is nothing to revise.', 'user', 'business'));
   if (gaps.length) throw blocked(`The budget cannot be revised: ${gaps.map((entry) => entry.message).join(' ')}`, gaps);
   const revised = budgetOptions(values, loop.budget);
+  if (revised.technical_runs < revised.iterations) throw new Error('--max-technical-runs must cover --max-iterations.');
   const at = new Date().toISOString();
   const revision = { at, by: options.by.trim(), ref: options.ref.trim(), from: loop.budget, to: revised, used: status.loop.used, after_runs: status.runs.length, resumed: budgetEnd };
   loop.budget_original ??= loop.budget;
@@ -3125,8 +3131,9 @@ export function acceptLoop(repo, name, options = {}) {
   const runMinutes = typeof budget?.run_minutes === 'number'
     ? spendUsage(runsDirectory, spent.filter((entry) => entry.started_at < run.started_at)).minutes ?? 0 : null;
   const overMinutes = runMinutes !== null ? runMinutes >= budget.run_minutes : typeof budget?.minutes === 'number' && late >= budget.minutes;
-  if (budget && (position > budget.iterations || overMinutes)) {
-    warnings.push(`${run.run_id} was made past the budget the user agreed to (${position > budget.iterations ? `full run ${position} of ${budget.iterations}`
+  const technicalLimit = budget?.technical_runs ?? budget?.iterations;
+  if (budget && (position > technicalLimit || overMinutes)) {
+    warnings.push(`${run.run_id} was made past the budget the user agreed to (${position > technicalLimit ? `full run ${position} of ${technicalLimit}`
       : runMinutes !== null ? `started after ${shownMinutes(runMinutes)} of ${shownMinutes(budget.run_minutes)} run minutes` : `started ${late} minutes into ${budget.minutes}`}). The acceptance is recorded with the budget and what was used.`);
   }
   if (selfReview) warnings.push('The final review was a self review: the agent that changed the code reviewed it. accepted.json records that.');

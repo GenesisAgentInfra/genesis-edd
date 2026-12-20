@@ -97,6 +97,7 @@ export function planResume(runs, start, binding, inputs, attempts, hasProvider, 
         record.reason = 'checkpoint_receipt_mismatch';
         continue;
       }
+      if (row.vm_failure) record.vm_failure = row.vm_failure;
       if (row.accepted === false && !slot.job && !row.job && !row.local_model_handoff &&
           ['not_accepted', 'self_service_hourly_limit', 'runner_preflight_unavailable'].includes(row.status)) {
         slots.push(slot.replacement_for ? { replacement_for: slot.replacement_for } : {});

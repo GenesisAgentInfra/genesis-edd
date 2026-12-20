@@ -71,6 +71,19 @@ cancelled, stop. Use `environment`, `keychain` or `shared-keychain` only by
 explicit choice; never switch sources on failure. No saved keys for custom roots.
 For local runs keep the existing Docker host-variable approval flow.
 
+**User-operated launch.** If the user wants to launch a full Cloud model run
+locally, first rule out a pending or submitted attempt using the ledger. Where
+local execution is permitted, `edd run prepare-launch <change> --repo <app>
+--model-provider openai --attempts 1` accepts the same public model routing flags
+and, for a baseline, `--baseline --expect <repo-relative file>`. No upload,
+key or approval flags. Give the user the returned Windows review launcher (or
+the returned absolute CLI command if no launcher is available). Only the user opens it,
+checks scope, types RUN and enters a key in the masked dialog. Never use it to
+override a refusal or a host policy. It expires after 30 minutes; stale inputs
+or a used launch require checking the ledger first. Follow the normal run
+records yourself. Do not request terminal output or duplicate the start.
+Windows redirected CLI JSON escapes Unicode for PowerShell 5.1.
+
 A saved choice is not consent to execute. With fresh approval, use `run start --authorize-upload` for inherited Cloud or `run start --env docker` for local execution. Start the requested run unless an existing host task for it is pending. After an interruption,
 inspect that task before starting another run; read a finished result instead
 of repeating it. Use the installed skill directory given at invocation.
