@@ -82,18 +82,22 @@ function start() {
       if (running.size || (next < children.length && !stopping)) start();
       else finish();
     };
+    // A recovery-only worker must not receive the prompt pipe, even when
+    // the same wave also contains a newly authorized submission.
+    const slots = key && JSON.parse(command.at(-2)).checkpoint?.slots;
+    const sendKey = key && (!slots || slots.some(slot => !slot.job));
     let child;
     try {
       const output = openSync(log, 'w');
       try {
-        child = spawn(command[0], command.slice(1), { stdio: [key ? 'pipe' : 'ignore', output, output], detached: process.platform !== 'win32', windowsHide: true, ...(cwd ? { cwd } : {}),
+        child = spawn(command[0], command.slice(1), { stdio: [sendKey ? 'pipe' : 'ignore', output, output], detached: process.platform !== 'win32', windowsHide: true, ...(cwd ? { cwd } : {}),
           env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !unset.includes(key))), ...env } });
       } finally { closeSync(output); }
     } catch (error) {
       end(null, null, error.message);
       continue;
     }
-    if (key && child.stdin) {
+    if (sendKey && child.stdin) {
       // Early child exit is reported by the normal exit/error handlers.
       child.stdin.on('error', () => {});
       child.stdin.end(key);

@@ -15,14 +15,14 @@ import { deferReasons, probeInput, probeJob, probeCoverage, probeServices, recor
 import { composeText } from './compose.js';
 import { stageApplication, stageDaytonaTask } from './daytona.js';
 import { matchesDesktopMovie } from './desktop.js';
-import { spawnPython } from './python.js';
 import { promptModelKey } from './model-prompt.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { modelSelection, requireModelSource } from './model-plan.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
-import { archiveConfirmed, evalInterruption, interruption, missingJobReason, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
-import { hostedCall, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
+import { archiveConfirmed, evalInterruption, inspectAttempt, interruption, missingJobReason, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
+import { checkpointAttempt, checkpointOptions, initializeCheckpoint, planResume, resumeSource } from './run-recovery.js';
+import { hostedCall, hostedInputDigest, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
 import { checkProofInputs, proofBatch } from './proof-batch.js';
 import { preflightShell } from './eval-shell.js';
@@ -1320,8 +1320,10 @@ function indexedRun(directory, name, start, finish, state) {
   // A package with steps is read by the layout its start entry recorded, or,
   // for an entry written before it kept one, by the package as it is now.
   const layoutOf = (id) => start.check_steps?.[id] ?? packageLayout(path.dirname(directory), id);
-  const attempts = lost ? [] : cases.flatMap(({ id }) => readAttempts(path.join(folder, id, 'attempts.json')) ?? trialAttempts(path.join(folder, id), layoutOf(id)));
-  const counted = usageOf(attempts);
+  const counted = usageOf(lost ? [] : cases.flatMap(({ id }) => {
+    const entries = readAttempts(path.join(folder, id, 'attempts.json')) ?? trialAttempts(path.join(folder, id), layoutOf(id));
+    return unaccountedAttempts(entries, start.checkpoint?.cases?.[id]);
+  }));
   const usage = lost
     ? { minutes: typeof finish?.minutes === 'number' ? finish.minutes : null, attempt_minutes: null, attempts: 0, reported: 0,
       ...Object.fromEntries(USAGE_KEYS.map((key) => [key, null])) }
@@ -1332,6 +1334,7 @@ function indexedRun(directory, name, start, finish, state) {
     started_at: start.started_at ?? start.at ?? null, ...(finish?.at ? { finished_at: finish.at } : {}),
     execution_status: state, verdict: lost && !start.parallel ? 'fail' : null, is_baseline: false,
     ...(start.parallel ? { parallel: start.parallel } : {}),
+    ...(start.resumed_from ? { resumed_from: start.resumed_from } : {}),
     spec_snapshot: { id: name, sha256: start.spec ?? null },
     ...(start.side === 'base' ? {} : { loop: start.loop ?? null }),
     code_snapshot: start.code?.snapshot ?? null, code_identity: start.code?.identity ?? null,
@@ -1642,6 +1645,13 @@ export function usageOf(attempts) {
   };
 }
 
+// Recovered evidence keeps its original usage for scoring and reports, but
+// a linked run only spends usage that earlier records did not already count.
+function unaccountedAttempts(entries, checkpoint) {
+  if (!checkpoint) return entries;
+  return entries.filter((entry, i) => !checkpoint.slots[i]?.accounted);
+}
+
 const readAttempts = (file) => {
   try {
     const { attempts } = readJSON(file);
@@ -1879,6 +1889,7 @@ function harborCall(harbor, item, given, options) {
     const call = hostedCall(item, target, logs, options, packageSteps(directory).length || 1);
     // Only the validated, per-run option selects the independent display.
     if (options.browserOrigin) call.connectedBrowser = true;
+    if (options.checkpoint) call.checkpoint = options.checkpoint;
     return call;
   }
   const overlay = stopOverlay(directory, target);
@@ -1916,7 +1927,7 @@ function proofCall(item, target, options, proof) {
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-proof-')));
   try {
     const directory = stageDaytonaTask(item, { scratch, tree: options.repo, files: options.files, harness: options.harness });
-    if (options.batch) checkProofInputs(options.batch, item.id, directory, proof, options.attempts ?? 1);
+    const recoverJobs = options.batch && checkProofInputs(options.batch, item.id, directory, proof, options.attempts ?? 1);
     const { hosts, cloud } = stageHostedEval(directory, { catalog: options.catalog ?? cloudCatalog, uploadAuthorized: true });
     const kit = path.join(scratch, '.proof-adapter');
     mkdirSync(kit);
@@ -1927,7 +1938,7 @@ function proofCall(item, target, options, proof) {
       const files = listFiles(directory).sort().map((file) => [path.relative(directory, file), digest(readFileSync(file))]);
       proof = { ...proof, context_sha256: digest(JSON.stringify([item.id, proof, files])).slice(7) };
     }
-    const call = harborCall(null, { id: item.id, directory, hosts }, target, { backend: 'instabox', cloud, proof,
+    const call = harborCall(null, { id: item.id, directory, hosts }, target, { backend: 'instabox', cloud, proof, recoverJobs,
       attempts: options.attempts, agent: options.agent, withheld: options.withheld, timeout: options.timeout, harness: kit });
     return { ...call, proofScratch: scratch, proof };
   } catch (error) {
@@ -2126,9 +2137,20 @@ export function readCase(call, item, checks, result) {
         return { name: entry.name, directory, outcome: null, error };
       }
     }) : [];
-  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
-  const started = (trial) => Date.parse(trial.outcome?.started_at);
-  trials.sort(trials.every((trial) => Number.isFinite(started(trial))) ? (a, b) => started(a) - started(b) || byName(a, b) : byName);
+  // Separate VMs do not share a clock. Use the validated trial-to-slot
+  // mapping instead of sorting retries by timestamps or random trial IDs.
+  if (call.checkpoint) {
+    const ordinal = new Map();
+    for (let i = 1; i <= attempts; i++) {
+      const marker = localPath(logs, `attempt-${i}/trial.json`);
+      if (existsSync(marker)) ordinal.set(readJSON(marker).trial, i);
+    }
+    if (trials.every(trial => ordinal.has(trial.name))) trials.sort((a, b) => ordinal.get(a.name) - ordinal.get(b.name));
+  } else {
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+    const started = (trial) => Date.parse(trial.outcome?.started_at);
+    trials.sort(trials.every((trial) => Number.isFinite(started(trial))) ? (a, b) => started(a) - started(b) || byName(a, b) : byName);
+  }
   let execution = { status: 'completed' };
   // Stopped at the timeout, Harbor may still write a result for the trial it
   // was in, recording only that it was cancelled. The timeout is the cause.
@@ -2345,7 +2367,7 @@ export function readCase(call, item, checks, result) {
     warnings.add(`${item.id}: an outside service blocked ${blocked.map((entry) => `${entry.check} (${entry.cause})`).join(', ')}. A blocked check is unknown: no evidence, not a failure of the code. Fix the access (a credential, an account, the user's allowance), not the code.`);
   }
   // Its minutes are those of its attempts.
-  const usage = usageOf(entries);
+  const usage = usageOf(unaccountedAttempts(entries, call.checkpoint));
   const pendingManual = item.journey_case ? manualEntries(item) : [];
   // A complete video can show a sign-in page or a network error. Even
   // incidental live pages without a Spec marker need independent review.
@@ -3055,15 +3077,16 @@ export function checkEval(repo, name, options = {}) {
   const pending = new Map(finished.map((item) => [item.id, inventory(item)]));
   const starts = [...pending.values()].reduce((n, entry) => n + entry.starts, 0);
   const reviewDigest = hosted && starts ? reviewedInputs(repo, name, root) : null;
-  const reconciled = reconciliations(root, finished, options.confirmedUnaccepted ?? []);
+  const { entries: reconciled, recovering } = reconciliations(root, finished, options.confirmedUnaccepted ?? [],
+    hosted && (preview || scoped) ? pending : null);
   if (preview || scoped) {
-    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled });
+    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled, recovering });
     if (scoped && batch.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
     run.batch = batch;
   }
   if (hosted) {
     if (starts && !preview) needTools();
-    const quota = runnerQuota(starts);
+    const quota = runnerQuota(starts - recovering.length);
     const stop = quota.status === 'ready' ? null : paused(quota.status === 'unavailable' ? 'cloud_quota_unavailable' : 'self_service_hourly_limit', quota);
     if (preview) return { status: 'preview', upload_authorized: false, plan: batch, quota, already_proved: current,
       next: stop?.next ?? (starts ? 'Ask once for the exact batch. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep the same selection and timeout.' : 'No Cloud proof jobs are pending.') };
@@ -3074,7 +3097,7 @@ export function checkEval(repo, name, options = {}) {
     mkdirSync(target, { recursive: true });
     if (toRun.length || (probeNeeded && !keepProbe)) needTools();
     for (const entry of readdirSync(target)) {
-      if (entry === 'check.json') continue;
+      if (entry === 'check.json' || recovering.some(row => row.case === item.id && row.step === entry)) continue;
       if ((entry === PROBE_FOLDER ? !keepProbe : !kept.has(entry)) && !archiveConfirmed(root, item.id, entry, reconciled)) {
         rmSync(path.join(target, entry), { recursive: true, force: true });
       }
@@ -3566,7 +3589,32 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
   return { ...receipt, ...probeCoverage(runtime, receipt.services), status: 'verified', execution_status: 'completed' };
 }
 
+// Node 22 emits an experimental warning on the first synchronous SQLite load.
+// Keep CLI errors parseable as one JSON document on stderr. Forward every
+// other warning and restore the hook before opening the database or running IO.
+function openRunLock(file) {
+  const emit = process.emitWarning;
+  let sqlite;
+  try {
+    process.emitWarning = function (message, type, ...args) {
+      if (type === 'ExperimentalWarning' && message === 'SQLite is an experimental feature and might change at any time') return;
+      return emit.call(this, message, type, ...args);
+    };
+    sqlite = createRequire(import.meta.url)('node:sqlite');
+  } finally {
+    process.emitWarning = emit;
+  }
+  return new sqlite.DatabaseSync(file);
+}
+
 export function startRun(repo, name, options = {}) {
+  const resuming = options.resume !== undefined;
+  if (resuming) {
+    if (options.env && options.env !== 'instabox' || options.mode || options.retryAfter || options.unavailable || options.browserOrigin) {
+      throw cloudBlocked('checkpoint_invalid');
+    }
+    options = { ...options, env: 'instabox' };
+  }
   // Programmatic callers must not accidentally run locally when the change
   // selected Cloud. Reading the saved choice never grants an upload.
   if (options.env === undefined && options.defer === undefined && options.unavailable === undefined) {
@@ -3577,8 +3625,23 @@ export function startRun(repo, name, options = {}) {
   if (options.mode === 'verify') return verifyRuntime(repo, name, options);
   const held = [];
   const session = {};
-  let lock;
+  let lock, cloudLock;
   try {
+    if (options.env === 'instabox' && !options.browserOrigin && options.unavailable === undefined) {
+      const runs = localPath(eddDirectory(repo, name), 'runs');
+      if (resuming && !existsSync(runs)) throw cloudBlocked('checkpoint_unavailable');
+      mkdirSync(runs, { recursive: true });
+      cloudLock = openRunLock(localPath(runs, 'cloud-lock.sqlite'));
+      try { cloudLock.exec('BEGIN IMMEDIATE'); } catch (error) {
+        if (error.errcode !== 5) throw error;
+        throw cloudBlocked('cloud_run_active');
+      }
+      if (resuming) {
+        const { start, saved } = resumeSource(repo, runs, options.resume);
+        session.source = start;
+        options = { ...saved, ...options };
+      }
+    }
     const inputs = !options.trial && !options.baseline ? parallelRunInputs(repo, name) : null;
     if (!inputs) {
       if (options.retryAfter !== undefined) throw new Error('--retry-after belongs to a joined candidate run.');
@@ -3589,8 +3652,7 @@ export function startRun(repo, name, options = {}) {
     const root = eddDirectory(repo, name);
     const runs = path.join(root, 'runs');
     mkdirSync(runs, { recursive: true });
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
-    lock = new DatabaseSync(path.join(runs, 'parallel-lock.sqlite'));
+    lock = openRunLock(path.join(runs, 'parallel-lock.sqlite'));
     try { lock.exec('BEGIN IMMEDIATE'); } catch (error) {
       if (error.errcode !== 5) throw error;
       throw blocked('A candidate run for this change is already active.', repo, name, [{ code: 'parallel_run_active', layer: 'machine', owner: 'agent', kind: 'technical', message: 'Read the active run from workflow status.' }]);
@@ -3601,6 +3663,7 @@ export function startRun(repo, name, options = {}) {
   } finally {
     session.key?.fill(0);
     lock?.close();
+    cloudLock?.close();
     for (const folder of held) rmSync(folder, { recursive: true, force: true });
   }
 }
@@ -4213,15 +4276,15 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // With --affected the approval is asked for the packages that run, once
   // they are known, and never for a run that runs nothing.
   const approval = options.approvedBy !== undefined ? { by: options.approvedBy.trim(), ref: options.ref.trim(), at: new Date().toISOString() } : null;
-  const costGate = (items) => {
+  const costGate = (items, counts = perCase) => {
     const modelCalling = executes && (Boolean(model) || modelAccess || items.some(liveCase));
     if (!modelCalling || (!modelAccess && confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
     const live = items.filter(liveCase).map((item) => item.id);
     throw blocked('Model use for this run needs approval.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
       model: modelAccess?.mapping?.name ?? model ?? null, live,
       ...(modelAccess ? { provider: modelAccess.provider, api_root: modelAccess.baseUrl ?? 'provider default', source: modelAccess.source,
-        scope: side, cases: items.length, attempts_by_case: Object.fromEntries(items.map(({ id }) => [id, perCase[id]])),
-        total_attempts: items.reduce((sum, { id }) => sum + perCase[id], 0), loop_max_cost_usd: plan?.budget?.max_cost_usd ?? null } : {}),
+        scope: side, cases: items.length, attempts_by_case: Object.fromEntries(items.map(({ id }) => [id, counts[id]])),
+        total_attempts: items.reduce((sum, { id }) => sum + counts[id], 0), loop_max_cost_usd: plan?.budget?.max_cost_usd ?? null } : {}),
       message: modelAccess ? 'Approve this run’s scope and possible provider charges with --approved-by NAME --ref REF. Attempts are not model call counts. No USD estimate required. A Loop cost limit applies to reported cost after runs, not a separate baseline; only the provider can enforce a hard cap.' : `This run calls a model (${[...(model ? [`model ${model}`] : []), ...(live.length ? [`${declare(live)} a live dependency`] : [])].join('; ')}) and no checks confirmation of this Spec export records the user's plan yet, so its cost is the user's decision: --approved-by NAME --ref REF records who approved it and where they said so. \`eval review\` lists such runs for the user.` }]);
   };
   // The attempts each package makes in this run. A trial makes one unless
@@ -4230,7 +4293,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   const perCase = Object.fromEntries(ready.map((item) => [item.id, trial
     ? (inLoop ? attemptsFor(item, plan, { partial: true, attempts: options.attempts }) : options.attempts ?? 1)
     : attemptsFor(item, plan, { partial, attempts: options.attempts, role })]));
-  if (!options.affected) costGate(ready);
+  if (!options.affected && !session.source) costGate(ready);
   const attempts = trial ? options.attempts ?? 1
     : role === 'screen' || (partial && options.attempts === undefined) ? 1 : options.attempts ?? plan.attempts ?? 1;
   // A final run runs first the packages whose gating checks failed before,
@@ -4518,7 +4581,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     progress(`affected: ${ready.length} of ${ready.length + notRun.length} packages run (${ready.map((item) => item.id).join(', ')}); ${notRun.length} not run`);
   }
   const started = new Date();
-  if (modelAccess && executes) requireModelSource(repo, modelAccess);
+  if (modelAccess && executes && !session.source) requireModelSource(repo, modelAccess);
   const remoteTasks = new Map();
   if (browserOrigin) {
     const { status } = browserControl('status', { origin: browserOrigin });
@@ -4577,9 +4640,47 @@ function recordRun(repo, name, options, session, held, joined = null) {
       }
     }
   }
-  if (executes && order.length && modelAccess?.source === 'prompt') {
+  const checkpointed = backend === 'instabox' && !browserOrigin && executes && !parallel && order.length > 0;
+  if (session.source && !checkpointed) throw cloudBlocked('checkpoint_input_changed');
+  const taskOptions = item => ({ backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true,
+    browserOrigin: remoteTasks.get(item.id)?.browserOrigin, cloud: remoteTasks.get(item.id)?.cloud,
+    model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30,
+    harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+  const savedOptions = checkpointed ? checkpointOptions(repo, options) : null;
+  const inputs = checkpointed ? Object.fromEntries(order.map(item => {
+    const staged = { ...item, ...remoteTasks.get(item.id) };
+    return [item.id, hostedInputDigest(staged, taskOptions(item), packageSteps(staged.directory).length || 1)];
+  })) : null;
+  const binding = checkpointed ? digest(JSON.stringify({ spec: spec.sha256, code: codeIdentity(code.snapshot, repo),
+    runtime: prepared?.digest, cases: order.map(item => item.id), perCase, digests, runDigests, buildDigest, inputs,
+    plan, side, role, finalOf, partial, loop: loop?.started_at, base: base?.run_id, declared, modelAccess, savedOptions })) : null;
+  let resume, approvedAttempts = perCase;
+  let newCases = order, newAttempts = order.reduce((sum, item) => sum + perCase[item.id], 0);
+  if (session.source) {
+    const prior = session.source;
+    resume = planResume(runs, prior, binding, inputs, perCase, Boolean(modelAccess), (id, n) => {
+      const folder = localPath(runs, `${prior.run_id}/${id}`);
+      const entries = readAttempts(localPath(folder, 'attempts.json')) ?? trialAttempts(folder, prior.check_steps?.[id]);
+      return Boolean(entries[n - 1]?.trial);
+    });
+    const summary = resume.summary;
+    newCases = order.filter(item => resume.remaining.some(r => r.case === item.id));
+    newAttempts = summary.starts;
+    if (options.preview || summary.status !== 'ready' || (newAttempts && !options.authorizeUpload)) {
+      return { change: name, execution_status: summary.status === 'ready' ? 'preview' : 'blocked',
+        recovery: summary, automatic_retry: false, ...(modelAccess ? { model: { provider: modelAccess.provider,
+          source: modelAccess.source, api_root: modelAccess.baseUrl ?? 'provider default', name: modelAccess.mapping?.name ?? model ?? null } } : {}) };
+    }
+    if ((newAttempts || options.approvedPlan !== undefined) && summary.digest !== options.approvedPlan) throw cloudBlocked('recovery_plan_changed');
+    if (newAttempts) {
+      approvedAttempts = Object.fromEntries(newCases.map(({ id }) => [id, resume.remaining.filter(r => r.case === id).length]));
+      costGate(newCases, approvedAttempts);
+      if (modelAccess) requireModelSource(repo, modelAccess);
+    }
+  }
+  if (executes && newAttempts && modelAccess?.source === 'prompt') {
     const waiting = Date.now();
-    session.key = promptModelKey(modelAccess, order.length, order.reduce((n, item) => n + perCase[item.id], 0));
+    session.key = promptModelKey(modelAccess, newCases.length, newAttempts);
     started.setTime(started.getTime() + Date.now() - waiting);
   }
   const unfinished = unfinishedRuns(runs);
@@ -4626,7 +4727,9 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // The run index learns of this run before Harbor starts: if its folder or
   // run.json goes, it still counts.
   if (parallel) parallel.live_cases = order.filter(liveCase).map((item) => item.id);
-  appendRunIndex(runs, { event: 'start', ...(cloud ? { backend } : {}), ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
+  const checkpoint = checkpointed ? initializeCheckpoint(runs, runId, savedOptions, binding, inputs, perCase, resume) : null;
+  const linkage = resume ? { resumed_from: session.source.run_id, recovery: resume.summary } : {};
+  appendRunIndex(runs, { event: 'start', ...(checkpoint ? { checkpoint } : {}), ...linkage, ...(cloud ? { backend } : {}), ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
     loop: side === 'base' ? null : loopRef, spec: spec.sha256, code: { identity: codeIdentity(snapshot, repo), snapshot },
     cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests,
     // Kept here too, so a run whose record is lost still says what it built.
@@ -4643,7 +4746,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     host_env: { mode: host.mode, names: host.names } });
   if (approval) {
     appendDecision(root, { type: 'cost_approval', by: approval.by, ref: approval.ref, run_id: runId, side, spec: spec.sha256,
-      cases: order.map((item) => item.id), model: model ?? null, attempts: perCase });
+      cases: newCases.map((item) => item.id), model: model ?? null, attempts: approvedAttempts });
   }
   // Packages run in waves, in their order: up to --jobs of them at the same
   // time, each as a Harbor job of its own, and a package that must run alone
@@ -4680,9 +4783,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
       // A baseline on the rebuilt start code builds every image from that folder.
       const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
       return harborCall(backend === 'instabox' ? null : harborCommand(), task, path.join(directory, item.id),
-        { backend, agent: agentOf(item), desktop: item.journey_case?.desktop === true, browserOrigin: remoteTasks.get(item.id)?.browserOrigin,
-          cloud: remoteTasks.get(item.id)?.cloud,
-          model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30, harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
+        { ...taskOptions(item), checkpoint: checkpoint?.cases[item.id] });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run', session.key);
@@ -4699,9 +4800,9 @@ function recordRun(repo, name, options, session, held, joined = null) {
         return reason ? [{ case: call.id, reason }] : [];
       });
       if (issues.length) {
-        cloudPause = { issues, automatic_retry: false, reconcile: ['run', 'reconcile', name, '--run', runId] };
+        cloudPause = { issues, automatic_retry: false, ...(checkpoint ? { resume: ['run', 'resume', name, '--run', runId, '--plan'] } : {}), reconcile: ['run', 'reconcile', name, '--run', runId] };
         skipped.push(...queue.splice(0).map((item) => ({ case: item.id, reason: 'cloud_paused' })));
-        warnings.push(`Cloud execution paused: ${issues.map((issue) => `${issue.case}: ${issue.reason}`).join(', ')}. Check job and model handoff receipts separately. Do not resubmit automatically.`);
+        warnings.push(`Cloud execution paused: ${issues.map((issue) => `${issue.case}: ${issue.reason}`).join(', ')}. Use run reconcile to recover saved requests. Do not start a replacement run.`);
       }
     }
     const seen = look();
@@ -4760,7 +4861,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // (identity_seconds): Harbor's own builds, which then find their layers
   // built, were always part of a run's minutes.
   const finished = new Date();
-  const attemptUsage = usageOf(outcomes.flatMap((outcome) => outcome.attempts));
+  const attemptUsage = usageOf(outcomes.flatMap(outcome => unaccountedAttempts(outcome.attempts, checkpoint?.cases[outcome.id])));
   const usage = { minutes: tenths((minutesBetween(started.toISOString(), finished.toISOString()) ?? 0) + (identity ? identity.seconds / 60 : 0)),
     ...(identity ? { identity_seconds: identity.seconds } : {}), attempt_minutes: attemptUsage.minutes,
     attempts: attemptUsage.attempts, reported: attemptUsage.reported, ...Object.fromEntries(USAGE_KEYS.map((key) => [key, attemptUsage[key]])) };
@@ -4804,7 +4905,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     warnings.push(`${miss.case}: the result of ${miss.checks.map((entry) => `${entry.check} (${entry.before} in ${miss.reference}, ${entry.after} here)`).join(', ')} changed although the build identity of the package did not. A run of the affected packages only (--affected) would have left ${miss.case} out with the earlier result.`);
   }
   const record = {
-    schema_version: '1.0', run_id: runId, side, scope,
+    schema_version: '1.0', run_id: runId, ...linkage, side, scope,
     // How a partial run chose its packages: case (--case) or affected
     // (--affected). A full run has none.
     ...(selection ? { selection } : {}),
@@ -5054,7 +5155,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   return {
     ...(parallel ? { parallel, disposition: parallelDisposition(record) } : {}),
     ...(prepared ? { runtime_digest: prepared.digest } : {}),
-    run_id: runId, directory, side, ...(cloud ? { backend } : {}), scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
+    run_id: runId, ...linkage, directory, side, ...(cloud ? { backend } : {}), scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
     // A run of the affected packages says in one fixed sentence how much of
     // the change it ran: of every package of the change, those it left out
     // and those that cannot run yet alike (skipped). not_run names the ones
@@ -5123,7 +5224,7 @@ export function showRun(repo, name, { run } = {}) {
 export function reconcileRun(repo, name, { run, recover = false } = {}) {
   if (typeof run !== 'string' || !/^\d{8}-\d{6}-[a-f0-9]{4}$/.test(run)) throw new Error('Pass a Cloud run ID with --run ID.');
   const runs = localPath(eddDirectory(repo, name), 'runs');
-  const start = readRunIndex(runs).runs.get(run)?.start;
+  const { start, finish } = readRunIndex(runs).runs.get(run) ?? {};
   if (start?.backend !== 'instabox' || !Array.isArray(start.cases) || !start.cases.length) throw new Error('No indexed Cloud attempts for this run.');
   const records = [];
   const recordFile = localPath(runs, `${run}/run.json`);
@@ -5142,21 +5243,34 @@ export function reconcileRun(repo, name, { run, recover = false } = {}) {
       throw new Error('Invalid indexed Cloud case or attempt count.');
     }
     for (let n = 1; n <= count; n++) {
-      const dir = localPath(runs, `${run}/${id}/logs/attempt-${n}`);
+      const checkpoint = start.checkpoint ? checkpointAttempt(runs, start, id, n) : null;
+      const dir = checkpoint?.dir ?? localPath(runs, `${run}/${id}/logs/attempt-${n}`);
       const item = { case: id, attempt: n };
+      if (checkpoint?.pending || checkpoint?.missing) {
+        records.push({ ...item, status: checkpoint.pending ? 'not_started' : 'job_record_missing' });
+        continue;
+      }
       if (!existsSync(path.join(dir, 'job.json'))) {
         records.push({ ...item, status: skipped.has(id) ? 'not_started' : missingJobReason(path.dirname(dir)) });
         continue;
       }
-      const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--reconcile-attempt', dir,
-        recover ? 'recover' : 'inspect'], { encoding: 'utf8', timeout: recover ? 240000 : 45000, maxBuffer: 8192 });
-      let row;
-      try { if (result.status === 0) row = JSON.parse(result.stdout); } catch { /* interrupted local reader */ }
-      records.push({ ...item, ...(row ?? { status: 'reconciliation_unavailable' }) });
+      records.push({ ...item, ...inspectAttempt(dir, recover) });
     }
   }
-  return { change: name, run_id: run, records, automatic_retry: false, run_changed: false,
-    note: 'GET only. A missing record does not prove non-acceptance. Key handoff is not usage or billing. A verified result.tgz is not a baseline or verdict.' };
+  const counts = { not_submitted: 0, active: 0, completed: 0, failed: 0, unresolved: 0 };
+  for (const row of records) {
+    if (row.status === 'not_started' || row.status === 'runner_preflight_unavailable' || row.accepted === false) counts.not_submitted++;
+    else if (row.status === 'complete') counts.completed++;
+    else if (['failed', 'blocked'].includes(row.status)) counts.failed++;
+    else if (row.accepted && row.status !== 'job_expired') counts.active++;
+    else counts.unresolved++;
+  }
+  const next = counts.unresolved || counts.active ? 'reconcile_again'
+    : start.checkpoint && finish?.execution_status !== 'completed' ? 'preview_resume'
+      : counts.completed ? 'review_existing_results' : 'review_cleanup_and_authorization';
+  return { change: name, run_id: run, records, counts, next, automatic_retry: false, run_changed: false,
+    ...(next === 'preview_resume' ? { resume: ['run', 'resume', name, '--run', run, '--plan'] } : {}),
+    note: 'GET only. Do not resubmit unresolved work. Key handoff is not usage or billing. A verified result.tgz is not a baseline or verdict.' };
 }
 
 // A run compared with a base record of its Spec export: by default the

@@ -3,6 +3,19 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.25.0
+
+- Cloud Check and Cloud evals use guarded submissions. If a reply is lost,
+  EDD can look up the original request without uploading it again. An
+  unresolved request still blocks a new attempt.
+- Use `run reconcile NAME --run ID --recover-results` to verify existing
+  results, then `run resume NAME --run ID --plan` to preview remaining
+  work. A resumed run links back to the original. New starts require
+  fresh approval; recovering results does not require another model key.
+- Update the plugin and run `init` in the same project. Keep the old
+  ledger. Runs made without recovery checkpoints cannot be retroactively
+  matched by request key. Use a Cloud runner with guarded job support.
+
 ## 0.24.0
 
 - For an approved Cloud eval, use `--env cloud --authorize-upload` and
