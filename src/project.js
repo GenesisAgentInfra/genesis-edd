@@ -76,6 +76,7 @@ export const SHIPPED_SKILL_HASHES = {
   'write-eval/assets/protocols/resend.py': ['sha256:07ee75b48a54a0f25238b1c99ee0f72af136e6720a34bb133acecc8696836e86', 'sha256:bfb348f72303af347c137d84c29aebd46f92ec39909a8e822a6e7d58f388e800'],
   'agent-spec/references/prepare.md': ['sha256:744b8db3e685dbd14bdd17bfad3db6ec44b555e9da11a10098a50519155deef7', 'sha256:29418e3c5f4ff435534d6ec277297a78ed76b38c17ca2047facbe08f9da2b749', 'sha256:3f3d9f86f4273a165499f265fa24bbaf2e50031f88286621e5694cecc30f5839', 'sha256:194f557ab7ef397598c26897e8976f00be5a277e9ff4f292b428f61b9030bb53', 'sha256:ed8adc9ff0421b25bc01ecfc9572c9f9c5d0ab52025b5f4b9c04078a5c3e74de'],
   'write-eval/scripts/finish.mjs': [
+    'sha256:9801d33ac91221ba53b43a2be950b7b1f9ceb3a55499bc6a73b53053df101c82',
     'sha256:5fcab53850af0a5f4c9871485360d110a713c09a89acf84abca90c11155bc965',
     'sha256:c296143ed112b06ebf17ccb4cf3eab984d43dc2d4802df865ec3a941b92989f0',
     'sha256:84c981137e48744d90940b7aa213e8e88c0e635557e2b0a96707daa3f1c41d5e',
@@ -89,6 +90,7 @@ export const SHIPPED_SKILL_HASHES = {
   'write-eval/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'loop-and-implement/scripts/run.mjs': ['sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858'],
   'write-eval/references/checks.md': [
+    'sha256:1ed80d3d08176f4511879c56a5b20e14472cb50e67b214e7235611072bc3ab05',
     'sha256:9f98cb2648dc39daae21fd90a666892cca2a28b7fb653d12d92261cbc86a6764',
     'sha256:4c9cbaf4984893ebc401640f13ff2d0d1da81e48b3f36a4496fd53eb78d015f8',
     'sha256:eea1320b3ccb1e46d547559a174a9e0a21703376263591969f6efd48d71ba26a',
@@ -99,6 +101,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:77d084661a1702e68321c5f73033a3bf8e56edc0f4e9fedca92e1f45111ee8ca',
   ],
   'write-eval/assets/checks.py': [
+    'sha256:79b1a7d2b2855f6ca05a0a06b3e4d74edd915add93793ead0868847832074a0e',
     'sha256:a4fcbb2c698922fa670c453b24f0e5134efc4df1b130be823b95311bf3702f4b',
     'sha256:c0c30fbaf363bf03e9fd2ab509e8f83583899e611be99609287a8ea6e6481cbc',
     'sha256:c2c98f4c3be574337c10a80229c160ea81688d9c5fa5fa30cbb5e67681c69ba1',
@@ -189,6 +192,7 @@ export const SHIPPED_SKILL_HASHES = {
   'agent-spec/scripts/run.mjs': [
     'sha256:68cc1cd20d84be061912cfaabaa683463598f5c82b577ae096ca77c31dd1c858','sha256:881a4b48652d858fa99c6cccacd9549910b64631152884beef6bb88a70fc1e9a'],
   'write-eval/references/commands.md': [
+    'sha256:3a1114fa1f1ad32221f996fbc23064dc857b4405ac23371dd6fed09f694116fe',
     'sha256:875961ab6d69ea17ac98a5da41104a46826b8913895d70d8ae6c303d14bfd4d0',
     'sha256:8f9fac7e8c776aa144f170d2a1930a378c18b9b3c60996bbcac2cdb9c00b04a6',
     'sha256:769a17e4f9f836600a12cd646b8933b945c37ab1dae24af8f20c09978e0520d0',
@@ -206,6 +210,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:a813f7603246e29b15d840429d5e7b9d5fd4af477d92e863ebbb3fe16de07f3f',
   ],
   'write-eval/SKILL.md': [
+    'sha256:7440c47c669b6e847a7e628f20107dc3aff65780b9a9514651b9463565e7ddf1',
     'sha256:52840c11e408590f0e4b3e11df3d7a86a2c92286b9502837fc12518a4e011313',
     'sha256:73cd68b17366f4e796e0bd135f3db8083cff2d60322a85f58d9af414eac6fa12',
     'sha256:6ec315c1ac21c0dbe4af1c6ebb4164f479ecfd405146a431b60efa0510d32478',
@@ -286,6 +291,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:cd3b501434b15d1400e6696aef287cb4bab6bd82f03d8ccf43c918b0e626a7fa',
   ],
   'run-eval/SKILL.md': [
+    'sha256:40d25d64ff5da3f796194b64ea3f791d5ceb09e66e9772e5ecd09142c8dbe33b',
     'sha256:8a2c7d897fcb422615bb432915ea4c798ccda10b6b2fb7f1071bc9b2572a0d95',
     'sha256:a39d236ee793e13790415a6953366831d5e3909270c6546d112ebcd6a81b00e7',
     'sha256:9e6975435e163bcec1c9c062ba3f25c2ee0647d70800524ee8c4940b628efb6d',
@@ -394,6 +400,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:631639bca1832991d74de46840d3ed3c811af7ee5c06e54a275e87ddde3c7494',
   ],
   'loop-and-implement/SKILL.md': [
+    'sha256:4857bf975be5b2020e6d9a8dbf843a013e68e347f7ba1cc11df0bb09a3d82e40',
     'sha256:82098bbbe760871e6266740aa4bc2e99fe56a668ea64671031ecf189869dbdfc',
     'sha256:328a694deaed8062b9e9f32420e4b165fc527c196599868f2366f306e09657f4',
     'sha256:edfdebe6731a36f54715d8505c0f6340b9e879ddf723d8182b1f0bdab5e7dbb5',
@@ -422,6 +429,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:050e1763bc049fa4d822742aefaec86fccd75f001c561cf8b3cec86dd08679e8',
   ],
   'loop-and-implement/references/loop.md': [
+    'sha256:eee7e182fdabfe81c9ea4d807c677370e6b32ad89a07a30c676286b30c4cdc4f',
     'sha256:0cb1255bfbebe071950ce6b7c858a00c5c8e2de919091743af7186d6fc5ba78d',
     'sha256:601bdbaa4ff3013e81b2308ef77230984f7a4f3a67f434762130665a7e4d21a5',
     'sha256:a1f65b15114103bd534f256bb46e8943e1e69e51c39809ea9f1c9c2d1d42efad',

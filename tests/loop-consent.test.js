@@ -1230,3 +1230,17 @@ test('a stuck loop stops only when the user asked for that with the plan', (t) =
   assert.ok(!status.warnings.some((warning) => warning.startsWith('stuck: ')), JSON.stringify(status.warnings));
   assertGapShape(refusedBeforeRun(project, {}, 'change_locked'), { reason: 'stop_stuck' });
 });
+
+test('total technical limit is recorded and cannot silently enlarge a confirmed budget', t => {
+  const { repo } = withBaseline(t, { startLoop: true, budget: { iterations: 1 } });
+  const flags = ['loop', 'start', CHANGE, '--repo', repo, '--max-iterations', '1', '--max-technical-runs', '2'];
+  const refused = cli(flags);
+  assert.equal(refused.status, 1);
+  assert.ok(codes(refused.json.gaps).includes('budget_over_confirmed'));
+  const accepted = cli([...flags, ...CONSENT_FLAGS]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.json.loop.budget.technical_runs, 2);
+  const revised = cli(['loop', 'budget', CHANGE, '--repo', repo, '--max-technical-runs', '3', ...CONSENT_FLAGS]);
+  assert.equal(revised.status, 0, revised.stderr);
+  assert.deepEqual([revised.json.budget.iterations, revised.json.budget.technical_runs], [1, 3]);
+});

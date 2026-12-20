@@ -9,7 +9,7 @@ import test from 'node:test';
 import { initProject, projectRoot, readJSON } from '../src/project.js';
 import { exportSpec, newSpec, validateSpec } from '../src/spec.js';
 import { newEval } from '../src/eval.js';
-import { checkEval, codeSnapshot, startRun } from '../src/run.js';
+import { budgetUsed, budgetRemaining, checkEval, codeSnapshot, startRun } from '../src/run.js';
 import { acceptLoop, loopStatus } from '../src/loop.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
@@ -658,4 +658,24 @@ test('once the budget is used up and only the review and acceptance are left, ru
   const next = startLoop(repo, CHANGE, { iterations: 3 });
   assert.deepEqual([next.loop.budget.iterations, next.loop.previous.length], [3, 1]);
   assert.equal(next.loop.consent.by, CONSENT.by);
+});
+
+test('effective evaluations and technical attempts have separate hard stops; old consent never grows', () => {
+  const measured = (runs, extra = {}, usage) => budgetUsed({ started_at: new Date().toISOString(),
+    budget: { iterations: 1, run_minutes: 30, ...extra } }, runs, undefined, usage);
+  const failedVM = { execution_status: 'error', verdict: 'unverified' };
+  const business = { execution_status: 'completed', verdict: 'fail' };
+  const extra = { technical_runs: 2 };
+  const first = measured([failedVM], extra);
+  assert.equal(first.exhausted, false);
+  assert.deepEqual([first.used.technical_runs, first.used.effective_iterations, first.used.inconclusive_runs], [1, 0, 1]);
+  assert.equal(budgetRemaining({ iterations: 1, ...extra }, first.used).runs, 1);
+  for (const run of [{ ...business, verdict: 'unverified' }, { ...business, code_changed_during_run: true },
+    { ...business, packages_changed_during_run: true }]) assert.equal(measured([run], extra).used.effective_iterations, 0);
+  assert.equal(measured([failedVM]).exhausted, true);
+  assert.equal(measured([business], extra).exhausted, true);
+  assert.equal(measured([failedVM, failedVM], extra).exhausted, true);
+  assert.equal(measured([failedVM, business], extra).used.effective_iterations, 1);
+  assert.equal(measured([failedVM], extra, { minutes: 30 }).exhausted, true);
+  assert.equal(measured([failedVM], { ...extra, max_cost_usd: 1 }, { cost_usd: 1 }).exhausted, true);
 });

@@ -313,3 +313,18 @@ assert doc['services']['edd-model']['networks'] == {'default': {'aliases': ['wri
     execFileSync('python3', ['-I', '-B', '-c', script, path.join(cloud, 'runner/vm/compose_services.py')], { input: JSON.stringify(doc) });
   }
 });
+
+test('a Slack post triggered by another provider checks the concrete channel roster before Cloud', t => {
+  const { kit, env } = portable(t, ['notion', 'slack']);
+  const roster = [{ id: 'C1', is_member: true }];
+  const trigger = { service: 'notion', method: 'POST', path: '/v1/pages', body: { channel: 'C1' } };
+  const action = { service: 'slack', method: 'POST', path: '/chat.postMessage', actor: 'U1', body: { channel: { $ref: 'body.channel' } } };
+  json(path.join(env, 'standins/notion.json'), { events: [{ id: 'notice', when: trigger, action }] });
+  const problems = () => {
+    json(path.join(env, 'standins/slack.json'), { collections: { users: [{ id: 'U1' }], channels: roster } });
+    return hostedCompatibility(kit, ['slack', 'notion'], env);
+  };
+  assert.equal(problems()[0].code, 'twin_seed_invalid');
+  roster[0].members = ['U1', 'U0GENBOT01'];
+  assert.deepEqual(problems(), []);
+});

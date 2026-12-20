@@ -47,6 +47,21 @@ def judge(data):
 
 
 class Evidence(unittest.TestCase):
+    def test_load_dual_ordinals_preserves_external_observation_and_rejects_missing_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'services'
+            folder.mkdir()
+            for name, parts in evidence()['services'].items():
+                lines = [json.dumps(dict(row, service_seq=i, global_seq=row['seq'], global_count=4))
+                         for i, row in enumerate(parts['ledger'], 1)]
+                (folder / (name + '.jsonl')).write_text('\n'.join(lines))
+                (folder / (name + '.events.json')).write_text(json.dumps(parts.get('events', [])))
+            result = judge(checks.load(tmp))
+            self.assertEqual(result['result'], 'pass')
+            self.assertEqual(result['effect_seqs'], [3, 4])
+            (folder / 'resend.jsonl').write_text('')
+            self.assertEqual(judge(checks.load(tmp))['result'], 'unknown')
+
     def test_new_ids_and_immediate_first_read_need_no_pending_poll(self):
         for thread, child in (("1800000000.111111", "1800000001.111112"), ("1900000000.000007", "1900000000.000010")):
             result = judge(evidence(thread, child))

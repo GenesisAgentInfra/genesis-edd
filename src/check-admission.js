@@ -152,7 +152,7 @@ export function missingJobReason(logs) {
 
 // Official eval jobs have a durable receipt per attempt. Do not infer a
 // submission, a charge or a business failure from a missing worker result.
-export function evalInterruption(call, ended, checkModel) {
+export function evalInterruption(call, ended, checkModel, details = {}) {
   try {
     for (let i = 1; i <= call.attempts; i++) {
       const file = localPath(call.logs, `attempt-${i}/job.json`);
@@ -162,6 +162,12 @@ export function evalInterruption(call, ended, checkModel) {
       if (row.error === 'status_unavailable') return 'status_unavailable';
       if (row.receipt?.job !== row.job || !['blocked', 'failed', 'complete'].includes(row.receipt.stage)) {
         return 'known_job_requires_recovery';
+      }
+      const vm = row.receipt.vm_failure;
+      if (row.receipt.stage !== 'complete' && vm && ['package', 'runtime_setup', 'prepare_twins', 'configure_agent',
+        'model_setup', 'harbor_run', 'seal_evidence', 'verify_proof'].includes(vm.step)) {
+        details.vm_step = vm.step;
+        if (Number.isInteger(vm.harbor_exit) && vm.harbor_exit >= 0 && vm.harbor_exit <= 100000) details.harbor_exit = vm.harbor_exit;
       }
       if (checkModel) {
         const marker = localPath(call.logs, `attempt-${i}/model-key.json`);

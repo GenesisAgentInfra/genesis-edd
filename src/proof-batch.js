@@ -8,6 +8,7 @@ import { ROOT, digest, listFiles, readJSON } from './project.js';
 import { stageDaytonaTask } from './daytona.js';
 import { cloudBlocked } from './hosted-job.js';
 import { hostedService, runtimeSidecar } from './instabox.js';
+import { repairPolicy, seedBoundary } from './seed-repairs.js';
 
 // Hash the portable copy, not the checkout: Docker exclusions, the selected
 // build context, and kit contents must be identical at preview and execution.
@@ -37,7 +38,9 @@ export function proofBatch(repo, change, root, harness, cases, options) {
       const pending = options.pending.get(item.id);
       const fixtures = (readJSON(path.join(task, 'tests/checks.json')).fixtures ?? []).map((f) => f.name).filter((id) => pending.fixtures.has(id));
       const probe = pending.probe;
-      return { case: item.id, ...proofInputs(task), twins: services.filter(hostedService),
+      const twins = services.filter(hostedService);
+      return { case: item.id, ...proofInputs(task), twins,
+        ...(options.seedRepairs !== undefined || options.repairOf !== undefined ? { boundary: seedBoundary(task, twins) } : {}),
         custom: services.filter((key) => !hostedService(key)), fixtures, probe,
         max_jobs: pending.starts - options.recovering.filter(row => row.case === item.id).length };
     });
@@ -47,6 +50,7 @@ export function proofBatch(repo, change, root, harness, cases, options) {
       review_digest: options.reviewDigest, confirmed_unaccepted: options.reconciled,
       ...(options.recovering.length ? { recover_existing: options.recovering } : {}),
       packages, max_jobs: packages.reduce((n, item) => n + item.max_jobs, 0) };
+    Object.assign(scope, repairPolicy(root, scope, options));
     return { ...scope, digest: digest(JSON.stringify(scope)) };
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }

@@ -1,6 +1,7 @@
 import { replayCommand } from './web-replay.js';
 import { modelAccess } from './model-access.js';
 import { inspectModel } from './model-plan.js';
+import { launch, prepareLaunch } from './run-launch.js';
 import { browserControl } from './browser-tools.js';
 import { changeEnvironment, normalizeEnvironment, selectEnvironment } from './change-environment.js';
 import { cloudBlocked } from './hosted-job.js';
@@ -297,6 +298,8 @@ Eval packages
                   [--yes | --allow-env NAME[,NAME]] [--full]
       Preview one Cloud batch with --plan-upload (no upload). After approval add
       --approved-plan SHA256 and --authorize-upload instead of --plan-upload.
+      Optional --seed-repairs 1..3 allows reviewed synthetic seed-only repairs for one hour.
+      Preview and execute a revision with --repair-of ORIGINAL_SHA256.
       Preview recovers saved requests automatically. For legacy inputs only,
       after operator reconciliation repeat --confirmed-unaccepted INPUT_SHA256
       for each lost POST verified never accepted, on both preview and execution.
@@ -398,6 +401,11 @@ Runs
       Check one safe synthetic request against the prepared CLI or HTTP app
       and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
       Cloud requires fresh --authorize-upload. --allow-env is local only.
+  run prepare-launch NAME --model-provider openai|anthropic [--baseline --expect FILE]
+      [--model-base-url URL --model-env MAPPING --model-name NAME] [--attempts N] [--timeout MINUTES]
+      Prepare a one-shot local review for a full Cloud model run. No key or upload.
+  run launch ID
+      Review interactively, authorize once, then enter the key in the masked dialog.
   run start NAME [--env docker|instabox|cloud|daytona] [--authorize-upload]
                  [--model-provider openai|anthropic --model-source prompt|environment|keychain|shared-keychain]
                  [--model-base-url HTTPS_API_ROOT] [--model-env base=VAR,key=VAR[,mode=VAR][,model=VAR] --model-name NAME] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
@@ -488,7 +496,9 @@ Runs
       Harbor projects only.
 
 Loop
-  loop start NAME [--by NAME --ref REF] [--max-iterations N] [--max-minutes M] [--max-cost USD]
+  loop start NAME [--by NAME --ref REF] [--max-iterations N] [--max-technical-runs T] [--max-minutes M] [--max-cost USD]
+      T caps all full launches; N caps conclusive evaluations when T is set.
+      Without T every full launch counts toward N. Never authorizes retries.
       Fixes the Spec, the baseline, the start code (the baseline's code), the
       packages, the plan, the tier and the budget of one loop. Needs the
       user's consent (--by, --ref) unless the latest confirmation recorded
@@ -521,7 +531,7 @@ Loop
       loop when it still runs.
   loop end NAME --reason TEXT [--by NAME --ref REF]
       Ends the running loop.
-  loop budget NAME [--max-iterations N] [--max-minutes M] [--max-cost USD] --by NAME --ref REF
+  loop budget NAME [--max-iterations N] [--max-technical-runs T] [--max-minutes M] [--max-cost USD] --by NAME --ref REF
       Revises the budget of a running loop, or lets a loop that stopped only
       on its budget go on.
   loop dispute NAME --check CASE:CHECK --evidence FILE
@@ -682,7 +692,7 @@ const OPTIONS = {
     'lint-part': { part: { type: 'string' } },
     sync: { case: { type: 'string', multiple: true }, part: { type: 'string' } },
     plan: { 'group-size': { type: 'string' } },
-    check: { env: { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' }, 'confirmed-unaccepted': { type: 'string', multiple: true }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
+    check: { env: { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'seed-repairs': { type: 'string' }, 'repair-of': { type: 'string' }, 'approved-plan': { type: 'string' }, 'confirmed-unaccepted': { type: 'string', multiple: true }, 'authorize-upload': { type: 'boolean' }, case: { type: 'string', multiple: true }, timeout: { type: 'string' }, jobs: { type: 'string' }, yes: { type: 'boolean' }, 'allow-env': { type: 'string', multiple: true },
       'keep-logs': { type: 'boolean' }, full: { type: 'boolean' } },
     confirm: {
       evaluator: { type: 'boolean' }, verdicts: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, tier: { type: 'string' },
@@ -692,6 +702,8 @@ const OPTIONS = {
     },
   },
   run: {
+    'prepare-launch': { 'model-provider': { type: 'string' }, 'model-base-url': { type: 'string' }, 'model-env': { type: 'string' },
+      'model-name': { type: 'string' }, baseline: { type: 'boolean' }, expect: { type: 'string' }, attempts: { type: 'string' }, timeout: { type: 'string' } },
     verify: { env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, proposal: { type: 'string' }, refresh: { type: 'boolean' }, input: { type: 'string' }, timeout: { type: 'string' }, defer: { type: 'string' }, 'allow-env': { type: 'string' } },
     start: {
       env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, 'browser-origin': { type: 'string' },
@@ -711,7 +723,7 @@ const OPTIONS = {
     cleanup: { run: { type: 'string' } },
   },
   loop: {
-    start: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
+    start: { 'max-technical-runs': { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
       direct: { type: 'boolean' }, runner: { type: 'string', multiple: true }, 'budget-runs': { type: 'string' } },
     status: { full: { type: 'boolean' }, all: { type: 'boolean' }, direct: { type: 'boolean' } },
     report: { run: { type: 'string' } },
@@ -719,7 +731,7 @@ const OPTIONS = {
     accept: { run: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, full: { type: 'boolean' }, direct: { type: 'boolean' }, judge: { type: 'string', multiple: true } },
     decline: { by: { type: 'string' }, ref: { type: 'string' }, reason: { type: 'string' }, direct: { type: 'boolean' } },
     end: { reason: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' }, direct: { type: 'boolean' } },
-    budget: { 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
+    budget: { 'max-technical-runs': { type: 'string' }, 'max-iterations': { type: 'string' }, 'max-minutes': { type: 'string' }, 'max-cost': { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' },
       direct: { type: 'boolean' }, runs: { type: 'string' } },
     dispute: { check: { type: 'string' }, evidence: { type: 'string' }, resolve: { type: 'string' }, ruling: { type: 'string' }, by: { type: 'string' }, ref: { type: 'string' } },
     tests: { command: { type: 'string' }, 'exit-code': { type: 'string' }, summary: { type: 'string' },
@@ -892,6 +904,7 @@ export function main(given) {
     : given[0]?.startsWith('--repo=') ? [...given.slice(1), given[0]] : given;
   const result = dispatch(argv);
   const [command] = argv;
+  if (command === 'run' && argv[1] === 'launch') return result; // asynchronous local confirmation
   if (['map', 'init', 'prepare', 'inspect', 'catalog', 'intake', '--version'].includes(command)
       || command === 'cloud' && ['login', 'status', 'logout'].includes(argv[1]) || process.exitCode) return result;
   if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
@@ -904,6 +917,13 @@ function dispatch(argv) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) { console.log(help); return; }
   if (argv.length === 1 && argv[0] === '--version') return { version: VERSION, openspec: '2.4.1' };
   const [command, action, name] = argv;
+  if (command === 'run' && action === 'launch') {
+    if (argv.length !== 3) throw new Error('Use run launch ID in an interactive terminal.');
+    return launch(name, startRun).then(result => {
+      if (result.execution_status !== 'completed') process.exitCode = 1;
+      return result;
+    });
+  }
   if (command === 'map') return mapTool(action, argv.slice(2));
   if (command === 'evaluate' || command === 'evaluate-only') {
     return Promise.resolve(evaluateOnlyMain(argv.slice(1))).then((result) => {
@@ -1173,7 +1193,7 @@ function dispatch(argv) {
     if (action === 'check') {
       const execution = values['plan-upload'] ? { env: changeEnvironment(repo, name, values.env) ?? 'instabox',
         planUpload: true, authorizeUpload: values['authorize-upload'] } : executionOptions(repo, name, values);
-      const result = checkEval(repo, name, { ...execution, approvedPlan: values['approved-plan'], confirmedUnaccepted: values['confirmed-unaccepted'], case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
+      const result = checkEval(repo, name, { ...execution, seedRepairs: number(values['seed-repairs']), repairOf: values['repair-of'], approvedPlan: values['approved-plan'], confirmedUnaccepted: values['confirmed-unaccepted'], case: values.case, timeout, jobs: number(values.jobs), yes: values.yes, allowEnv: values['allow-env'],
         keepLogs: values['keep-logs'] === true });
       if (result.status === 'preview') return result;
       if (!result.passed) process.exitCode = 1;
@@ -1185,6 +1205,7 @@ function dispatch(argv) {
   }
 
   if (command === 'run') {
+    if (action === 'prepare-launch') return prepareLaunch(repo, name, values);
     if (action === 'verify') {
       if (values.proposal !== undefined) {
         if ('input' in values || 'defer' in values) throw new Error('Use --proposal instead of --input or --defer.');
@@ -1235,14 +1256,15 @@ function dispatch(argv) {
   }
 
   if (command === 'loop') {
+    if (values.direct && values['max-technical-runs'] !== undefined) throw new Error('--max-technical-runs is for an eval loop only.');
     const direct = directLoop(repo, name, action, values, tests);
     if (direct !== undefined) return direct;
     onlyOptions(values, DIRECT_ONLY, 'an eval loop; a direct loop takes them (loop start --direct)');
     if (tests.length) throw new Error('Test ids after -- are for a direct loop; an eval loop records the project\'s tests with --command and --exit-code.');
-    const budget = { maxIterations: number(values['max-iterations']), maxMinutes: number(values['max-minutes']), maxCost: number(values['max-cost']) };
+    const budget = { technicalRuns: number(values['max-technical-runs']), maxIterations: number(values['max-iterations']), maxMinutes: number(values['max-minutes']), maxCost: number(values['max-cost']) };
     if (action === 'start') {
       refuseWhileDirect(repo, name, 'loop start');
-      return startLoop(repo, name, { iterations: budget.maxIterations, minutes: budget.maxMinutes, maxCost: budget.maxCost, by: values.by, ref: values.ref });
+      return startLoop(repo, name, { technicalRuns: budget.technicalRuns, iterations: budget.maxIterations, minutes: budget.maxMinutes, maxCost: budget.maxCost, by: values.by, ref: values.ref });
     }
     if (action === 'report') return writeReport(repo, name, { run: values.run });
     if (action === 'review') return reviewLoop(repo, name, { run: values.run, answers: values.answers, reviewer: values.reviewer, by: values.by });

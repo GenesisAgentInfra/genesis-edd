@@ -79,6 +79,15 @@ For a baseline-based loop:
    `--max-cost`) needs `--by` and `--ref` too. What it refuses
    (`LOOP_INPUT_BLOCKED`) and what it fixes:
    [references/loop.md](references/loop.md#starting-a-loop).
+   Full-run attempts (`used.technical_runs`) and conclusive evaluations
+   (`used.effective_iterations`) are different. Default budgets still cap every
+   full run. With explicit user consent `--max-iterations 1 --max-technical-runs 2`
+   permits one conclusive evaluation within at most two total full launches.
+   Time and reported cost limits still apply to all work. Use `loop budget` with
+   `--by` and `--ref` to change these limits. A technical allowance is not upload
+   or model consent. For an interrupted job inspect `cloud_pause.issues`,
+   `run reconcile` and the resume plan first. A VM step identifies where
+   execution stopped, not a business failure or proof of zero charges.
 2. **Change the code.** Read the failing cases' evidence, classify each
    check that does not hold, and make the smallest change that meets the
    requirement as written (Judgment, below). Try it locally first.
@@ -130,7 +139,7 @@ their own words:
 - `edd loop decline <change> --by <name> --ref <ref> [--reason <text>]`, as
   soon as the user says no to a passing run;
 - `edd loop end <change> --reason <text> [--by <name> --ref <ref>]`;
-- `edd loop budget <change> [--max-iterations N] [--max-minutes M]
+- `edd loop budget <change> [--max-iterations N] [--max-technical-runs T] [--max-minutes M]
   [--max-cost USD] --by <name> --ref <ref>`;
 - `edd change abandon <change> --by <name> --ref <ref> --reason <text>`.
 

@@ -22,9 +22,10 @@ import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { archiveConfirmed, evalInterruption, inspectAttempt, interruption, missingJobReason, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
 import { checkpointAttempt, checkpointOptions, initializeCheckpoint, planResume, resumeSource } from './run-recovery.js';
-import { hostedCall, hostedInputDigest, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
+import { hostedCall, hostedCompatibility, hostedInputDigest, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
 import { checkProofInputs, proofBatch } from './proof-batch.js';
+import { reserveRepair } from './seed-repairs.js';
 import { preflightShell } from './eval-shell.js';
 import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
 import path from 'node:path';
@@ -866,6 +867,10 @@ export function acceptanceHolds(record, loop, fullRuns, now, repo, results = [],
   return { holds: keeps !== false && !failed, run, keeps, failed, failedSame: [...new Set(failedSame.map((entry) => entry.run_id))], earlier };
 }
 
+const effectiveIteration = run => run.execution_status === 'completed'
+  && (['pass', 'fail'].includes(run.verdict) || run.trial_gating_passed === true)
+  && !run.code_changed_during_run && !run.packages_changed_during_run;
+
 // What a loop has spent of its budget: its full head runs so far, the
 // minutes since its clock started, the run minutes and the cost of its head
 // runs, full and partial (usage, from usageOfRuns). A budget counts run
@@ -878,7 +883,11 @@ export function budgetUsed(loop, fullRuns, acceptedAt, usage = null) {
   const clock = loop.clock_started_at ?? loop.started_at;
   const stopped = Date.parse(acceptedAt);
   const budget = loop.budget ?? {};
-  const used = { iterations: fullRuns.length,
+  const effective = fullRuns.filter(effectiveIteration).length;
+  // Existing approvals capped all full runs. Only a separately bounded
+  // technical allowance can change how many launches that approval buys.
+  const used = { iterations: budget.technical_runs === undefined ? fullRuns.length : effective,
+    technical_runs: fullRuns.length, effective_iterations: effective, inconclusive_runs: fullRuns.length - effective,
     minutes: Math.max(0, Math.round(((Number.isFinite(stopped) ? stopped : Date.now()) - Date.parse(clock)) / 60_000)),
     run_minutes: usage?.minutes ?? 0, cost_usd: usage?.cost_usd ?? null };
   return { clock, used, exhausted: budgetReached(budget, used) };
@@ -891,7 +900,8 @@ const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 // before run minutes; null when it limits neither) and, with a cost cap, the
 // cost. Never below 0.
 export function budgetRemaining(budget, used) {
-  return { runs: Math.max(0, budget.iterations - used.iterations),
+  return { runs: Math.max(0, Math.min(budget.iterations - used.iterations,
+    (budget.technical_runs ?? budget.iterations) - (used.technical_runs ?? used.iterations))),
     minutes: isNumber(budget.run_minutes) ? Math.max(0, tenths(budget.run_minutes - (used.run_minutes ?? 0)))
       : isNumber(budget.minutes) ? Math.max(0, budget.minutes - used.minutes) : null,
     ...(isNumber(budget.max_cost_usd) ? { cost_usd: Math.max(0, money(budget.max_cost_usd - (used.cost_usd ?? 0))) } : {}) };
@@ -899,12 +909,14 @@ export function budgetRemaining(budget, used) {
 
 // Whether used reaches a budget in any of its limits.
 const budgetReached = (budget, used) => used.iterations >= budget.iterations
+  || (budget.technical_runs !== undefined && used.technical_runs >= budget.technical_runs)
   || (isNumber(budget.run_minutes) ? used.run_minutes >= budget.run_minutes : isNumber(budget.minutes) && used.minutes >= budget.minutes)
   || (isNumber(budget.max_cost_usd) && used.cost_usd !== null && used.cost_usd !== undefined && used.cost_usd >= budget.max_cost_usd);
 
 // What a budget allows, for a message: "5 full runs and 30 run minutes".
 export function budgetLimits(budget) {
-  const parts = [`${budget.iterations} full run${budget.iterations === 1 ? '' : 's'}`,
+  const parts = [budget.technical_runs === undefined ? `${budget.iterations} full run${budget.iterations === 1 ? '' : 's'}`
+    : `${budget.iterations} effective evaluations within ${budget.technical_runs} total full runs`,
     ...(isNumber(budget.run_minutes) ? [`${shownMinutes(budget.run_minutes)} run minutes`] : isNumber(budget.minutes) ? [`${budget.minutes} minutes`] : []),
     ...(isNumber(budget.max_cost_usd) ? [`a cost cap of ${shownCost(budget.max_cost_usd)}`] : [])];
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
@@ -914,7 +926,9 @@ export function budgetLimits(budget) {
 // 30 run minutes". A budget counts full runs only; the run minutes are those
 // of every run, partial ones too.
 export function budgetText(budget, used) {
-  return [`${used.iterations} of ${budget.iterations} full runs`,
+  return [budget.technical_runs === undefined ? `${used.iterations} of ${budget.iterations} full runs`
+    : `${used.iterations} of ${budget.iterations} effective evaluations, ${used.technical_runs} of ${budget.technical_runs} full runs`,
+    ...(budget.technical_runs && used.inconclusive_runs ? [`${used.inconclusive_runs} without a conclusive verdict`] : []),
     ...(isNumber(budget.run_minutes) ? [`${shownMinutes(used.run_minutes ?? 0)} of ${shownMinutes(budget.run_minutes)} run minutes`]
       : isNumber(budget.minutes) ? [`${used.minutes} of ${budget.minutes} minutes`] : []),
     ...(isNumber(budget.max_cost_usd) ? [`${used.cost_usd === null || used.cost_usd === undefined ? 'no reported cost' : shownCost(used.cost_usd)} of ${shownCost(budget.max_cost_usd)}`] : [])].join(', ');
@@ -2956,6 +2970,7 @@ export function checkEval(repo, name, options = {}) {
   const hosted = provider === 'instabox';
   const preview = options.planUpload === true;
   const scoped = options.approvedPlan !== undefined;
+  if ((options.seedRepairs !== undefined || options.repairOf !== undefined) && !(preview || scoped)) throw cloudBlocked('upload_plan_required');
   if ((preview || scoped) && !hosted) throw new Error('Upload plans require --env cloud.');
   if (preview && (scoped || options.authorizeUpload)) throw new Error('An upload preview cannot authorize execution.');
   if (hosted && !preview && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
@@ -2997,7 +3012,16 @@ export function checkEval(repo, name, options = {}) {
   // Shared verifier code that differs from the kit's is refused.
   const mismatches = finished.length ? sharedMismatches(repo, name, finished.map((item) => item.id)) : [];
   // Reject a bad sibling before starting even the first Cloud proof.
-  if (hosted) for (const item of finished) preflightShell(path.join(root, 'evals', item.id));
+  if (hosted) for (const item of finished) {
+    const folder = path.join(root, 'evals', item.id);
+    preflightShell(folder);
+    const seeds = path.join(folder, 'environment', 'standins');
+    if (!existsSync(seeds)) continue;
+    const services = readdirSync(seeds).filter(file => file.endsWith('.json')).map(file => file.slice(0, -5));
+    const issues = hostedCompatibility(kitDirectory(repo), services, path.dirname(seeds)).filter(gap => gap.code === 'twin_seed_invalid');
+    if (issues.length) throw blocked('Repair the synthetic Twin world before requesting upload approval.', repo, name,
+      issues.map(({ code, service, reason }) => ({ code, service, case: item.id, kind: 'technical', owner: 'agent', layer: 'artifact', message: reason })));
+  }
   // An entry that names no package stops every package it may be about.
   const mismatched = new Set(mismatches.some((entry) => !entry.case) ? finished.map((item) => item.id) : mismatches.map((entry) => entry.case));
   const refused = [...mismatched].map((id) => sharedCodeGap(name, id, mismatches.filter((entry) => !entry.case || entry.case === id), repo));
@@ -3089,9 +3113,11 @@ export function checkEval(repo, name, options = {}) {
     const quota = runnerQuota(starts - recovering.length);
     const stop = quota.status === 'ready' ? null : paused(quota.status === 'unavailable' ? 'cloud_quota_unavailable' : 'self_service_hourly_limit', quota);
     if (preview) return { status: 'preview', upload_authorized: false, plan: batch, quota, already_proved: current,
-      next: stop?.next ?? (starts ? 'Ask once for the exact batch. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep the same selection and timeout.' : 'No Cloud proof jobs are pending.') };
+      next: stop?.next ?? (batch.seed_revision ? 'Covered by the approved seed repair limit. Keep --repair-of and use this fresh --approved-plan with --authorize-upload.' :
+        starts ? 'Ask once for the batch and any explicit seed allowance. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep all other flags.' : 'No Cloud proof jobs are pending.') };
     if (stop) return { ...stop, change: name, provider, already_proved: current, cases: [], proved: [] };
   }
+  const allowRevision = reserveRepair(root, batch);
   const prepare = (item, position) => {
     const { directory, declared, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, attempts } = pending.get(item.id);
     mkdirSync(target, { recursive: true });
@@ -3288,6 +3314,7 @@ export function checkEval(repo, name, options = {}) {
       message: `${item.case}/${check}: generated near misses got another result than they expect: ${mutations.map((entry) => `${entry.name} (from fixture ${entry.fixture}) expects ${entry.expect}, got ${entry.got}`).join('; ')}. The rule of ${check} in tests/checks.json decides them; a near miss is never edited.` }));
   });
   const gaps = [...refused, ...nearMissGaps];
+  if (allowRevision && !passed && !pause && !changedDuring.length && !refused.length && cases.every(entry => entry.recorded)) allowRevision();
   return {
     change: name, provider, passed, ...pause, cases: cases.map(({ probe_needed: probeNeeded, ...item }) => item), already_proved: current, skipped,
     ...(refused.length ? { refused } : {}), ...(gaps.length ? { gaps } : {}),
@@ -4293,6 +4320,9 @@ function recordRun(repo, name, options, session, held, joined = null) {
   const perCase = Object.fromEntries(ready.map((item) => [item.id, trial
     ? (inLoop ? attemptsFor(item, plan, { partial: true, attempts: options.attempts }) : options.attempts ?? 1)
     : attemptsFor(item, plan, { partial, attempts: options.attempts, role })]));
+  if (options.launchCases && Object.entries(perCase).some(([id, n]) => !options.launchCases.includes(id) || n > options.attempts)) {
+    throw cloudBlocked('launch_scope_changed');
+  }
   if (!options.affected && !session.source) costGate(ready);
   const attempts = trial ? options.attempts ?? 1
     : role === 'screen' || (partial && options.attempts === undefined) ? 1 : options.attempts ?? plan.attempts ?? 1;
@@ -4796,8 +4826,9 @@ function recordRun(repo, name, options, session, held, joined = null) {
     }
     if (backend === 'instabox' && !browserOrigin) {
       const issues = begun.flatMap((call, i) => {
-        const reason = evalInterruption(call, ended[i], Boolean(modelAccess));
-        return reason ? [{ case: call.id, reason }] : [];
+        const details = {};
+        const reason = evalInterruption(call, ended[i], Boolean(modelAccess), details);
+        return reason ? [{ case: call.id, reason, ...details }] : [];
       });
       if (issues.length) {
         cloudPause = { issues, automatic_retry: false, ...(checkpoint ? { resume: ['run', 'resume', name, '--run', runId, '--plan'] } : {}), reconcile: ['run', 'reconcile', name, '--run', runId] };
@@ -4865,14 +4896,6 @@ function recordRun(repo, name, options, session, held, joined = null) {
   const usage = { minutes: tenths((minutesBetween(started.toISOString(), finished.toISOString()) ?? 0) + (identity ? identity.seconds / 60 : 0)),
     ...(identity ? { identity_seconds: identity.seconds } : {}), attempt_minutes: attemptUsage.minutes,
     attempts: attemptUsage.attempts, reported: attemptUsage.reported, ...Object.fromEntries(USAGE_KEYS.map((key) => [key, attemptUsage[key]])) };
-  if (acceptedBudget && executes) {
-    const { budget, used: before } = acceptedBudget;
-    const after = { ...before, iterations: before.iterations + (scope === 'full' ? 1 : 0), run_minutes: tenths((before.run_minutes ?? 0) + (usage.minutes ?? 0)),
-      cost_usd: (before.cost_usd ?? null) === null && usage.cost_usd === null ? null : money((before.cost_usd ?? 0) + (usage.cost_usd ?? 0)) };
-    const facts = acceptedBudgetFacts(budget, after);
-    warnings.push(`The user accepted run ${acceptedBudget.run ?? 'unknown'} of this loop, and this ${trial ? 'trial' : 'run'} counts in the budget they agreed to for it (${budgetLimits(budget)})${scope === 'full'
-      ? '' : `: it is no full run${typeof budget.run_minutes === 'number' ? ', and its run minutes count' : ''}`}. With it the loop has used ${facts.used}${facts.reached ? ', so the budget is used up' : `, which leaves ${facts.left}`}. ${facts.end}`);
-  }
   // With a model, an adapter that reports nothing leaves the cost unknown.
   const silent = executes && (model || modelAccess) ? outcomes.filter((outcome) => outcome.usage.reported === 0
     && outcome.attempts.some((entry) => entry.status === 'completed')).map((outcome) => outcome.id) : [];
@@ -5096,6 +5119,20 @@ function recordRun(repo, name, options, session, held, joined = null) {
       parallel.compare_digest = digest(readFileSync(path.join(directory, 'compare.json')));
       parallel.business_failures = outcomes.filter((outcome) => !liveWithheld.some((entry) => entry.case === outcome.id) && failedValidly(outcome, cases.find((item) => item.id === outcome.id).checks)).map((outcome) => outcome.id);
     }
+  }
+  // Count the final verdict, not just whether Harbor returned a result.
+  if (acceptedBudget && executes) {
+    const { budget, used: before } = acceptedBudget;
+    const full = Number(scope === 'full');
+    const effective = Number(full && effectiveIteration(record));
+    const after = { ...before, iterations: before.iterations + (budget.technical_runs === undefined ? full : effective),
+      technical_runs: before.technical_runs + full, effective_iterations: before.effective_iterations + effective,
+      inconclusive_runs: before.inconclusive_runs + full - effective,
+      run_minutes: tenths((before.run_minutes ?? 0) + (usage.minutes ?? 0)),
+      cost_usd: (before.cost_usd ?? null) === null && usage.cost_usd === null ? null : money((before.cost_usd ?? 0) + (usage.cost_usd ?? 0)) };
+    const facts = acceptedBudgetFacts(budget, after);
+    warnings.push(`The user accepted run ${acceptedBudget.run ?? 'unknown'} of this loop, and this ${trial ? 'trial' : 'run'} counts in the budget they agreed to for it (${budgetLimits(budget)})${scope === 'full'
+      ? '' : `: it is no full run${typeof budget.run_minutes === 'number' ? ', and its run minutes count' : ''}`}. With it the loop has used ${facts.used}${facts.reached ? ', so the budget is used up' : `, which leaves ${facts.left}`}. ${facts.end}`);
   }
   const runJson = path.join(directory, 'run.json');
   writeJSON(runJson, record);

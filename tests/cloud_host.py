@@ -21,6 +21,14 @@ def hold_lock(path):
 
 
 class Host(unittest.TestCase):
+    def test_vm_failure_projection(self):
+        status = dict(error='vm_execution_failed', audit=dict(vm_failure=dict(step='seal_evidence',
+                      category='RuntimeError', harbor_exit=2, secret='private', record_count=True)))
+        self.assertEqual(client.vm_diagnostic(status), {'vm_failure': {'step': 'seal_evidence',
+                         'category': 'RuntimeError', 'harbor_exit': 2}})
+        status['audit']['vm_failure'] = dict(step='private', category='private', harbor_exit=-1)
+        self.assertEqual(client.vm_diagnostic(status), {})
+
     def setUp(self):
         home = tempfile.TemporaryDirectory(prefix='EDD 项目 ')
         self.addCleanup(home.cleanup)

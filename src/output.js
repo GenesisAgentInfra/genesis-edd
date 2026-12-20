@@ -9,7 +9,13 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const omit = (value, keys) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
 
 // JSON as the CLI prints it: indented for a terminal, one line otherwise.
-export const jsonText = (value, stream) => JSON.stringify(value, null, stream?.isTTY ? 2 : undefined);
+export function jsonText(value, stream, platform = process.platform) {
+  const text = JSON.stringify(value, null, stream?.isTTY ? 2 : undefined);
+  // Windows PowerShell 5.1 decodes native pipes with a legacy code page.
+  // Escape UTF-16 units (including surrogate pairs) only on that wire.
+  return platform === 'win32' && !stream?.isTTY && text !== undefined
+    ? text.replace(/[^\x00-\x7f]/g, unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')) : text;
+}
 
 // A file list of the reviewer's brief with the files every package has
 // written once: packages names the packages, each_package the paths in which

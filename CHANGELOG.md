@@ -3,6 +3,26 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.26.0
+
+- Distinguish global Twin event order from each service's own request sequence.
+  Incomplete evidence remains unknown. For cross-service receipt checks, bind
+  the original response ID with `chain` and compare both the write and its
+  response. Validation flags ambiguous presence-only receipt checks.
+- Cloud Check catches inconsistent Slack membership and Notion seed links
+  before upload. Optionally include `--seed-repairs 1` in a single hosted
+  package plan to approve one synthetic data correction within an hour.
+  The default is still approval of the exact plan only.
+- Use `run prepare-launch` for a user-operated Cloud model run when needed.
+  Review once in a local terminal, then enter the key in the masked dialog.
+  Windows redirected JSON preserves Unicode when read by PowerShell.
+- See the failed VM step when the runner can verify it. With explicit consent,
+  `--max-iterations 1 --max-technical-runs 2` allows one conclusive evaluation
+  in at most two full launches. Existing budgets and upload approvals do not grow.
+- Update the plugin and run `init` again in the existing project. Keep old
+  records. Sync and review affected packages before new proofs; the update
+  does not rewrite existing rules or regrade earlier runs.
+
 ## 0.25.0
 
 - Cloud Check and Cloud evals use guarded submissions. If a reply is lost,

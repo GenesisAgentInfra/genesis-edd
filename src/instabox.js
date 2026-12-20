@@ -1,6 +1,7 @@
 import { pythonCommand, spawnPython } from './python.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { eventProblem } from './external-events.js';
+import { seedProblems } from './seed-preflight.js';
 import { eventProblem as scheduledEventProblem } from './standin.js';
 import { composeText } from './compose.js';
 import { modelStub } from './model-stub.js';
@@ -61,6 +62,7 @@ function recordReplyProblem(environment, seed) {
 
 function checkHosted(kit, names, environment, slackRecordReplies) {
   const gaps = [];
+  const world = Object.create(null), actions = [];
   for (const service of new Set(names)) {
     if (!usesHostedProvider(service)) continue;
     const relative = 'standins/' + service + '.json';
@@ -99,6 +101,17 @@ function checkHosted(kit, names, environment, slackRecordReplies) {
       } else if (seed?.events !== undefined && (eventProblem(seed.events, [...names].filter((n) => usesTwin(n)), { provider: true }) ||
           seed.events.some((rule) => rule.when.service !== service))) issue('has invalid or unsupported external events.');
       const collections = { ...config.collections, ...seed?.collections };
+      if (environment) {
+        world[service] = collections;
+        if (Array.isArray(seed?.events)) for (const event of seed.events) {
+          const action = event?.action;
+          // A reference to a concrete trigger field is already known locally.
+          const ref = action?.body?.channel?.$ref;
+          const channel = ref === 'body.channel' ? event.when?.body?.channel
+            : ref === 'response.channel' ? event.when?.response?.channel : null;
+          actions.push(typeof channel === 'string' ? { ...action, body: { ...action.body, channel } } : action);
+        }
+      }
       for (const [name, items] of Object.entries(collections)) {
         if (!Object.hasOwn(shipped.collections, name)) issue('uses a collection absent from the shipped definition.');
         else if (!Array.isArray(items) || !items.every((item) => item && typeof item === 'object' && !Array.isArray(item))) {
@@ -117,7 +130,7 @@ function checkHosted(kit, names, environment, slackRecordReplies) {
       issue('requests an MCP transport unavailable in the shipped definition.');
     }
   }
-  return gaps;
+  return [...gaps, ...seedProblems(world, actions)];
 }
 
 export const hostedService = (name) => usesHostedProvider(name);
