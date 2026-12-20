@@ -3589,6 +3589,24 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
   return { ...receipt, ...probeCoverage(runtime, receipt.services), status: 'verified', execution_status: 'completed' };
 }
 
+// Node 22 emits an experimental warning on the first synchronous SQLite load.
+// Keep CLI errors parseable as one JSON document on stderr. Forward every
+// other warning and restore the hook before opening the database or running IO.
+function openRunLock(file) {
+  const emit = process.emitWarning;
+  let sqlite;
+  try {
+    process.emitWarning = function (message, type, ...args) {
+      if (type === 'ExperimentalWarning' && message === 'SQLite is an experimental feature and might change at any time') return;
+      return emit.call(this, message, type, ...args);
+    };
+    sqlite = createRequire(import.meta.url)('node:sqlite');
+  } finally {
+    process.emitWarning = emit;
+  }
+  return new sqlite.DatabaseSync(file);
+}
+
 export function startRun(repo, name, options = {}) {
   const resuming = options.resume !== undefined;
   if (resuming) {
@@ -3613,8 +3631,7 @@ export function startRun(repo, name, options = {}) {
       const runs = localPath(eddDirectory(repo, name), 'runs');
       if (resuming && !existsSync(runs)) throw cloudBlocked('checkpoint_unavailable');
       mkdirSync(runs, { recursive: true });
-      const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
-      cloudLock = new DatabaseSync(localPath(runs, 'cloud-lock.sqlite'));
+      cloudLock = openRunLock(localPath(runs, 'cloud-lock.sqlite'));
       try { cloudLock.exec('BEGIN IMMEDIATE'); } catch (error) {
         if (error.errcode !== 5) throw error;
         throw cloudBlocked('cloud_run_active');
@@ -3635,8 +3652,7 @@ export function startRun(repo, name, options = {}) {
     const root = eddDirectory(repo, name);
     const runs = path.join(root, 'runs');
     mkdirSync(runs, { recursive: true });
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
-    lock = new DatabaseSync(path.join(runs, 'parallel-lock.sqlite'));
+    lock = openRunLock(path.join(runs, 'parallel-lock.sqlite'));
     try { lock.exec('BEGIN IMMEDIATE'); } catch (error) {
       if (error.errcode !== 5) throw error;
       throw blocked('A candidate run for this change is already active.', repo, name, [{ code: 'parallel_run_active', layer: 'machine', owner: 'agent', kind: 'technical', message: 'Read the active run from workflow status.' }]);

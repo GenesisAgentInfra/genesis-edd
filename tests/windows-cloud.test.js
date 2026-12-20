@@ -6,6 +6,7 @@ import childProcess, { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { AFTER, BEFORE, CHANGE, confirmChecks, expectationsOf, readyProject, setResults, startLoop, writeExpectations } from './helpers/edd.js';
 import { offlinePool, offlineSpawn } from './helpers/hosted-pool.js';
@@ -304,7 +305,7 @@ sys.exit(1)`);
   // and a valid model-bound VM result. The source marker remains untouched.
   const marker = path.join(runs, last.run_id, last.cases[0], 'logs/attempt-1/model-key.json');
   writeFileSync(marker, JSON.stringify({ format: 'genesis.cloud-job/1', state: 'outcome_unknown' }));
-  const next = (...args) => JSON.parse(execFileSync(process.execPath, ['--import', loader, cli, 'run', 'resume', CHANGE,
+  const next = (...args) => JSON.parse(execFileSync(process.execPath, ['--import', pathToFileURL(loader).href, cli, 'run', 'resume', CHANGE,
     '--repo', repo, '--run', last.run_id, ...args], { encoding: 'utf8', timeout: 60000 }));
   const preview = next('--plan');
   assert.equal(preview.recovery.starts, 0, JSON.stringify(preview.recovery));
