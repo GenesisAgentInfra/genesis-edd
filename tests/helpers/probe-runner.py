@@ -17,6 +17,8 @@ job = os.urandom(16).hex()
 
 
 def send(method, route, body=None, *, metadata=None, **kwargs):
+    if route == client.RECOVERY:
+        return None  # simulate a pre-upgrade runner
     global data, status
     if method == 'POST':
         assert route == '/v1/jobs'

@@ -33,6 +33,10 @@ function offline(t, { repo, tools, root }) {
   Object.assign(process.env, vars, { GENESIS_EDD_HARBOR: 'not JSON', PATH: dir + path.delimiter + previous.PATH });
   writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\ntouch "${dir}/local"\nexit 1\n`, { mode: 0o755 });
   writeFileSync(path.join(dir, 'python3'), `#!/bin/sh
+if [ "$1" = -I ] && [ "$2" = -B ] && [ "$4" = --reconcile-attempt ]; then
+  shift 2
+  set -- -I "$@"
+fi
 if [ "$1" = -I ] && [ "$2" = "${path.join(ROOT, 'src/hosted_client.py')}" ]; then
   shift
   exec "${py}" -I -B "${path.join(ROOT, 'tests/helpers/package-proof-runner.py')}" "$@"
@@ -345,6 +349,47 @@ test('a lost reply stops the batch and survives fresh approval until specificall
   assert.equal(calls().length, 1);
   assert.equal(readJSON(file).state, 'outcome_unknown');
   assert.equal(check({ approvedPlan: plan.digest, confirmedUnaccepted }).passed, true);
+  assert.equal(readdirSync(path.join(project.root, 'checks/.reconciled')).length, 1);
+});
+
+test('lost Cloud Check reply recovers the original proof, never budgeting or posting it twice', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project', authorFixtures: false });
+  const { check, calls, record } = offline(t, project);
+  const { plan } = check(previewOnly);
+  process.env.PACKAGE_TEST_MODE = 'detached';
+  assert.equal(check({ jobs: 1, approvedPlan: plan.digest }).reason, 'outcome_unknown');
+  const file = record(FAILURE, 'review-c1/logs/attempt-1/job.json');
+  const saved = readJSON(file);
+  assert.equal(saved.job, undefined);
+  assert.equal(calls().length, 1);
+  process.env.PACKAGE_TEST_MODE = 'rejoin';
+  const next = check(previewOnly);
+  assert.equal(next.plan.recover_existing[0].job, calls()[0].job);
+  assert.equal(next.quota.required, plan.max_jobs - 1);
+  assert.equal(next.plan.max_jobs, next.quota.required);
+  assert.equal(JSON.stringify(next).includes(saved.idempotency_key), false);
+  assert.deepEqual(readJSON(file), saved);
+  assert.throws(() => check({ approvedPlan: plan.digest }), { code: 'upload_plan_changed' });
+  assert.equal(check({ approvedPlan: next.plan.digest, jobs: 1 }).passed, true);
+  assert.equal(readJSON(record(FAILURE)).fixtures[0].cloud_attempts[0].job, calls()[0].job);
+  assert.equal(calls().length, plan.max_jobs);
+});
+
+test('a guarded miss is not a manual override; closed admission automatically archives the old attempt', (t) => {
+  const project = readyProject(t, { check: false, layout: 'project', authorFixtures: false });
+  const { check, calls, record } = offline(t, project);
+  process.env.PACKAGE_TEST_MODE = 'detached';
+  assert.equal(check({ jobs: 1 }).reason, 'outcome_unknown');
+  const file = record(FAILURE, 'review-c1/logs/attempt-1/job.json');
+  const saved = readJSON(file);
+  process.env.PACKAGE_TEST_MODE = 'pending';
+  assert.throws(() => check({ ...previewOnly, confirmedUnaccepted: [saved.identity.input_sha256] }), { code: 'admission_pending' });
+  process.env.PACKAGE_TEST_MODE = 'not_accepted';
+  const next = check(previewOnly);
+  assert.equal(next.plan.confirmed_unaccepted[0].source, 'cloud');
+  assert.equal(calls().length, 1);
+  assert.equal(check({ approvedPlan: next.plan.digest }).passed, true);
+  assert.equal(calls().length, next.plan.max_jobs + 1);
   assert.equal(readdirSync(path.join(project.root, 'checks/.reconciled')).length, 1);
 });
 

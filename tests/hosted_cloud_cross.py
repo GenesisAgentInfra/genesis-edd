@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOUD = Path(sys.argv.pop(1)).resolve()
@@ -60,8 +61,11 @@ class CrossTests(unittest.TestCase):
                     desktop=False, steps=1, agent='synthetic', services={'gitlab': '127.0.0.2'}, hosted_required=['gitlab'])
         return client.bundle(self.task, self.kit, opts), opts['cloud']
 
-    def send(self, method, route, body=None, *, runner, metadata=None):
+    def send(self, method, route, body=None, *, runner, metadata=None, timeout=None):
         self.assertEqual(runner, RUNNER)
+        if route == client.RECOVERY:
+            self.assertEqual(method, 'GET')
+            return self.ledger.recovery(runner[1], metadata['X-Genesis-Fingerprint'], metadata.get('Idempotency-Key'))
         if method == 'POST':
             self.posts += 1
             submission = cloud.validate_submission(metadata, body, lambda: self.catalog)
@@ -141,10 +145,81 @@ class CrossTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'binding_mismatch')
         self.assertEqual(self.count, 0)
 
+    def test_lost_reply_or_upload_reuses_one_guard_and_one_execution(self):
+        for fault in ('lost_reply', 'lost_upload', 'racing_upload'):
+            with self.subTest(fault=fault):
+                payload, opts = self.package('eval')
+                target = self.root/fault
+                self.ledger.db.execute('DELETE FROM jobs')
+                self.ledger.db.commit()
+                before, writes, observed = self.count, [], []
+                def flaky(method, route, body=None, **kw):
+                    if method == 'POST':
+                        self.assertEqual(route, client.GUARDED)
+                        self.assertEqual(client.read_cloud_state(target/'job.json')['idempotency_key'], kw['metadata']['Idempotency-Key'])
+                        writes.append((body, kw['metadata']))
+                        if len(writes) == 1:
+                            if fault == 'lost_reply':
+                                self.send(method, route, body, **kw)
+                            raise ConnectionResetError()
+                        if fault == 'racing_upload':
+                            self.send(method, route, body, **kw)  # original arrives late
+                    return self.send(method, route, body, **kw)
+                result = client.cloud_job(payload, opts, target, runner=RUNNER, send=flaky, on_status=observed.append)
+                self.assertEqual(result['stage'], 'complete')
+                self.assertEqual(observed, [result])
+                self.assertEqual(self.count, before + 1)
+                self.assertEqual(len(writes), 1 if fault == 'lost_reply' else 2)
+                self.assertEqual(writes[0], writes[-1])
+
+    def test_unknown_without_id_reconciles_read_only_and_does_not_disclose_key(self):
+        payload, opts = self.package('eval')
+        target = self.root/'without-id'
+        def offline(method, route, body=None, **kw):
+            if method == 'POST':
+                self.send(method, route, body, **kw)
+                raise TimeoutError()
+            if 'Idempotency-Key' in kw['metadata']:
+                raise ConnectionResetError()
+            return self.send(method, route, body, **kw)
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown'):
+            client.cloud_job(payload, opts, target, runner=RUNNER, send=offline)
+        original = (target/'job.json').read_bytes()
+        self.assertNotIn('job', json.loads(original))
+        with patch.object(client, 'request', side_effect=self.send) as network:
+            result = client.reconcile_attempt(target, runner=RUNNER)
+            self.assertTrue(all(c.args[0] == 'GET' for c in network.call_args_list))
+            self.assertTrue(result['accepted'] and result['recovered_by_request'])
+            self.assertEqual(result['job'], 'a'*32)
+            self.assertNotIn(json.loads(original)['idempotency_key'], str(result))
+            self.assertEqual(original, (target/'job.json').read_bytes())
+        self.assertEqual(client.cloud_job(None, dict(opts, input_sha256=json.loads(original)['identity']['input_sha256']),
+                                          target, runner=RUNNER, send=self.send)['job'], 'a'*32)
+        self.assertEqual(self.posts, 1)
+
+    def test_no_id_before_admission_is_pending_until_deadline_then_not_accepted(self):
+        payload, opts = self.package('eval')
+        target = self.root/'pending'
+        def offline(method, route, body=None, **kw):
+            if method == 'POST':
+                raise TimeoutError()
+            return self.send(method, route, body, **kw)
+        with self.assertRaisesRegex(client.CloudJobBlocked, 'outcome_unknown'):
+            client.cloud_job(payload, opts, target, runner=RUNNER, send=offline)
+        with patch.object(client, 'request', side_effect=self.send):
+            self.assertEqual(client.reconcile_attempt(target, runner=RUNNER)['status'], 'admission_pending')
+            self.ledger.now = lambda now=self.ledger.now(): now + cloud.ADMISSION_WINDOW + 1
+            result = client.reconcile_attempt(target, runner=RUNNER)
+            self.assertEqual(result['status'], 'not_accepted')
+            self.assertFalse(result['accepted'])
+        self.assertEqual(self.posts, 0)
+
     def test_server_restart_preserves_known_job_and_client_only_gets(self):
         payload, opts = self.package('eval')
         calls = []
         def interrupted(method, route, body=None, **kwargs):
+            if route == client.RECOVERY:
+                return self.send(method, route, body, **kwargs)
             calls.append(method)
             if method == 'GET':
                 raise ConnectionResetError()
@@ -227,7 +302,9 @@ class CrossTests(unittest.TestCase):
                 payload, options = self.package('eval')
                 posts, frozen = [], {}
                 job = 'c'*32
-                def send(method, route, body=None, *, runner, metadata=None):
+                def send(method, route, body=None, *, runner, metadata=None, timeout=None):
+                    if route == client.RECOVERY:
+                        return None  # old, unguarded keys can be reused after retention
                     if method == 'POST':
                         posts.append(method)
                         submission = cloud.validate_submission(metadata, body, lambda:self.catalog)

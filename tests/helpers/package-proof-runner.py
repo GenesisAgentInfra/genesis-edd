@@ -29,6 +29,32 @@ def raw(value):
 
 def send(method, route, body=None, *, metadata=None, **kwargs):
     global data, status, job, attempt, offers, handed_off
+    receipt = Path(os.environ['PACKAGE_TEST_TRACE']+'.receipt')
+    if method == 'GET' and route.startswith('/v1/jobs/') and not route.endswith('/model-key'):
+        saved = receipt.with_name(route.split('/')[3])
+        if saved.with_suffix('.lost').exists():
+            saved.with_suffix('.lost').unlink()
+            raise TimeoutError()
+        if saved.exists() and (mode != 'application-model' or handed_off or not attempt):
+            return saved.with_suffix('.tgz').read_bytes() if route.endswith('/result') else json.loads(saved.read_text())
+    if route == client.RECOVERY:
+        assert method == 'GET' and body is None
+        key = metadata.get('Idempotency-Key')
+        reply = dict(format='genesis.recovery/1', fingerprint=metadata['X-Genesis-Fingerprint'])
+        if mode == 'detached':
+            if key:
+                raise ConnectionResetError()
+            return dict(reply, key='g1.100000.'+'a'*32+'.'+'b'*64)
+        if key:
+            reply.update(request_sha256=hashlib.sha256(key.encode()).hexdigest())
+            if mode == 'rejoin':
+                status = json.loads(receipt.read_text())
+                data = receipt.with_suffix('.tgz').read_bytes()
+                job = status['job']
+                return dict(reply, status='accepted', job=job)
+            if mode in ('pending', 'not_accepted'):
+                return dict(reply, status=mode)
+        return None  # simulate a pre-upgrade runner
     if mode == 'application-model':
         if route == '/healthz':
             assert method == 'GET'
@@ -42,9 +68,11 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
                 return dict(public_key=os.environ['SYNTHETIC_PUBLIC_KEY'], payload_sha256=status['input_sha256'])
             assert method == 'POST' and offers == 3 and len(json.loads(body)['ciphertext']) == 512
             handed_off = True
+            status['audit']['model_handoff'] = 'consumed'
+            receipt.with_name(job).write_text(json.dumps(status))
             return {'accepted': True}
     if method == 'POST':
-        assert route == '/v1/jobs'
+        assert route == (client.GUARDED if mode == 'detached' else '/v1/jobs')
         attempt += 1
         job = os.urandom(16).hex()
         if os.getenv('GENESIS_EDD_SYNTHETIC_CLOUD_ROOT'):
@@ -99,7 +127,8 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
         trial = 'harbor/'+job+'/'
         step = declared['checks'][0].get('at')
         verifier = trial + ('steps/'+step+'/' if step else '') + 'verifier/'
-        files = {trial+'result.json': raw(dict(exception_info=None, verifier_result={'rewards': {'reward': reward}})),
+        usage = {'agent_result': {'cost_usd': attempt / 10}} if not proof and os.getenv('PACKAGE_TEST_USAGE') == 'yes' else {}
+        files = {trial+'result.json': raw(dict(exception_info=None, verifier_result={'rewards': {'reward': reward}}, **usage)),
                  verifier+'reward.json': raw(dict(reward=reward)), verifier+'check-results.json': raw(dict(results=rows))}
         if generated:
             files[verifier+'nearmiss.json'] = raw(dict(checks=generated))
@@ -114,6 +143,21 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
             vm['proof'] = proof
         data, status = artifact(seal(vm, files), files)
         status.update(identity)
+        if proof is None:
+            assert 'checkpoint' not in cfg
+            saved = receipt.with_name(job)
+            if os.environ.get('PACKAGE_TEST_BREAK') == 'provision':
+                status.update(stage='failed', error='vm_execution_failed', audit=dict(
+                    failure_stage='provision', machine_deleted=True, cleanup_verified=True,
+                    eval_count=0, execution_excluded=True, account_start_credited=True))
+            saved.write_text(json.dumps(status))
+            saved.with_suffix('.tgz').write_bytes(data)
+            if os.environ.get('PACKAGE_TEST_BREAK') == 'lost-status' and attempt == 2:
+                saved.with_suffix('.lost').touch()
+        if mode == 'detached':
+            receipt.write_text(json.dumps(status))
+            receipt.with_suffix('.tgz').write_bytes(data)
+            raise TimeoutError()
         return {'job': job}
     assert method == 'GET'
     if route == '/v1/jobs/'+job+'/result':
@@ -123,6 +167,9 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
 
 
 client.request = send
+if sys.argv[1] == '--reconcile-attempt':
+    print(json.dumps(client.reconcile_attempt(Path(sys.argv[2]), recover=sys.argv[3] == 'recover')))
+    sys.exit(0)
 if mode == 'application-model':
     client.time.sleep = lambda _: None
 client.main()

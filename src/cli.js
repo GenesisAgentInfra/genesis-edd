@@ -297,7 +297,8 @@ Eval packages
                   [--yes | --allow-env NAME[,NAME]] [--full]
       Preview one Cloud batch with --plan-upload (no upload). After approval add
       --approved-plan SHA256 and --authorize-upload instead of --plan-upload.
-      Only after operator reconciliation, repeat --confirmed-unaccepted INPUT_SHA256
+      Preview recovers saved requests automatically. For legacy inputs only,
+      after operator reconciliation repeat --confirmed-unaccepted INPUT_SHA256
       for each lost POST verified never accepted, on both preview and execution.
       Cloud requires fresh --authorize-upload. Legacy changes without a selection
       use local Docker. --yes and --allow-env are local only.
@@ -477,8 +478,11 @@ Runs
       Read-only views of the runs; compare uses the latest valid baseline
       unless --against names one.
   run reconcile NAME --run ID [--recover-results]
-      GET saved Cloud eval jobs only; optionally verify and cache result.tgz.
+      GET saved Cloud eval jobs by job ID or request key; optionally verify and cache result.tgz.
       No uploads, model calls, deletion or changes to the original run ledger.
+  run resume NAME --run ID [--plan] [--authorize-upload --approved-plan SHA] [--approved-by NAME --ref REF]
+      Verify frozen inputs and saved results. --plan never starts a job. Fresh attempts need
+      approval of the remaining plan; recovered attempts never request model credentials.
   run cleanup NAME --run ID
       Removes the Docker containers, networks and volumes of that run's
       Harbor projects only.
@@ -701,6 +705,8 @@ const OPTIONS = {
     list: { side: { type: 'string' } },
     show: { run: { type: 'string' } },
     reconcile: { run: { type: 'string' }, 'recover-results': { type: 'boolean' } },
+    resume: { run: { type: 'string' }, plan: { type: 'boolean' }, 'authorize-upload': { type: 'boolean' },
+      'approved-plan': { type: 'string' }, 'approved-by': { type: 'string' }, ref: { type: 'string' }, result: { type: 'boolean' } },
     compare: { run: { type: 'string' }, against: { type: 'string' } },
     cleanup: { run: { type: 'string' } },
   },
@@ -1194,6 +1200,13 @@ function dispatch(argv) {
       return result;
     }
     if (action === 'list') return listRuns(repo, name, { side: values.side });
+    if (action === 'resume') {
+      if (!values.run || values.plan && values['authorize-upload']) throw new Error('Specify --run ID; --plan cannot authorize uploads.');
+      const result = startRun(repo, name, { resume: values.run, preview: values.plan, authorizeUpload: values['authorize-upload'],
+        approvedPlan: values['approved-plan'], approvedBy: values['approved-by'], ref: values.ref, result: values.result });
+      if (!['completed', 'preview'].includes(result.execution_status)) process.exitCode = 1;
+      return result;
+    }
     if (action === 'reconcile') return reconcileRun(repo, name, { run: values.run, recover: values['recover-results'] });
     if (action === 'show') return showRun(repo, name, { run: values.run });
     if (action === 'compare') return compareRuns(repo, name, { run: values.run, against: values.against });
