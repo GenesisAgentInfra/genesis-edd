@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -45,6 +45,9 @@ function project(t) {
   writeFileSync(path.join(task, 'tests', 'check.sh'), '#!/bin/sh\nexit 0\n');
   mkdirSync(path.join(repo, '.genesis/edd/harness/environment'), { recursive: true });
   writeFileSync(path.join(repo, '.genesis/edd/harness/environment/Dockerfile'), 'FROM alpine:3.20\n');
+  writeFileSync(path.join(repo, '.genesis/edd/harness/environment/standin.py'), '# synthetic official Twin server\n');
+  mkdirSync(path.join(repo, '.genesis/edd/harness/standins'), { recursive: true });
+  writeFileSync(path.join(repo, '.genesis/edd/harness/standins/slack.json'), readFileSync(mockSource('slack'), 'utf8'));
   const slackConfig = JSON.parse(readFileSync(mockSource('slack'), 'utf8'));
   writeFileSync(path.join(task, 'environment', 'docker-compose.yaml'), composeText([
     { name: 'slack', config: slackConfig, url: slackConfig.url_env, token: slackConfig.token_env },
@@ -166,34 +169,38 @@ test('CLI entry can inspect and preview with injected shared adapters', async (t
 });
 
 
-test('portable Cloud pack consumes the unchanged sidecar bindings and validates staged seed', (t) => {
+test('portable Cloud pack stages Twin helpers before validation and preserves Slack input bindings', (t) => {
   const { repo, task, relative } = project(t);
   const request = { services: [{ id: 'slack', seed: { channels: [{ id: 'C1' }] } }] };
   const configured = configureTwinTask(repo, relative, request, {
     catalog: cloud(), catalogAdapter: { ...catalogAdapter, catalogBindingDigest }, hostedAdapter, write: true,
   });
   assert.equal(configured.status, 'configured');
+  const inputBindings = [{ record: 3, path: ['approval_thread_ts'], field: 'ts', type: 'string',
+    from: { record: 2, channel: 'service', source: 'slack', action: 'POST /chat.postMessage' } }];
+  writeFileSync(path.join(task, 'tests/checks.json'), JSON.stringify({ schema_version: '1.2', journey_case: { input_bindings: inputBindings } }));
+  const seedFile = path.join(task, 'environment/standins/slack.json');
+  mkdirSync(path.dirname(seedFile), { recursive: true });
+  writeFileSync(seedFile, JSON.stringify({ collections: { channels: [{ id: 'C1' }] } }));
   const kit = path.join(repo, 'kit');
-  mkdirSync(kit);
+  mkdirSync(path.join(kit, 'environment'), { recursive: true });
+  mkdirSync(path.join(kit, 'standins'), { recursive: true });
   writeFileSync(path.join(kit, 'adapter.py'), '# synthetic');
+  writeFileSync(path.join(kit, 'environment/standin.py'), '# synthetic official Twin server\n');
+  writeFileSync(path.join(kit, 'standins/slack.json'), readFileSync(mockSource('slack'), 'utf8'));
   writeFileSync(path.join(repo, 'hosts.json'), JSON.stringify({ services: { slack: '127.0.0.2' } }));
   const args = ['pack', '--repo', repo, '--mode', 'check', '--task', relative, '--kit', 'kit', '--twin-sidecar', '--request', 'hosts.json'];
-  assert.throws(() => cloudMain(args), { code: 'twin_task_not_portable' });
-  const files = {
-    '.edd-kit/environment/standin.py': '# synthetic',
-    '.edd-kit/standins/slack.json': readFileSync(mockSource('slack'), 'utf8'),
-    'standins/slack.json': '{"collections":{"channels":[{"id":"C1"}]}}',
-  };
-  for (const [file, body] of Object.entries(files)) {
-    const target = path.join(task, 'environment', file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, body);
-  }
+  assert.equal(existsSync(path.join(task, 'environment/.edd-kit/environment/standin.py')), false);
   const packed = cloudMain(args);
   t.after(() => rmSync(packed.state, { recursive: true, force: true }));
   assert.equal(packed.status, 'packed');
   assert.equal(packed.upload_authorized, false);
   assert.deepEqual(packed.service_bindings.slack, binding());
+  const archiveOptions = JSON.parse(execFileSync('python3', ['-c',
+    'import json,sys,tarfile; a=tarfile.open(sys.argv[1],"r:gz"); print(json.dumps(json.load(a.extractfile("options.json"))))',
+    path.join(packed.state, 'input.tgz')], { encoding: 'utf8' }));
+  assert.deepEqual(archiveOptions.input_bindings, inputBindings);
+  assert.equal(existsSync(path.join(task, 'environment/.edd-kit/environment/standin.py')), false);
   writeFileSync(path.join(task, 'environment/standins/slack.json'), '{}');
   assert.throws(() => cloudMain(args), { code: 'twin_seed_mismatch' });
 });
