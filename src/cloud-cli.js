@@ -75,6 +75,24 @@ function stageTwinCloudTask(repo, task, kit, services, scratch) {
   return staged;
 }
 
+function twinInputBindings(task) {
+  const file = path.join(task, 'tests', 'checks.json');
+  if (!existsSync(file)) return {};
+  const checks = json(file);
+  if (!checks || typeof checks !== 'object' || Array.isArray(checks)) throw cloudBlocked('input_binding_invalid');
+  if (Object.hasOwn(checks, 'journey_case') &&
+      (!checks.journey_case || typeof checks.journey_case !== 'object' || Array.isArray(checks.journey_case))) {
+    throw cloudBlocked('input_binding_invalid');
+  }
+  const bindings = checks.journey_case?.input_bindings;
+  if (bindings === undefined) return {};
+  if (!Array.isArray(bindings) || !bindings.length || bindings.length > 64 ||
+      bindings.some((row) => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw cloudBlocked('input_binding_invalid');
+  }
+  return { input_bindings: structuredClone(bindings) };
+}
+
 function login(url) {
   const result = spawnPython(['-I', client, '--cloud-login', url ?? ''], {
     cwd: process.cwd(), stdio: 'inherit', timeout: 20 * 60_000,
@@ -123,25 +141,29 @@ export function cloudMain(argv) {
     if (!request || typeof request !== 'object' || Array.isArray(request)) throw cloudBlocked('metadata_invalid');
     if (values['twin-sidecar'] && Object.hasOwn(request, 'service_bindings')) throw cloudBlocked('twin_binding_override');
     const { services = {}, service_bindings = {}, ...extra } = request;
-    const bindings = values['twin-sidecar'] ? portableTwinBindings(repo, values.task) : service_bindings;
+    let bindings = values['twin-sidecar'] ? null : service_bindings;
     if (Object.keys(extra).length || !services || typeof services !== 'object' || Array.isArray(services) ||
         Object.values(services).some((host) => typeof host !== 'string' || !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host) ||
           host.split('.').some((part) => Number(part) > 255 || String(Number(part)) !== part))) throw cloudBlocked('metadata_invalid');
     if (values['twin-sidecar'] && !Object.keys(services).length) throw cloudBlocked('twin_services_required');
-    const cloud = { mode, source: 'cloud', runtime: 'instabox', service_bindings: cloudServiceBindings(bindings, Object.keys(services)) };
     const state = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'genesis-cloud-'));
     // The packer needs the transport shape to encode the metadata but strips
     // authorization from the archive. The user authorizes the digest at submit.
     let stageRoot;
     try {
       let packageTask = task;
+      let twinOptions = {};
       if (values['twin-sidecar']) {
         stageRoot = mkdtempSync(path.join(state, 'stage-'));
         packageTask = stageTwinCloudTask(repo, task, kit, services, stageRoot);
+        bindings = portableTwinBindings(repo, values.task, { stagedTask: packageTask });
+        twinOptions = twinInputBindings(packageTask);
       }
+      const cloud = { mode, source: 'cloud', runtime: 'instabox',
+        service_bindings: cloudServiceBindings(bindings, Object.keys(services)) };
       const packed = call(cloudPackageCall(packageTask, kit, path.join(state, 'input.tgz'), {
         cloud: { ...cloud, upload_authorized: true }, services, hosted_required: Object.keys(services),
-        steps: 1, ...(agent ? { agent } : {}), ...(model ? { model } : {}),
+        steps: 1, ...twinOptions, ...(agent ? { agent } : {}), ...(model ? { model } : {}),
       }), repo);
       if (stageRoot) rmSync(stageRoot, { recursive: true, force: true });
       writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ ...cloud, input_sha256: packed.input_sha256 }), { flag: 'wx', mode: 0o600 });

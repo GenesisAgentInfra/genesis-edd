@@ -3,6 +3,13 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.26.2
+
+- Validate Twin helper files and seeds after preparing the temporary portable
+  task copy, so required kit files may be staged from the selected EDD kit.
+- Carry existing Harbor `journey_case.input_bindings` into Twin-only Cloud
+  package metadata so Slack thread receipts remain bound across records.
+
 ## 0.26.1
 
 - Make Twin-only Cloud packing portable for existing Harbor tasks. Stage a

@@ -257,7 +257,7 @@ export function configureTwinTask(repo, taskPath, request, {
 
 // The sidecar supplies frozen bindings. Existing Harbor runtime files supply
 // the seed and environment, so packing does not edit or overlay them.
-export function portableTwinBindings(repo, taskPath) {
+export function portableTwinBindings(repo, taskPath, { stagedTask } = {}) {
   const task = safeTask(repo, taskPath);
   const sidecar = readExisting(localPath(task.root, path.join(task.task, SIDECAR)));
   if (sidecar?.format !== FORMAT || sidecar.managed_by !== MANAGED || sidecar.catalog?.provider !== 'cloud' ||
@@ -266,13 +266,16 @@ export function portableTwinBindings(repo, taskPath) {
   const entries = Object.entries(sidecar.services);
   const bindings = cloudServiceBindings(Object.fromEntries(entries.map(([id, row]) => [id, row?.binding])));
   if (catalogBindingDigest(bindings) !== sidecar.catalog.binding_digest) throw cloudBlocked('twin_binding_digest_mismatch');
-  const ready = (relative) => regular(localPath(task.root, path.join(task.task, 'environment', relative)));
+  const portableTask = stagedTask === undefined ? task.task : path.resolve(stagedTask);
+  const portableStat = lstatSync(portableTask, { throwIfNoEntry: false });
+  if (!portableStat?.isDirectory() || portableStat.isSymbolicLink()) throw cloudBlocked('twin_task_not_portable');
+  const ready = (relative) => regular(path.join(portableTask, 'environment', relative));
   for (const [id, row] of entries) {
     if (!ready('.edd-kit/environment/standin.py') || !ready(`.edd-kit/standins/${id}.json`) || !ready(`standins/${id}.json`)) {
       throw cloudBlocked('twin_task_not_portable');
     }
     if (Object.hasOwn(row, 'seed')) {
-      const file = path.join(task.task, 'environment', 'standins', `${id}.json`);
+      const file = path.join(portableTask, 'environment', 'standins', `${id}.json`);
       const staged = JSON.parse(readFileSync(file, 'utf8'));
       const seed = object(row.seed) && (Object.hasOwn(row.seed, 'collections') || Object.hasOwn(row.seed, 'events'))
         ? row.seed : { collections: row.seed };
