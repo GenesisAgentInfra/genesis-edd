@@ -167,6 +167,7 @@ export function evalInterruption(call, ended, checkModel, details = {}) {
       if (row.receipt.stage !== 'complete' && vm && ['package', 'runtime_setup', 'prepare_twins', 'configure_agent',
         'model_setup', 'harbor_run', 'seal_evidence', 'verify_proof'].includes(vm.step)) {
         details.vm_step = vm.step;
+        if (typeof vm.code === 'string' && /^compose_[a-z_]+$/.test(vm.code)) details.vm_failure_code = vm.code;
         if (Number.isInteger(vm.harbor_exit) && vm.harbor_exit >= 0 && vm.harbor_exit <= 100000) details.harbor_exit = vm.harbor_exit;
       }
       if (checkModel) {

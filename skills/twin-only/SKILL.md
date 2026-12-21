@@ -31,7 +31,9 @@ This is an incremental flow. Do not create or rewrite requirements, a verifier, 
    `edd` is `node <absolute path of this skill>/scripts/run.mjs`. Pack reads the
    existing bindings and seed files. Configure the application's environment in
    the Harbor task before packing. Submit only with the user's approval of the
-   resulting archive digest.
+   resulting archive digest. Twin-only packing stages a temporary portable task
+   copy for Cloud; it does not rewrite the Harbor task. Review the returned
+   digest as the identity of that staged archive.
 
 ## Trust boundaries
 

@@ -1,11 +1,13 @@
 import { pythonCommand, spawnPython } from './python.js';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { parse } from 'yaml';
 import { cloudBlocked, cloudModes, cloudServiceBindings } from './hosted-job.js';
-import { cloudPackageCall } from './instabox.js';
+import { cloudPackageCall, hostedService, stageInstaBox } from './instabox.js';
+import { stageDaytonaTask as stagePortableTask } from './daytona.js';
 import { portableTwinBindings } from './twin-only.js';
 import { assertOutsideRepo, localPath, projectRoot, ROOT } from './project.js';
 
@@ -16,6 +18,62 @@ const json = (file) => {
   if (!stat.isFile() || stat.size > 128 * 1024) throw cloudBlocked('metadata_invalid');
   return JSON.parse(readFileSync(file, 'utf8'));
 };
+
+function stageTwinCloudTask(repo, task, kit, services, scratch) {
+  const staged = stagePortableTask({ id: 'twin-cloud', directory: task }, { scratch, tree: repo, harness: kit });
+  const composeFile = path.join(staged, 'environment', 'docker-compose.yaml');
+  if (!existsSync(composeFile)) throw cloudBlocked('twin_compose_missing');
+  let compose;
+  try { compose = parse(readFileSync(composeFile, 'utf8'), { merge: true }); }
+  catch { throw cloudBlocked('twin_compose_invalid'); }
+  if (!compose || typeof compose !== 'object' || Array.isArray(compose) ||
+      !compose.services || typeof compose.services !== 'object' || Array.isArray(compose.services) ||
+      !compose.services.main || typeof compose.services.main !== 'object' || Array.isArray(compose.services.main)) {
+    throw cloudBlocked('twin_compose_invalid');
+  }
+
+  const requested = Object.keys(services);
+  const defined = requested.filter((name) => Object.hasOwn(compose.services, name));
+  const official = Object.keys(compose.services).filter((name) => name !== 'main' && hostedService(name));
+  if (official.some((name) => !requested.includes(name))) throw cloudBlocked('twin_compose_service_mismatch');
+  if (defined.length === requested.length) {
+    try {
+      stageInstaBox(staged, {
+        cloudServices: requested,
+        serviceHosts: services,
+        slackRecordReplies: requested.includes('slack') && Boolean(compose.configs?.record),
+      });
+    } catch (error) {
+      throw new Error(`Twin-only Cloud rejected the Compose package: ${error.message}`);
+    }
+    compose = parse(readFileSync(composeFile, 'utf8'), { merge: true });
+  } else if (defined.length !== 0) {
+    throw cloudBlocked('twin_compose_service_mismatch');
+  }
+
+  const hosted = compose.services?.main;
+  const receiptMount = './.edd-receipts:/evidence/services:ro';
+  const busMount = './.edd-bus:/opt/edd-bus:ro';
+  let sourceContext;
+  let dockerfile;
+  try {
+    if (hosted?.build?.context !== './.edd-source' || typeof hosted.build.dockerfile !== 'string' || hosted.network_mode) {
+      throw cloudBlocked('twin_compose_not_cloud_ready');
+    }
+    sourceContext = localPath(path.dirname(composeFile), hosted.build.context);
+    dockerfile = localPath(sourceContext, hosted.build.dockerfile);
+  } catch { throw cloudBlocked('twin_compose_not_cloud_ready'); }
+  if (!hosted || compose.networks?.default?.internal !== true ||
+      !lstatSync(sourceContext, { throwIfNoEntry: false })?.isDirectory() ||
+      !lstatSync(dockerfile, { throwIfNoEntry: false })?.isFile() ||
+      !Array.isArray(hosted.volumes) || !hosted.volumes.includes(receiptMount) || !hosted.volumes.includes(busMount) ||
+      !hosted.extra_hosts || typeof hosted.extra_hosts !== 'object' || Array.isArray(hosted.extra_hosts) ||
+      requested.some((name) => hosted.extra_hosts[name] !== services[name]) ||
+      requested.some((name) => Object.hasOwn(compose.services, name))) {
+    throw cloudBlocked('twin_compose_not_cloud_ready');
+  }
+  return staged;
+}
 
 function login(url) {
   const result = spawnPython(['-I', client, '--cloud-login', url ?? ''], {
@@ -69,17 +127,27 @@ export function cloudMain(argv) {
     if (Object.keys(extra).length || !services || typeof services !== 'object' || Array.isArray(services) ||
         Object.values(services).some((host) => typeof host !== 'string' || !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host) ||
           host.split('.').some((part) => Number(part) > 255 || String(Number(part)) !== part))) throw cloudBlocked('metadata_invalid');
+    if (values['twin-sidecar'] && !Object.keys(services).length) throw cloudBlocked('twin_services_required');
     const cloud = { mode, source: 'cloud', runtime: 'instabox', service_bindings: cloudServiceBindings(bindings, Object.keys(services)) };
     const state = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'genesis-cloud-'));
     // The packer needs the transport shape to encode the metadata but strips
     // authorization from the archive. The user authorizes the digest at submit.
+    let stageRoot;
     try {
-      const packed = call(cloudPackageCall(task, kit, path.join(state, 'input.tgz'), {
+      let packageTask = task;
+      if (values['twin-sidecar']) {
+        stageRoot = mkdtempSync(path.join(state, 'stage-'));
+        packageTask = stageTwinCloudTask(repo, task, kit, services, stageRoot);
+      }
+      const packed = call(cloudPackageCall(packageTask, kit, path.join(state, 'input.tgz'), {
         cloud: { ...cloud, upload_authorized: true }, services, hosted_required: Object.keys(services),
         steps: 1, ...(agent ? { agent } : {}), ...(model ? { model } : {}),
       }), repo);
+      if (stageRoot) rmSync(stageRoot, { recursive: true, force: true });
       writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ ...cloud, input_sha256: packed.input_sha256 }), { flag: 'wx', mode: 0o600 });
-      return { status: 'packed', state, task: values.task, kit: values.kit, ...cloud, ...packed, upload_authorized: false };
+      return { status: 'packed', state, task: values.task, kit: values.kit,
+        ...(values['twin-sidecar'] ? { packaging: 'twin-cloud-portable' } : {}),
+        ...cloud, ...packed, upload_authorized: false };
     } catch (error) {
       rmSync(state, { recursive: true, force: true });
       throw error;

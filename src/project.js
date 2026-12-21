@@ -534,6 +534,8 @@ export const SHIPPED_SKILL_HASHES = {
   'run-eval/references/observed-subject.md': ['sha256:53ea51d081ca025ee9d16f431589752e98c9d6d53d40a9a1458387e3ba3ab7bd'],
   'run-eval/scripts/.gitignore': ['sha256:141fc8419b0378e8ff6d3161f01cb89a1165dc7b7230df4448f63bb3797d2735'],
   'twin-only/SKILL.md': [
+    'sha256:ea31d83189b4022d7956b8c3042d8da733590baf5066efd887d12abd9acf0cec',
+    'sha256:3809cfcdc02b8cee0946c4719fd0a5ea4bf1b2a78be9d3e621ecf6032e73b236',
     'sha256:2b939567a228cfdf60edbe138861a18c54f616ba669769fd242e43a6bd6fc7d4',
     'sha256:703f8bf5dc9568f826d0f841a634967ab3649bacba801ff54892c80b8a3e03d4',
     'sha256:b4d38e514635b635eb7f4a335438884a9eb70c6e301995eb4099af72a15310c3', 'sha256:be100c60bb7de4c948a1107de43b2c2dd65da100379bd83b23cb02a40bd38afe'],

@@ -9,6 +9,8 @@ import { configureTwinTask, inspectTwinTask } from '../src/twin-only.js';
 import { twinOnlyMain } from '../src/twin-only-cli.js';
 import { cloudMain } from '../src/cloud-cli.js';
 import { catalogBindingDigest } from '../src/catalog-resolver.js';
+import { composeText } from '../src/compose.js';
+import { mockSource, standinImage } from '../src/mock-catalog.js';
 
 const sha = (c) => c.repeat(64);
 const binding = (kind = 'twin') => ({ kind, service_version: 'cap-v1-' + sha('a'), capability_sha256: sha('a'), routes_sha256: sha('b') });
@@ -35,10 +37,18 @@ const hostedAdapter = {
 function project(t) {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'edd-twin-only-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
   const task = path.join(repo, 'evals', 'existing');
   mkdirSync(path.join(task, 'tests'), { recursive: true });
+  mkdirSync(path.join(task, 'environment'), { recursive: true });
   writeFileSync(path.join(task, 'task.toml'), 'schema_version = "1.4"\n[verifier]\ncommand = "tests/check.sh"\n');
   writeFileSync(path.join(task, 'tests', 'check.sh'), '#!/bin/sh\nexit 0\n');
+  mkdirSync(path.join(repo, '.genesis/edd/harness/environment'), { recursive: true });
+  writeFileSync(path.join(repo, '.genesis/edd/harness/environment/Dockerfile'), 'FROM alpine:3.20\n');
+  const slackConfig = JSON.parse(readFileSync(mockSource('slack'), 'utf8'));
+  writeFileSync(path.join(task, 'environment', 'docker-compose.yaml'), composeText([
+    { name: 'slack', config: slackConfig, url: slackConfig.url_env, token: slackConfig.token_env },
+  ], standinImage, false));
   writeFileSync(path.join(repo, 'spec.md'), 'existing spec\n');
   return { repo, task, relative: 'evals/existing' };
 }
@@ -171,7 +181,7 @@ test('portable Cloud pack consumes the unchanged sidecar bindings and validates 
   assert.throws(() => cloudMain(args), { code: 'twin_task_not_portable' });
   const files = {
     '.edd-kit/environment/standin.py': '# synthetic',
-    '.edd-kit/standins/slack.json': '{"routes":[]}',
+    '.edd-kit/standins/slack.json': readFileSync(mockSource('slack'), 'utf8'),
     'standins/slack.json': '{"collections":{"channels":[{"id":"C1"}]}}',
   };
   for (const [file, body] of Object.entries(files)) {

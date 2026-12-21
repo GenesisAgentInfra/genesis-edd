@@ -3,6 +3,14 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.26.1
+
+- Make Twin-only Cloud packing portable for existing Harbor tasks. Stage a
+  temporary task copy, preserve an existing EDD kit, validate the generated
+  Compose package and frozen Twin seeds, and keep the original task unchanged.
+- Preserve Cloud VM failure codes in run diagnostics so blocked evidence sealing
+  reports the failing Compose step.
+
 ## 0.26.0
 
 - Distinguish global Twin event order from each service's own request sequence.
