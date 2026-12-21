@@ -18,7 +18,7 @@ function copyTree(from, to) {
     if (name === '__pycache__' || name === '.git' || name === '.DS_Store') return false;
     const stat = lstatSync(file);
     if (privateFile.test(name) || (!stat.isFile() && !stat.isDirectory())) {
-      throw new Error(`Unexpected private file, link or special file in the Daytona task: ${file}`);
+      throw new Error(`Unexpected private file, link or special file in the hosted task: ${file}`);
     }
     return true;
   } });
@@ -79,17 +79,23 @@ export function stageDaytonaTask(item, { scratch, tree, harness, files }) {
     const { services } = parse(portable, { merge: true, logLevel: 'error' });
     const builds = Object.values(services).map(({ build }) => typeof build === 'string' ? { context: build } : build)
       .filter((build) => build?.context && path.resolve(environment, build.context) === path.resolve(environment, SOURCE));
-    if (!builds.length) throw new Error('Daytona needs a project-root Compose build context for GENESIS_EDD_REPO.');
+    if (!builds.length) throw new Error('The hosted task needs a project-root Compose build context for GENESIS_EDD_REPO.');
     const destination = path.join(environment, SOURCE);
     mkdirSync(destination);
     copyContext(tree, destination, builds, files ?? sourceFiles(tree));
   }
   if (portable.includes(KIT)) {
     const destination = path.join(environment, KIT);
-    mkdirSync(destination);
-    for (const folder of ['environment', 'standins']) {
-      const from = localPath(harness, folder);
-      if (existsSync(from)) copyTree(from, path.join(destination, folder));
+    const existing = lstatSync(destination, { throwIfNoEntry: false });
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
+      throw new Error(`The hosted task has an invalid existing kit directory: ${destination}`);
+    }
+    if (!existing) {
+      mkdirSync(destination);
+      for (const folder of ['environment', 'standins']) {
+        const from = localPath(harness, folder);
+        if (existsSync(from)) copyTree(from, path.join(destination, folder));
+      }
     }
   }
   writeFileSync(compose, portable);

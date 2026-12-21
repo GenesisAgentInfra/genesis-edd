@@ -226,7 +226,7 @@ function mixedProviders(dir, doc, names, cloudServices, loopback, sidecars) {
 
 // Only transform the portable copy. Keep the kit and original checks intact.
 export function stageInstaBox(task, options = {}) {
-  const { screen = false, modelProvider, cloudServices, slackRecordReplies = false } = options;
+  const { screen = false, modelProvider, cloudServices, serviceHosts, slackRecordReplies = false } = options;
   const mixed = Object.hasOwn(options, 'cloudServices');
   const file = mixed ? localPath(path.resolve(task), 'environment/docker-compose.yaml') : path.join(task, 'environment/docker-compose.yaml');
   const dir = path.dirname(file);
@@ -244,6 +244,15 @@ export function stageInstaBox(task, options = {}) {
     throw new Error('A loopback provider must reference a generated service.');
   }
   const providers = mixed ? mixedProviders(dir, doc, names, cloudServices, loopback, sidecars) : names;
+  if (serviceHosts !== undefined) {
+    if (!mixed || !serviceHosts || typeof serviceHosts !== 'object' || Array.isArray(serviceHosts) ||
+        Object.keys(serviceHosts).length !== providers.length || providers.some((name) =>
+          typeof serviceHosts[name] !== 'string' || !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(serviceHosts[name]) ||
+          serviceHosts[name].split('.').some((part) => Number(part) > 255 || String(Number(part)) !== part)) ||
+        new Set(Object.values(serviceHosts)).size !== providers.length) {
+      throw new Error('Cloud service hosts must map each official service to one unique loopback address.');
+    }
+  }
   if (typeof slackRecordReplies !== 'boolean' || (slackRecordReplies && (!mixed || !providers.includes('slack') || !doc.configs.record))) {
     throw new Error('slackRecordReplies must be a boolean. Enabling it requires explicit cloudServices including Slack and a generated recorder.');
   }
@@ -271,7 +280,7 @@ export function stageInstaBox(task, options = {}) {
         throw new Error('Hosted seeds must contain collections only or validated twin events.');
       }
     }
-    hosts[name] = name === loopback ? '127.0.0.1' : '127.0.0.' + (Object.keys(hosts).length+2);
+    hosts[name] = serviceHosts?.[name] ?? (name === loopback ? '127.0.0.1' : '127.0.0.' + (Object.keys(hosts).length+2));
     delete doc.services[name];
     if (mixed) delete main.depends_on[name];
     delete doc.configs[name+'-config'];

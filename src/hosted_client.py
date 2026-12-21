@@ -433,8 +433,9 @@ class HourlyLimit(RuntimeError):
 
 
 class CloudJobBlocked(RuntimeError):
-    def __init__(self, code):
+    def __init__(self, code, *, details=None):
         self.code = code
+        self.details = details or {}
         self.status = 'blocked'
         super().__init__('Cloud execution blocked: '+code)
 
@@ -534,6 +535,11 @@ def vm_diagnostic(status):
     if raw.get('category') in ('TransportEvidenceMismatch', 'EnvironmentReviewRequired', 'TimeoutExpired',
                                'CalledProcessError', 'RuntimeError', 'ValueError', 'FileNotFoundError'):
         safe['category'] = raw['category']
+    if raw.get('code') in ('compose_network_not_internal', 'compose_receipt_mount_missing',
+                           'compose_model_alias_invalid', 'compose_generated_dependency_invalid',
+                           'compose_custom_service_invalid', 'compose_record_channel_conflict',
+                           'compose_structure_invalid', 'compose_yaml_invalid', 'compose_input_invalid'):
+        safe['code'] = raw['code']
     return {'vm_failure': safe} if safe else {}
 
 
@@ -1541,7 +1547,9 @@ def packed_job(target, manifest, *, resume=False, runner=None):
     status = cloud_job(payload, meta, target, runner=runner)
     save_cloud_state(target/'receipt.json', status)
     if status['stage'] != 'complete' or status.get('error'):
-        raise CloudJobBlocked('remote_job_blocked' if status['stage'] == 'blocked' else 'remote_job_failed')
+        details = vm_diagnostic(status).get('vm_failure')
+        raise CloudJobBlocked('remote_job_blocked' if status['stage'] == 'blocked' else 'remote_job_failed',
+                              details={'vm_failure': details} if details else None)
     mode, job = identity['mode'], status['job']
     if mode == 'verify':
         audit = status.get('audit', {})
@@ -1583,7 +1591,8 @@ if __name__=='__main__':
         try:
             print(json.dumps(packed_job(Path(sys.argv[2]), json.loads(sys.argv[3]), resume=sys.argv[1] == '--resume-packed')))
         except (CloudJobBlocked, ValueError, OSError) as error:
-            print(json.dumps(dict(status='blocked', code=getattr(error, 'code', 'cloud_client_failed'))))
+            print(json.dumps(dict(status='blocked', code=getattr(error, 'code', 'cloud_client_failed'),
+                                  **getattr(error, 'details', {}))))
             sys.exit(1)
         sys.exit(0)
     elif len(sys.argv) in (4, 5, 6, 7) and sys.argv[1] == '--inspect-result':
