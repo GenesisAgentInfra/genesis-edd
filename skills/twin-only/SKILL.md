@@ -30,10 +30,12 @@ This is an incremental flow. Do not create or rewrite requirements, a verifier, 
    Use `edd cloud pack --mode check --task <TASK_DIR> --kit <KIT_DIR> --request <HOSTS.json> --twin-sidecar --repo <PROJECT>`.
    `edd` is `node <absolute path of this skill>/scripts/run.mjs`. Pack reads the
    existing bindings and seed files. Configure the application's environment in
-   the Harbor task before packing. Submit only with the user's approval of the
-   resulting archive digest. Twin-only packing stages a temporary portable task
-   copy for Cloud; it does not rewrite the Harbor task. Review the returned
-   digest as the identity of that staged archive.
+   the Harbor task before packing. Twin-only packing stages a temporary task
+   copy before checking portable helper files and seeds. It carries declared
+   `journey_case.input_bindings` from `tests/checks.json` into the Cloud job.
+   It does not rewrite the Harbor task. Submit only with the user's approval of
+   the resulting archive digest; review that digest as the identity of the
+   staged archive.
 
 ## Trust boundaries
 
