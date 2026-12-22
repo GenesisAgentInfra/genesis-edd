@@ -315,6 +315,16 @@ test('direct eval pause distinguishes preflight, unknown writes, lost status, ha
     assert.equal(reason(), 'model_handoff_unknown');
     save('model-key.json', { state: 'accepted' });
     assert.equal(reason(), 'remote_job_blocked');
+    const diagnostics = {};
+    save('job.json', { job, receipt: { job, stage: 'blocked', vm_failure: {
+      step: 'cli_input', category: 'CliInputError', code: 'cli_input_slack_parent_missing',
+      input_record: 3, expected_input_record: 2, input_record_count: 4, private: 'omit this',
+    } } });
+    assert.equal(evalInterruption({ logs, attempts: 1 }, { status: 1 }, true, diagnostics), 'remote_job_blocked');
+    assert.deepEqual(diagnostics, {
+      vm_step: 'cli_input', vm_failure_code: 'cli_input_slack_parent_missing',
+      input_record: 3, expected_input_record: 2, input_record_count: 4,
+    });
     save('job.json', { job, receipt: { job, stage: 'failed' } });
     assert.equal(reason(), 'remote_job_failed');
     save('job.json', { job, receipt: { job, stage: 'complete' } });
