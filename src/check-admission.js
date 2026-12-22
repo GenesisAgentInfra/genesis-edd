@@ -44,6 +44,9 @@ export function reviewedInputs(repo, name, root) {
 
 const limit = 'self_service_hourly_limit';
 const refused = new Set([limit, 'runner_preflight_unavailable', 'not_accepted']);
+const cliInputFailureCodes = new Set(['cli_input_state_missing', 'cli_input_after_seal', 'cli_input_transport_broken',
+  'cli_input_sequence_invalid', 'cli_input_slack_parent_missing', 'cli_input_slack_parent_ambiguous',
+  'cli_input_slack_parent_invalid']);
 
 export function inspectAttempt(dir, recover = false) {
   const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--reconcile-attempt', dir,
@@ -165,9 +168,14 @@ export function evalInterruption(call, ended, checkModel, details = {}) {
       }
       const vm = row.receipt.vm_failure;
       if (row.receipt.stage !== 'complete' && vm && ['package', 'runtime_setup', 'prepare_twins', 'configure_agent',
-        'model_setup', 'harbor_run', 'seal_evidence', 'verify_proof'].includes(vm.step)) {
+        'model_setup', 'harbor_run', 'cli_input', 'seal_evidence', 'verify_proof'].includes(vm.step)) {
         details.vm_step = vm.step;
-        if (typeof vm.code === 'string' && /^compose_[a-z_]+$/.test(vm.code)) details.vm_failure_code = vm.code;
+        if (typeof vm.code === 'string' && (/^compose_[a-z_]+$/.test(vm.code) || cliInputFailureCodes.has(vm.code))) {
+          details.vm_failure_code = vm.code;
+        }
+        for (const key of ['input_record', 'expected_input_record', 'input_record_count']) {
+          if (Number.isInteger(vm[key]) && vm[key] >= 0 && vm[key] <= 100000) details[key] = vm[key];
+        }
         if (Number.isInteger(vm.harbor_exit) && vm.harbor_exit >= 0 && vm.harbor_exit <= 100000) details.harbor_exit = vm.harbor_exit;
       }
       if (checkModel) {

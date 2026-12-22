@@ -26,6 +26,13 @@ class Host(unittest.TestCase):
                       category='RuntimeError', harbor_exit=2, secret='private', record_count=True)))
         self.assertEqual(client.vm_diagnostic(status), {'vm_failure': {'step': 'seal_evidence',
                          'category': 'RuntimeError', 'harbor_exit': 2}})
+        status['audit']['vm_failure'] = dict(step='cli_input', category='CliInputError',
+            code='cli_input_slack_parent_missing', input_record=3, expected_input_record=2,
+            input_record_count=4, instruction='private')
+        self.assertEqual(client.vm_diagnostic(status), {'vm_failure': {
+            'step': 'cli_input', 'category': 'CliInputError', 'code': 'cli_input_slack_parent_missing',
+            'input_record': 3, 'expected_input_record': 2, 'input_record_count': 4,
+        }})
         status['audit']['vm_failure'] = dict(step='private', category='private', harbor_exit=-1)
         self.assertEqual(client.vm_diagnostic(status), {})
 

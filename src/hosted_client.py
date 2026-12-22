@@ -527,18 +527,23 @@ def vm_diagnostic(status):
     if not isinstance(raw, dict):
         return {}
     safe = {k: raw[k] for k in ('harbor_exit', 'record_count', 'record_replies', 'record_replies_planned',
-                                'custom_requests', 'projected_source_files')
+                                'custom_requests', 'projected_source_files', 'input_record',
+                                'expected_input_record', 'input_record_count')
             if type(raw.get(k)) is int and 0 <= raw[k] <= 100000}
     if raw.get('step') in ('package', 'runtime_setup', 'prepare_twins', 'configure_agent', 'model_setup',
-                           'harbor_run', 'seal_evidence', 'verify_proof'):
+                           'harbor_run', 'cli_input', 'seal_evidence', 'verify_proof'):
         safe['step'] = raw['step']
     if raw.get('category') in ('TransportEvidenceMismatch', 'EnvironmentReviewRequired', 'TimeoutExpired',
-                               'CalledProcessError', 'RuntimeError', 'ValueError', 'FileNotFoundError'):
+                               'CalledProcessError', 'RuntimeError', 'ValueError', 'FileNotFoundError',
+                               'CliInputError'):
         safe['category'] = raw['category']
     if raw.get('code') in ('compose_network_not_internal', 'compose_receipt_mount_missing',
                            'compose_model_alias_invalid', 'compose_generated_dependency_invalid',
                            'compose_custom_service_invalid', 'compose_record_channel_conflict',
-                           'compose_structure_invalid', 'compose_yaml_invalid', 'compose_input_invalid'):
+                           'compose_structure_invalid', 'compose_yaml_invalid', 'compose_input_invalid',
+                           'cli_input_state_missing', 'cli_input_after_seal', 'cli_input_transport_broken',
+                           'cli_input_sequence_invalid', 'cli_input_slack_parent_missing',
+                           'cli_input_slack_parent_ambiguous', 'cli_input_slack_parent_invalid'):
         safe['code'] = raw['code']
     return {'vm_failure': safe} if safe else {}
 

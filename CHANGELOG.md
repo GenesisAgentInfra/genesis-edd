@@ -10,6 +10,11 @@ plugin or a checkout, see [Update](guide/setup.md#update).
 - Carry existing Harbor `journey_case.input_bindings` into Twin-only Cloud
   package metadata so Slack thread receipts remain bound across records.
 
+## 0.26.3
+
+- Preserve safe Cloud CLI input failure codes and record positions in run
+  diagnostics, including missing, ambiguous or invalid Slack parent receipts.
+
 ## 0.26.1
 
 - Make Twin-only Cloud packing portable for existing Harbor tasks. Stage a
