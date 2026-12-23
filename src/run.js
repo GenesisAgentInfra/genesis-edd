@@ -2921,23 +2921,29 @@ const patchFixture = (item, fixture) => Array.isArray(item?.code_patches) && ite
 // against that code. The project and its .git are not written. { call } for
 // Harbor, or { outcome } when the code could not be patched. Register the
 // copy before staging: even if staging throws, both copies must be removed.
-function patchFixtureCall(item, checks, target, fixture, options, cleanup) {
-  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-fixture-')));
-  cleanup.push(scratch);
+function patchedSource(item, fixture, options, scratch) {
   const file = fixturePatch(item.directory, fixture);
   const copied = file ? copyCurrentCode(options.repo, scratch) : { error: `no patch of ${fixture.name} is under tests/fixtures/` };
   const applied = copied.error ? null : spawnSync('git', [...PATCH_CONFIG, 'apply', '--whitespace=nowarn', file],
     { cwd: copied.tree, encoding: 'utf8', env: { ...outsideGit(), GIT_CEILING_DIRECTORIES: scratch } });
   const reason = copied.error ? `the application code could not be copied: ${copied.error}` : applied.status !== 0 ? `the patch does not apply to the code as it is: ${saidBy(applied)}` : null;
-  if (reason) {
-    mkdirSync(path.join(target, 'logs'), { recursive: true });
-    return { outcome: failedProof(item, checks, reason) };
-  }
+  if (reason) return { reason };
   // The rebuilt tree has no .git. Include files added by the patch, not
   // the source list of the original checkout or the overlaid EDD records.
   const files = options.backend === 'instabox' ? listFiles(copied.tree).map((file) => path.relative(copied.tree, file)) : undefined;
   overlayCurrent(options.repo, copied.tree);
-  return { call: packageCall(item, target, { ...options, repo: copied.tree, files }, { kind: 'package_patch', fixture: fixture.name }) };
+  return { tree: copied.tree, files };
+}
+
+function patchFixtureCall(item, checks, target, fixture, options, cleanup) {
+  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-fixture-')));
+  cleanup.push(scratch);
+  const { tree, files, reason } = patchedSource(item, fixture, options, scratch);
+  if (reason) {
+    mkdirSync(path.join(target, 'logs'), { recursive: true });
+    return { outcome: failedProof(item, checks, reason) };
+  }
+  return { call: packageCall(item, target, { ...options, repo: tree, files }, { kind: 'package_patch', fixture: fixture.name }) };
 }
 
 // Proves each finished package's verifier before any real run: every fixture
@@ -3104,7 +3110,8 @@ export function checkEval(repo, name, options = {}) {
   const { entries: reconciled, recovering } = reconciliations(root, finished, options.confirmedUnaccepted ?? [],
     hosted && (preview || scoped) ? pending : null);
   if (preview || scoped) {
-    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled, recovering });
+    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled, recovering,
+      patchSource: (task, fixture, scratch) => patchedSource(task, fixture, run, scratch) });
     if (scoped && batch.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
     run.batch = batch;
   }
