@@ -87,6 +87,9 @@ test('portable Cloud proof plans bind the staged kit and fixtures across an inde
   const pending = new Map([['one', { fixtures: new Set(['valid']), probe: true, starts: 2 }]]);
   const plan = options => proofBatch(root, 'x', root, harness, [{ id: 'one' }],
     { pending, recovering: [], reconciled: [], ...options });
+  const patchPending = new Map([['one', { fixtures: new Set(['valid']), probe: false, starts: 1 }]]);
+  assert.throws(() => proofBatch(root, 'x', root, harness, [{ id: 'one', code_patches: ['valid'] }],
+    { pending: patchPending, recovering: [], reconciled: [] }), { code: 'patch_staging_unavailable' });
   setSeed('first');
   const first = plan({ seedRepairs: 1, reviewDigest: 'initial' });
   const failed = reserveRepair(root, first);

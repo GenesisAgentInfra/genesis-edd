@@ -29,19 +29,30 @@ export function proofBatch(repo, change, root, harness, cases, options) {
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'edd-review-')));
   try {
     const packages = cases.map((item) => {
-      // A patched application is not the application in this preview.
-      if (item.code_patches?.length) throw cloudBlocked('patch_requires_individual_review');
-      const task = stageDaytonaTask({ id: item.id, directory: path.join(root, 'evals', item.id) },
-        { scratch, tree: repo, harness });
+      const original = { id: item.id, directory: path.join(root, 'evals', item.id) };
+      const task = stageDaytonaTask(original, { scratch, tree: repo, harness });
       const doc = parse(readFileSync(path.join(task, 'environment/docker-compose.yaml'), 'utf8'), { merge: true });
       const services = Object.keys(doc.services).filter((key) => key !== 'main' && !runtimeSidecar(key)).sort();
       const pending = options.pending.get(item.id);
-      const fixtures = (readJSON(path.join(task, 'tests/checks.json')).fixtures ?? []).map((f) => f.name).filter((id) => pending.fixtures.has(id));
+      const selected = (readJSON(path.join(task, 'tests/checks.json')).fixtures ?? []).filter(f => pending.fixtures.has(f.name));
+      const isPatch = f => item.code_patches?.includes(f.name);
+      const fixtures = selected.filter(f => !isPatch(f)).map(f => f.name);
+      // Each counterexample has a distinct build, not the unmodified probe's
+      // context. Reuse execution's scratch-only patcher and pin each result.
+      const patches = selected.filter(isPatch).map(f => {
+        if (options.seedRepairs !== undefined || options.repairOf !== undefined) throw cloudBlocked('seed_repair_out_of_scope');
+        if (typeof options.patchSource !== 'function') throw cloudBlocked('patch_staging_unavailable');
+        const temp = mkdtempSync(path.join(scratch, 'patch-'));
+        const source = options.patchSource(original, f, temp);
+        if (!source || source.reason || !source.tree) throw cloudBlocked('patch_not_applicable');
+        const staged = stageDaytonaTask(original, { ...source, harness, scratch: mkdtempSync(path.join(temp, 'stage-')) });
+        return { fixture: f.name, ...proofInputs(staged) };
+      });
       const probe = pending.probe;
       const twins = services.filter(hostedService);
       return { case: item.id, ...proofInputs(task), twins,
         ...(options.seedRepairs !== undefined || options.repairOf !== undefined ? { boundary: seedBoundary(task, twins) } : {}),
-        custom: services.filter((key) => !hostedService(key)), fixtures, probe,
+        custom: services.filter((key) => !hostedService(key)), fixtures, ...(patches.length ? { patches } : {}), probe,
         max_jobs: pending.starts - options.recovering.filter(row => row.case === item.id).length };
     });
     const adapter = readFileSync(path.join(ROOT, 'src/harbor/genesis_fixture.py'));
@@ -62,8 +73,9 @@ export function checkProofInputs(batch, id, directory, proof, attempts) {
   const probe = proof.kind === 'package_probe';
   const recovered = (batch.recover_existing ?? []).filter(row => row.case === id && row.step === (probe ? '_probe' : proof.fixture));
   const starts = attempts - recovered.length;
-  if (!item || item.digest !== proofInputs(directory).digest ||
-      !(probe ? item.probe : proof.kind === 'package_fixture' && item.fixtures.includes(proof.fixture)) ||
+  const expected = proof.kind === 'package_patch' ? item?.patches?.find(p => p.fixture === proof.fixture)
+    : (probe ? item?.probe : proof.kind === 'package_fixture' && item?.fixtures.includes(proof.fixture)) ? item : null;
+  if (!expected || expected.digest !== proofInputs(directory).digest ||
       !Number.isSafeInteger(attempts) || attempts < 1 || starts < 0 || starts > item.max_jobs) throw cloudBlocked('upload_plan_changed');
   item.max_jobs -= starts;
   if (recovered.length) return Object.fromEntries(recovered.map(row => [row.attempt, row.job]));
