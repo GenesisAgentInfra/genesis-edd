@@ -3,6 +3,15 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.27.0
+
+- Include independently reviewed code-patch counterexamples in Cloud Check
+  plans as separate, digest-bound application builds. Each patch consumes its
+  own bounded Cloud job and cannot be combined with seed-repair allowances.
+- Honor an explicit Cloud-only project choice throughout implementation and
+  evaluation; do not start a local Docker/Harbor mock run or fall back after a
+  Cloud blocker.
+
 ## 0.26.2
 
 - Validate Twin helper files and seeds after preparing the temporary portable

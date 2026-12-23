@@ -24,9 +24,12 @@ This is an incremental flow. Do not create or rewrite requirements, a verifier, 
    `node <EDD_ROOT>/cli/genesis-edd.js twin configure --repo <PROJECT> --task <TASK_DIR> --request <REQUEST.json>`
 
 4. After the user accepts the bindings, repeat with `--write` to save the sidecar.
-5. For a Harbor task already prepared with the EDD-compatible service definitions,
-   seed files and application bindings, create a JSON request mapping each service
-   to its configured loopback address, for example `{"services":{"slack":"127.0.0.2"}}`.
+5. This path prepares a Cloud/InstaBox pack; do not run Harbor or Docker locally
+   to exercise its mock services. If Cloud packing or submission is blocked,
+   report that blocker rather than falling back to a local run. For a Harbor task
+   already prepared with the EDD-compatible service definitions, seed files and
+   application bindings, create a JSON request mapping each service to its
+   configured loopback address, for example `{"services":{"slack":"127.0.0.2"}}`.
    Use `edd cloud pack --mode check --task <TASK_DIR> --kit <KIT_DIR> --request <HOSTS.json> --twin-sidecar --repo <PROJECT>`.
    `edd` is `node <absolute path of this skill>/scripts/run.mjs`. Pack reads the
    existing bindings and seed files. Configure the application's environment in

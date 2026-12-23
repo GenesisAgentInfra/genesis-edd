@@ -51,7 +51,7 @@ For a result involving a dynamic choice, trace the observed subject through
 the approvals and effects. Use [receipt inspection](references/observed-subject.md)
 to diagnose a mismatch. Retain the original trial evidence and verdict.
 
-Only when this change has no selected environment, offer **Run locally (Docker)** and **Run in the cloud (InstaBox)** in the user's language. Use the host's choice control when available, or ask in chat, and wait for the answer. Reuse an explicit selection already made for this change. Credentials, a running Docker daemon, a previous unrelated run or a generic “go ahead” do not select a backend. If Cloud sign-in is missing, show `edd cloud login` as the next step; do not switch to local automatically.
+Only when this change has no selected environment, offer **Run locally (Docker)** and **Run in the cloud (InstaBox)** in the user's language. Use the host's choice control when available, or ask in chat, and wait for the answer. Reuse an explicit selection already made for this change. An explicit project-level or conversation-level Cloud-only instruction is a selection: use `--env instabox` for every mock-backed EDD run and never offer Docker as an equivalent. If Cloud is unavailable or blocked, stop and report the Cloud blocker. Credentials, a running Docker daemon, a previous unrelated run or a generic “go ahead” do not select a backend. If Cloud sign-in is missing, show `edd cloud login` as the next step; do not switch to local automatically.
 
 If the app needs a model, use the [model access handoff](references/runs.md#model-access).
 Confirm the provider, exact trusted API root, model, data transfer and scope of
