@@ -61,6 +61,9 @@ export function workflowContinuation({ layers, gaps = [], actions = [], suggesti
   }
 
   if (!spec?.export_holds) {
+    if (spec?.draft?.ready_for_export && machine?.direct_setup) {
+      return decision('path', machine.direct_setup.message, { setup: machine.direct_setup.decision });
+    }
     const owned = (spec?.gaps ?? []).filter((entry) => entry.owner === 'user');
     if (owned.length && !(spec?.gaps ?? []).some((entry) => entry.owner === 'agent')) {
       return decision('spec_decision', 'Show the unresolved Spec decisions; record only the user’s actual answers.', { gaps: owned.map((entry) => entry.code) });
@@ -69,6 +72,9 @@ export function workflowContinuation({ layers, gaps = [], actions = [], suggesti
   }
   if (suggestion?.command?.[0] === 'parallel' && suggestion.command[1] === 'start') {
     return work('parallel_dispatch', suggestion.why);
+  }
+  if (suggestion?.decision === 'path' && machine?.direct_setup) {
+    return decision('path', machine.direct_setup.message, { setup: machine.direct_setup.decision });
   }
   if (suggestion?.decision === 'path') return decision('path', 'Use the user’s chosen path from the conversation; ask only if they have not chosen it. The CLI does not record an eval path choice before packages exist.');
 
@@ -122,6 +128,9 @@ export function continuationSuggestion(continuation, actions, candidate) {
     && entry.command[0] === group && verbs.includes(entry.command[1]));
   let selected;
   switch (continuation.reason) {
+    case 'path':
+      if (continuation.setup && candidate?.decision !== 'path') return { decision: 'path', by: 'user', why: continuation.message };
+      return candidate;
     case 'eval_authoring': selected = find('eval', ['new', 'rebind', 'sync']); break;
     case 'baseline_candidate_moved': return null; // Never rebaseline the candidate.
     case 'baseline_expectations':

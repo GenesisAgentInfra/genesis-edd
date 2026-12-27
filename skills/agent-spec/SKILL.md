@@ -1,6 +1,6 @@
 ---
 name: agent-spec
-description: Turn a feature request, or a change to existing requirements, into a concise, sourced business Spec for Genesis EDD and export it as a frozen, content-addressed handoff that later stages read. Use for requirement clarification, acceptance scenarios and incremental Spec edits, to adopt an existing OpenSpec change or import requirements written elsewhere, and to start a Spec on work already in progress. Works in empty projects and in existing codebases, with a Genesis Map when there is one. Writing eval packages, running evals and changing application code are other modules.
+description: Turn a feature request, or a change to existing requirements, into a concise, sourced business Spec for Genesis EDD and export it as a frozen, content-addressed handoff that later stages read. Use for requirement clarification, acceptance scenarios and incremental Spec edits, to adopt an existing OpenSpec change or import requirements written elsewhere, and to start a Spec on work already in progress. Use for building a new tool with acceptance tests from scratch (从零开发并验收). Works in empty projects and in existing codebases, with a Genesis Map when there is one. Writing eval packages, running evals and changing application code are other modules.
 ---
 
 # Agent Spec
@@ -12,6 +12,13 @@ at handoffs or after an interruption; stop at the Spec only when that is the
 requested deliverable.
 Read that contract on entry and bind the development task when host hook
 context is available; preserve its scope across later skills.
+
+For a new local tool, include any `direct_setup` decision in the test plan
+below. With approval, initialize Git if needed, export the Spec and start
+the direct loop in this task. For a requested before/after comparison,
+record the failing checks through `loop tests` before writing the app,
+then rerun those same checks through the loop. An independent test command
+leaves EDD acceptance pending.
 
 This module produces one small, reviewable business Spec per change in the
 user's application repository, in the user's language, and freezes it as an
@@ -134,6 +141,15 @@ Send one message, and let the user answer it once. It holds:
   path asks how each one is reached (the real service, a test account, a
   recording or a stand-in), and that a step that needs a person, such as a
   two-factor code, is simulated.
+- **For a new folder**, check `spec validate` for `must_show.direct_setup`.
+  With `initialize_git`, explain that Git pins the code a test ran on and
+  offer local `git init` in the designated folder with the Direct plan.
+  Reuse permission if already granted. After approval, recheck the path
+  and run `after_approval` only if it still needs setup. No staging, commit
+  or remote is needed. With `git_unavailable`, resolve the Git or path
+  problem first. Preserve enclosing repositories, branches and staged files.
+  If the user opts for standalone tests, explain their scope and leave EDD
+  acceptance pending.
 - **For the direct path, the check plan as counts**: lines covered by
   existing tests, by new tests, and by the user's judgment, listing the
   lines the user will judge; and the runner commands that will run the

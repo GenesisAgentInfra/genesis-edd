@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { changeDirectory, readJSON, requireProject } from './project.js';
+import { changeDirectory, directSetup, readJSON, requireProject } from './project.js';
 import { exportFacts, frozenSpec, validateSpec } from './spec.js';
 import {
   checksConfirmation, eddDirectory, kitDirectory, kitSettings, legacyPackages, manualLines, unnamedMessage, unnamedPackages, unpackagedScenarios, validateEval,
@@ -209,11 +209,15 @@ export function workflowStatus(repo, name, requested) {
   const directDone = direct?.state === 'accepted' && direct.of_current_export;
 
   // Machine: Docker and Harbor, Git, and the project's mode.
-  const tools = records || backend ? runTools(backend) : { docker: null, gaps: [] };
-  if (!directRunning) machineGaps.push(...tools.gaps.map(clean));
+  const onDirectPath = directRunning || directDone;
+  const tools = !onDirectPath && (records || backend) ? runTools(backend) : { docker: null, gaps: [] };
+  machineGaps.push(...tools.gaps.map(clean));
   const code = codeSnapshot(repo).snapshot;
-  if (code.changed_files === null) machineGaps.push({ code: 'git_missing', kind: 'technical', owner: 'user', layer: 'machine', message: 'This project is not a Git repository, so no run can pin its code.' });
+  const setup = !onDirectPath && directSetup(repo, context?.project_mode ?? project.mode, code);
+  if (!code.digest) machineGaps.push({ code: 'git_missing', kind: 'technical', owner: 'user', layer: 'machine',
+    message: setup?.message ?? 'Git cannot pin the code in this work tree. Check the repository and project path.' });
   const machine = { project: { mode: project.mode }, harbor: tools.harbor ?? null, docker: tools.docker, git: code.changed_files !== null, map, gaps: machineGaps };
+  if (setup) machine.direct_setup = setup;
   const toolCodes = codes(tools.gaps);
   if (backend) machine.backend = backend;
   const proofProvider = backend === 'daytona' ? undefined : backend;
@@ -608,7 +612,7 @@ export function workflowStatus(repo, name, requested) {
     action([...cmd('loop', 'start'), '--direct', '--by', '<user>', '--ref', '<where they said so>', '--runner', '<name>=["program", "arg", "{report}"]'], {
       by: 'user', satisfies: ['direct_tests_by_cli', 'direct_seen_failing', 'user_accepts'],
       needs: ['user consent: the direct path, the runners that run the project\'s tests and the budget of test runs, recorded with --by and --ref'],
-      blocked_by: code.changed_files === null ? ['git_missing'] : [], needed: !directDone,
+      blocked_by: !code.digest ? ['git_missing'] : [], needed: !directDone,
       note: 'the project\'s own tests, run by the CLI on this machine without isolation, decide each line; no eval package, Docker or Harbor takes part, and the acceptance is not an eval run' });
   }
   if (directRunning) {
@@ -645,6 +649,7 @@ export function workflowStatus(repo, name, requested) {
   // before a confirmation, the loop's before an acceptance or a new loop,
   // and the lock.
   const mustShow = {};
+  if (setup && (pathOpen || (!handoff && !running && !parallel))) mustShow.direct_setup = setup;
   const merge = (source, prefix) => {
     for (const [key, entries] of Object.entries(source ?? {})) {
       if (!nonEmpty(entries)) continue;
@@ -681,7 +686,7 @@ export function workflowStatus(repo, name, requested) {
     decision: 'path', by: 'user',
     why: 'The export has no eval package, no checks confirmation and no loop. The user picks the direct path (the project\'s tests, run by the CLI, then the user\'s acceptance) or the eval path (eval packages run with Harbor in the selected environment).',
     options: [
-      { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref' },
+      { path: 'direct', command: actions.find((entry) => entry.command[1] === 'start' && entry.command.includes('--direct')).command, needs: 'user consent with --by and --ref', ...(setup ? { setup } : {}) },
       ...(actions.some((entry) => entry.command[0] === 'eval' && entry.command[1] === 'new') ? [{ path: 'eval', command: needsRuntime ? cmd(parallelEligible ? 'prepare' : 'inspect') : parallelEligible ? cmd('parallel', 'start') : needsVerify ? verify : author,
         ...(needsVerify ? { needs: 'separate execution approval (including upload for Cloud) and safe JSON input, or an explicit deferral' } : {}) }] : []),
     ],
@@ -701,6 +706,7 @@ export function workflowStatus(repo, name, requested) {
   if (verification) layers.runtime = { digest: prepared.digest, verification };
   const seen = new Set();
   const gaps = [...specGaps, ...packageGaps, ...confirmationGaps, ...baselineGaps, ...loopGaps, ...ledgerGaps, ...machineGaps].map(clean).filter((gap) => {
+    if (onDirectPath && ['cases_missing', 'baseline_missing'].includes(gap.code)) return false;
     const key = `${gap?.code}\n${gap?.case ?? ''}\n${gap?.message ?? ''}`;
     if (seen.has(key)) return false;
     seen.add(key);

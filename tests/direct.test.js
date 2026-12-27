@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { digest, initProject, projectRoot, readJSON } from '../src/project.js';
+import { digest, directSetup, initProject, projectRoot, readJSON } from '../src/project.js';
 import { confirmSpec, exportSpec, newSpec } from '../src/spec.js';
 import { codeIdentity, codeSnapshot } from '../src/run.js';
 import { readDecisions } from '../src/records.js';
@@ -109,6 +109,72 @@ const run = (repo, lines, tests, options = {}) => runDirectTests(repo, CHANGE, {
 const codeNow = (repo) => codeIdentity(codeSnapshot(repo).snapshot, repo);
 const lineOf = (status, line) => (status.lines ?? status.exceptions).find((entry) => entry.line === line);
 const decisions = (root) => readDecisions(root).entries.map((entry) => entry.type);
+
+test('a new folder offers one Git decision with the plan and records Direct before any commit', (t) => {
+  useFakeTools(t);
+  const repo = projectRoot(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-first-')));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const command = (...args) => {
+    const result = cli([...args, '--repo', repo]);
+    assert.equal(result.status, 0, result.stderr);
+    return result.json;
+  };
+  const setup = command('init', '--mode', 'new', '--agent', 'none', '--no-map').direct_setup;
+  assert.equal(setup.decision, 'initialize_git');
+  assert.deepEqual(setup.after_approval, ['git', '-C', repo, 'init']);
+  assert.deepEqual(command('spec', 'new', CHANGE).direct_setup, setup);
+  writeSpec(repo, SPECS.two);
+  assert.deepEqual(command('spec', 'validate', CHANGE).must_show.direct_setup, setup);
+  const draft = workflowStatus(repo, CHANGE);
+  assert.deepEqual(draft.must_show.direct_setup, setup);
+  assert.deepEqual([draft.continuation.state, draft.continuation.reason, draft.continuation.setup],
+    ['decision', 'path', 'initialize_git']);
+  assert.equal(draft.suggestion.decision, 'path');
+  assert.equal(existsSync(path.join(repo, '.git')), false);
+
+  // Only the user-authorized setup changes the work tree. Git identity,
+  // staging and an initial commit are all unnecessary.
+  git(repo, ['init', '-q']);
+  assert.equal(directSetup(repo, 'new'), null);
+  exportSpec(repo, CHANGE);
+  mkdirSync(path.join(repo, 'tools'), { recursive: true });
+  writeFileSync(path.join(repo, 'tools/junit-runner.mjs'), RUNNER_SCRIPT);
+  setOutcomes(repo, { [T_SUCCESS]: 'fail' });
+  start(repo);
+  run(repo, [L1, L2, L3], [T_SUCCESS]);
+  assert.equal(workflowStatus(repo, CHANGE).continuation.reason, 'direct_implementation');
+  setOutcomes(repo, {});
+  run(repo, [L1, L2, L3], [T_SUCCESS]);
+  const review = workflowStatus(repo, CHANGE);
+  assert.equal(review.continuation.reason, 'acceptance');
+  assert.equal(review.layers.direct.counts.test_evidence, 3);
+  assert.equal(review.gaps.some(gap => ['git_missing', 'cases_missing', 'baseline_missing'].includes(gap.code)), false);
+  assert.equal(existsSync(path.join(repo, '.genesis/edd', CHANGE, 'direct-accepted.json')), false);
+  acceptDirect(repo, CHANGE, CONSENT);
+  const done = workflowStatus(repo, CHANGE);
+  assert.deepEqual([done.continuation.state, done.continuation.reason], ['complete', 'accepted']);
+  assert.equal(git(repo, ['ls-files', '--cached']), '');
+  assert.notEqual(spawnSync('git', ['-C', repo, 'rev-parse', '--verify', 'HEAD']).status, 0);
+});
+
+test('Git setup respects parent work trees, staged files, unusable metadata and existing-project scope', (t) => {
+  const parent = projectRoot(mkdtempSync(path.join(os.tmpdir(), 'genesis-edd-parent-')));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const repo = path.join(parent, 'app');
+  mkdirSync(repo);
+  assert.equal(directSetup(repo, 'existing'), null);
+  git(parent, ['init', '-q']);
+  writeFileSync(path.join(parent, 'note.txt'), 'keep');
+  git(parent, ['add', 'note.txt']);
+  const staged = git(parent, ['ls-files', '--stage']);
+  assert.equal(directSetup(repo, 'new'), null);
+  assert.equal(existsSync(path.join(repo, '.git')), false);
+  writeFileSync(path.join(repo, '.git'), 'gitdir: missing\n');
+  const blocked = directSetup(repo, 'new');
+  assert.equal(blocked.decision, 'git_unavailable');
+  assert.equal(blocked.after_approval, undefined);
+  assert.equal(git(parent, ['ls-files', '--stage']), staged);
+});
 
 test('loop start --direct needs the user\'s consent, runners that write a report, an export and Git, and records the start view', (t) => {
   const { repo, exported, root } = directProject(t);

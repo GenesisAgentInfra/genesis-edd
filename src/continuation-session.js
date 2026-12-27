@@ -14,7 +14,7 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 const LAUNCHER = fileURLToPath(new URL('../skills/agent-spec/scripts/run.mjs', import.meta.url));
 const skillFile = name => fileURLToPath(new URL(`../skills/${name}/SKILL.md`, import.meta.url));
 const scope = {
-  develop: 'Develop. Carry the requested change through before/after verification.',
+  develop: 'Develop. Carry the requested change through before/after verification. In a fresh folder, include any local Git setup decision with the test plan. A first commit is unnecessary. Use the recorded loop and present its evidence for acceptance.',
   evaluate: 'Evaluate-only. Report the existing behavior and evidence. Preserve application code and do not start a development loop.',
   twin: 'Twin-only. Inspect the existing task and supply its missing services. Preserve the application, inputs and verifier.',
 };

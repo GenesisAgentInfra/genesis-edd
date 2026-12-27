@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listFiles } from './project.js';
@@ -11,7 +12,7 @@ export const shellTemplate = (file) => readFileSync(file, 'utf8').replaceAll('\r
 const parser = fileURLToPath(new URL('./parse-shell.cjs', import.meta.url));
 export function parsePortableShell(input) {
   return spawnSync(process.execPath, [parser], { input, timeout: 5000, windowsHide: true,
-    env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {} });
+    env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, USERPROFILE: os.homedir() } : { HOME: os.homedir() } });
 }
 
 export function preflightShell(task) {

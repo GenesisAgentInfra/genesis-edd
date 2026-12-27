@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { parse, stringify } from 'yaml';
+import { parse, stringify } from './dependencies.js';
 import { cloudBlocked, cloudModes, cloudServiceBindings } from './hosted-job.js';
 import { cloudPackageCall, hostedService, stageInstaBox } from './instabox.js';
 import { stageDaytonaTask as stagePortableTask } from './daytona.js';

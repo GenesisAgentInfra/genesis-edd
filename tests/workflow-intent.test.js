@@ -25,6 +25,16 @@ test('ordinary requests route by requested scope without requiring workflow name
   for (const [intent, skill, inputs] of [
     ['develop', 'agent-spec', [
       '系统不能因为用户催促就自动放行。请查清楚、修好，并展示修复前后的验证结果。',
+      '从零做个排队提醒助手，帮我写一个命令行就能用的 Python 程序。先定验收用例，拿模拟订单跑一遍，给我看实现前后的测试结果。',
+      '帮我写个小程序，用测试数据确认验收结果。',
+      '帮我用 Python 写一个扫码小程序，保留原条码，先定验收用例，再用模拟商品测试。',
+      '我想从头搭建一个签到系统，先写测试，最后告诉我怎么用。',
+      '用Python写一个小工具，给我看改动前后的测试结果。',
+      '做个工具，先定测试，再告诉我怎么用。',
+      '在空目录从零做个提醒助手，用模拟数据做验收。',
+      '给我做一款排班工具并跑一遍回归测试。',
+      'Write a command-line tool from scratch and test it using mock orders.',
+      'Create an app and verify the new behavior.',
       '实现批量导出功能并提供验收用例。', 'Fix the assistant and show the before and after results.',
       'Please repair the existing app and run the regression tests.',
       '修复应用并验证，保留现有测试。', 'Keep existing tests but fix the app and verify it.',
@@ -40,9 +50,16 @@ test('ordinary requests route by requested scope without requiring workflow name
       'Don’t fix the app, only test it.', '先不要用 Twin-only，帮我验证应用。',
       '这个系统现在可以上线吗？先别改。', '只跑现有测试，报告结果，不修改代码。',
       'Is this ready to ship? Show me how it behaves today', 'Does the current version pass the tests?',
-      '只评估这个功能能否正常工作。', '不要补模拟服务，只跑现有用例。',
+      '已有程序，用模拟订单跑一遍现有测试，看看实际表现。',
+      '先不要写一个新程序，只评估现有应用。',
+      '不要从零写个应用，跑一遍现有测试，先看看程序的实际表现。',
+      '已经从零做个程序，用模拟订单评估一下现有系统。',
+      '我已经写了一个程序，请用模拟订单跑一下现有测试。',
+      'Run the existing tests on the current app with simulated orders.',
+      '帮我做个现有程序的验收测试。', '只评估这个功能能否正常工作。', '不要补模拟服务，只跑现有用例。',
     ]],
     ['twin', 'twin-only', [
+      '应用和用例都在，模拟一下支付接口，让原测试跑通。',
       '应用和测试我都有了。请补齐测试环境缺少的外部服务，让原测试跑一遍。保留判断标准。',
       '给已有用例接入模拟服务，别动已有代码。', 'Mock the missing API for the existing test suite, keep the verifier.',
       'Wire a test double into this Harbor task.', 'Twin-only',
@@ -65,10 +82,11 @@ test('ordinary requests route by requested scope without requiring workflow name
     'Do not evaluate this app.', '不要模拟任何外部服务，先看看现有测试。', 'Check the progress on the fix and tests.',
     '帮我看一下修复和验收的进展。', 'Give me a summary of the fix and its tests.', 'Tell me about Twin-only.',
     'Show me how to test the app.', '是否可以讲一下 Twin-only 怎么用？',
-    '修复错别字。', '给我写一首诗', 'How does the mock test suite work?', 'A'.repeat(70000)]) {
+    '帮我写一个现有程序的测试计划。', 'Write an existing app test report.',
+    '修复错别字。', '给我写一首诗', '写一份这个程序的测试报告。', '帮我做个测试报告。', 'Write a test report for this app.', 'How does the mock test suite work?', 'A'.repeat(70000)]) {
     assert.equal(routeUserPrompt(input).status, 'unmatched', input);
   }
-  for (const input of ['Evaluate-only or Twin-only?', '修复应用并验证，但这次不要改代码。',
+  for (const input of ['Evaluate-only or Twin-only?', '修复应用并验证，但这次不要改代码。', '修复并验证，保持应用代码不变。',
     'Use Evaluate-only, then fix any issues and rerun the tests.']) {
     assert.equal(routeUserPrompt(input).status, 'ambiguous');
     assert.equal(routeUserPrompt(input).intent, null);

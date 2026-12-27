@@ -15,9 +15,10 @@ holds the whole command is one word in zsh and does not run. Use that path,
 never a `genesis-edd` found on `PATH` or inside the project.
 A project install names the CLI in `scripts/runtime.json` beside the
 launcher, and `init` writes both again every time; a plugin install runs the
-plugin's own CLI. On first use the launcher installs its pinned npm packages
-inside the Genesis EDD package, which needs network access and may need the
-user's approval outside a sandbox; when that fails it names the command. The
+plugin's own CLI. First use installs pinned npm packages. Codex stores them
+under `~/.cache/genesis-edd/installs/` to preserve the plugin fingerprint.
+Setup needs network access and may need the user's permission. The launcher
+reports the command if setup fails. The
 launcher and the CLI both refuse to judge a project that holds the CLI itself
 (`runtime_inside_project`, owner user, layer machine).
 

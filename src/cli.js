@@ -10,7 +10,7 @@ import { presentRunSuggestion, runEnvironmentChoice } from './run-environment.js
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { assertOutsideRepo, initProject, projectRoot } from './project.js';
+import { assertOutsideRepo, directSetup, initProject, projectRoot } from './project.js';
 import { confirmSpec, exportSpec, importSpec, newSpec, rebaseSpec, remapSpec, specInstructions, specStatus, validateSpec } from './spec.js';
 import { prepareProject } from './prepare.js';
 import { hostProposal, inspectProject } from './runtime-host.js';
@@ -1102,9 +1102,16 @@ function dispatch(argv) {
   }
   const { values } = parseArgs({ args: rest, options, strict: true, allowPositionals: false });
   const repo = projectOf(values.repo);
-  // Genesis Map is installed here, not in initProject, which installs
-  // nothing outside the project.
-  if (init) return mapAtInit(initProject(repo, values.mode, values.agent), values.agent, values['no-map'] === true);
+  const withDirectSetup = (result, review = false) => {
+    const setup = directSetup(repo, result.context?.project_mode ?? result.mode);
+    if (!setup) return result;
+    // Show the decision once, with a valid plan. Earlier steps only report
+    // the fact so a new project can be prepared without extra prompts.
+    if (!review) return { ...result, direct_setup: setup };
+    return { ...result, must_show: { ...result.must_show, direct_setup: setup } };
+  };
+  // initProject itself installs nothing outside the project.
+  if (init) return withDirectSetup(mapAtInit(initProject(repo, values.mode, values.agent), values.agent, values['no-map'] === true));
   const timeout = values.timeout === undefined || command === 'loop' ? undefined : Number(values.timeout);
   if (timeout !== undefined && !(timeout > 0)) throw new Error('--timeout is a number of minutes.');
   if (command === 'loop' && values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error('--timeout is a number of seconds.');
@@ -1115,7 +1122,7 @@ function dispatch(argv) {
     return status.state === 'ready_to_run' ? { ...status, next_run: nextRun(repo, name, true) } : status;
   }
   if (command === 'spec') {
-    if (action === 'new') return newSpec(repo, name, values);
+    if (action === 'new') return withDirectSetup(newSpec(repo, name, values));
     if (action === 'confirm') return confirmSpec(repo, name, { rules: values.rules, by: values.by, ref: values.ref, quote: values.quote, delegated: values.delegated === true });
     if (action === 'base') {
       const phase = phaseBefore(repo, name);
@@ -1129,7 +1136,7 @@ function dispatch(argv) {
     const result = validateSpec(repo, name);
     if (!result.valid) process.exitCode = 1;
     const { specs, ...summary } = result;
-    return { ...summary, specs: specs.map(({ content, ...spec }) => spec) };
+    return withDirectSetup({ ...summary, specs: specs.map(({ content, ...spec }) => spec) }, result.valid);
   }
 
   if (command === 'eval') {

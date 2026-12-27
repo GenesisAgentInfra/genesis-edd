@@ -73,6 +73,7 @@ test('missing project configuration fails clearly instead of falling back to ano
 test('a checkout with missing dependencies fails with an actionable structured refusal and no module-resolution stack', (t) => {
   const copy = scratch(t, 'genesis-edd-missing-deps-');
   cpSync(path.join(ROOT, 'bin'), path.join(copy, 'bin'), { recursive: true });
+  cpSync(path.join(ROOT, 'src/installation.cjs'), path.join(copy, 'src/installation.cjs'));
   writeFileSync(path.join(copy, 'package.json'), JSON.stringify({
     name: '@genesis-agent-infra/edd-test-copy', type: 'module', dependencies: { yaml: '2.8.3', semver: '7.8.6' },
   }));

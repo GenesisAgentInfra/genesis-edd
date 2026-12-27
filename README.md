@@ -93,7 +93,9 @@ codex plugin add genesis-edd@genesis-edd
 ```
 
 The first time you use it, the plugin installs its pinned npm dependencies.
-Codex may ask for permission to write them. If your agent has no plugin
+On Codex, the plugin keeps them under `~/.cache/genesis-edd/installs/` so
+first use preserves the hook fingerprints. Review the hooks with `/hooks`
+in the CLI if prompted. If your agent has no plugin
 support, [install from a checkout](guide/setup.md#install-into-one-project-from-a-checkout).
 
 That first use also installs
@@ -113,9 +115,14 @@ grants no permission to upload, run or spend.
 
 | Request | Workflow |
 | --- | --- |
+| Build a small program, define its checks first and show results before and after implementation. | Develop |
 | Fix the bug and show results before and after the change. | Develop |
 | Check whether this application is ready for release. Keep the code as it is. | [Evaluate-only](skills/evaluate-only/SKILL.md) |
 | Supply the missing service so my existing tests can run unchanged. | [Twin-only](skills/twin-only/SKILL.md) |
+
+In an empty folder, the Direct plan can include permission for local
+`git init`. No staging, initial commit or remote is required. The CLI
+records the test results for your review before you decide on acceptance.
 
 For an existing recorder-backed Harbor task with pinned Twin bindings, use
 `genesis-edd cloud pack --mode eval --task <dir> --twin-sidecar` to preview the
