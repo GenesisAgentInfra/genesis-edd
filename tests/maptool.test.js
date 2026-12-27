@@ -381,11 +381,16 @@ test('every skill carries the same launcher, and in a checkout that has its depe
   assert.deepEqual([map.calls(), map.npmCalls(), existsSync(copy.state), existsSync(path.join(ROOT, MAP_STATE_FILE))], [[], [], false, recorded]);
 });
 
-test('Codex first use keeps dependencies and mutable Map state outside the fingerprinted plugin', (t) => {
+for (const withGit of [false, true]) test(`Codex first use keeps dependencies and mutable Map state outside the fingerprinted plugin (${withGit ? 'Git marketplace' : 'local archive'})`, (t) => {
   const map = fakeMapTools(t);
   map.npm();
   const plugin = packageCopy(t, { modules: false });
   mkdirSync(path.join(plugin.root, '.codex-plugin'));
+  // Codex also copies Git metadata from a Git-backed marketplace.
+  if (withGit) {
+    mkdirSync(path.join(plugin.root, '.git'));
+    writeFileSync(path.join(plugin.root, '.git/HEAD'), 'ref: refs/heads/main\n');
+  }
   for (const file of ['.codex-plugin/plugin.json', 'package-lock.json']) {
     copyFileSync(path.join(ROOT, file), path.join(plugin.root, file));
   }
