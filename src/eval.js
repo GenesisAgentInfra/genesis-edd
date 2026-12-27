@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from 'yaml';
+import { isAlias, isMap, isPair, isScalar, parse, parseDocument, visit } from './dependencies.js';
 import { ROOT, changeDirectory, digest, genesisRuleGap, ignoredArtifacts, isLeftover, listFiles, localPath, readJSON, writeJSON } from './project.js';
 import { readRunIndex } from './records.js';
 import { bindRuntime, changeRuntime, checkKitRuntime, requiresPreparation, runtimeGaps } from './prepare.js';

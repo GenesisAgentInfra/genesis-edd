@@ -17,6 +17,14 @@ work still stop normally. A new message disarms the binding until its scope
 has been reconciled; compaction preserves it. An actual unanswered question
 or external block can be recorded with `workflow pause`.
 
+Codex includes plugin files in each hook fingerprint. The packaged Codex
+plugin installs pinned dependencies and records optional Genesis Map setup
+under `~/.cache/genesis-edd/installs/`, outside the plugin and application.
+This keeps the hook fingerprints stable across first use. Use a separate
+application folder. If an older installation reports unsupported npm
+executable links, update through the marketplace and start a new session.
+Use `/hooks` in the Codex CLI to review this plugin's five lifecycle hooks.
+
 Update the plugin and load it in a new session. If your host asks you to
 trust the new hooks, review them there. Do not bypass its hook trust controls.
 Hosts without enabled hooks and projects installed only from a checkout

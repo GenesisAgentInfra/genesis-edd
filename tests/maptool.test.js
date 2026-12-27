@@ -6,7 +6,7 @@
 // package, so the checkout keeps no record of these tests.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { ROOT, SKILLS } from '../src/project.js';
@@ -379,6 +379,37 @@ test('every skill carries the same launcher, and in a checkout that has its depe
     }
   }
   assert.deepEqual([map.calls(), map.npmCalls(), existsSync(copy.state), existsSync(path.join(ROOT, MAP_STATE_FILE))], [[], [], false, recorded]);
+});
+
+test('Codex first use keeps dependencies and mutable Map state outside the fingerprinted plugin', (t) => {
+  const map = fakeMapTools(t);
+  map.npm();
+  const plugin = packageCopy(t, { modules: false });
+  mkdirSync(path.join(plugin.root, '.codex-plugin'));
+  for (const file of ['.codex-plugin/plugin.json', 'package-lock.json']) {
+    copyFileSync(path.join(ROOT, file), path.join(plugin.root, file));
+  }
+  const files = readdirSync(plugin.root, { recursive: true });
+  const unsafe = plugin.launcher(['init', '--mode', 'new', '--repo', map.home], map.env);
+  assert.equal(unsafe.status, 1);
+  assert.match(unsafe.stderr, /dependency cache outside/);
+  assert.deepEqual(map.npmCalls(), []);
+  const repo = emptyProject(t);
+  const env = { ...map.env, GENESIS_EDD_SKIP_MAP: '1' };
+  result(plugin.launcher(['--version'], env, 'edd-entry'));
+  const status = result(plugin.launcher(['workflow', 'status', 'report-notifications', '--repo', repo], env));
+  assert.equal(status.must_show.map_tool.state, 'skipped');
+  const cache = path.join(map.home, '.cache', 'genesis-edd', 'installs');
+  const entries = readdirSync(cache);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0], /^[0-9a-f]{64}$/);
+  assert.equal(existsSync(path.join(cache, entries[0], 'node_modules/yaml/package.json')), true);
+  assert.equal(existsSync(path.join(cache, entries[0], MAP_STATE_FILE)), true);
+  result(plugin.launcher(['init', '--mode', 'new', '--agent', 'none', '--no-map', '--repo', repo], env));
+  result(plugin.launcher(['spec', 'new', 'local-test', '--repo', repo], env, 'agent-spec'));
+  assert.deepEqual(readdirSync(plugin.root, { recursive: true }), files);
+  assert.deepEqual(map.npmCalls(), ['ci --ignore-scripts --omit=dev --no-audit --no-fund --no-bin-links']);
+  assert.deepEqual(map.calls(), []);
 });
 
 test('a plugin\'s first use installs its dependencies and then Genesis Map, once: the command\'s stdout stays its JSON, and the next result tells the user', (t) => {

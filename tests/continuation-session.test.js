@@ -42,6 +42,7 @@ test('fresh prompt hook and route CLI agree without a project, stored prompts or
   const env = { ...process.env, GENESIS_EDD_SKIP_MAP: '1', GENESIS_EDD_SESSION_HOME: home };
   for (const [prompt, entry] of [
     ['请修复这个缺陷并提供回归验证结果', 'agent-spec'],
+    ['从零做个排队助手，先写验收用例，再拿模拟订单跑一遍测试。', 'agent-spec'],
     ['请评估现有程序的表现，只看结果，先不改代码', 'evaluate-only'],
     ['请帮我的测试补齐缺少的服务，保留判断标准', 'twin-only'],
   ]) {

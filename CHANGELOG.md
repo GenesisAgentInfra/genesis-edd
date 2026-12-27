@@ -3,6 +3,18 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.28.1
+
+- Keep the installed Codex plugin unchanged during first use. Pinned
+  dependencies and optional Map receipts now live in a per-user cache.
+  Update through the marketplace and review the hooks in a new session.
+- Route requests to create a program and verify it with simulated inputs
+  to development. Requests for missing services in existing tests still
+  use Twin-only.
+- Offer local Git setup with the Direct plan for new folders. No initial
+  commit is required. Direct status now focuses on recorded local checks
+  and acceptance, without requiring Docker, Harbor or eval packages.
+
 ## 0.28.0
 
 - Use `run verify --probe-seeds` to supply synthetic service records. Preview

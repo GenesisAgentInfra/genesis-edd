@@ -59,7 +59,7 @@ codex plugin marketplace add GenesisAgentInfra/genesis-edd
 codex plugin add genesis-edd@genesis-edd
 ```
 
-第一次使用时，插件会安装它锁定版本的 npm 依赖，Codex 可能会请你允许写入。如果你的 agent 不支持插件，可以[从源码目录安装](guide/setup.md#install-into-one-project-from-a-checkout)。
+第一次使用时，插件会安装它锁定版本的 npm 依赖，Codex 版把依赖和安装记录保存在 `~/.cache/genesis-edd/installs/`，首次运行后钩子指纹保持不变。如果 Codex 提示需要审核，可以在命令行用 `/hooks` 查看并决定是否信任。如果你的 agent 不支持插件，可以[从源码目录安装](guide/setup.md#install-into-one-project-from-a-checkout)。
 
 第一次使用时还会安装 [Genesis Map](https://github.com/GenesisAgentInfra/genesis)，这是一个独立的工具，用来梳理项目的业务流程，装好后 agent 会告诉你。它需要 [uv](https://docs.astral.sh/uv/getting-started/installation/)，而且是可选的：安装失败，或者你用 `GENESIS_EDD_SKIP_MAP=1` 跳过，Genesis EDD 都照常工作。Setup 文档写了[它装了什么、装在哪、怎么卸载](guide/setup.md#genesis-map)。
 
@@ -69,9 +69,12 @@ codex plugin add genesis-edd@genesis-edd
 
 | 你可以这样说 | 建议流程 |
 | --- | --- |
+| 从零做个小工具，先定验收用例，给我看实现前后的测试结果。 | 开发并验证 |
 | 修好这个问题，给我看修复前后的验证结果。 | 开发并验证 |
 | 上线前评估一下当前表现，给我看证据，先不要改代码。 | [只评估](skills/evaluate-only/SKILL.md) |
 | 现有测试缺少依赖服务，补齐后按原判定标准跑一遍。 | [只补模拟服务](skills/twin-only/SKILL.md) |
+
+在空目录选择直接路径时，agent 会把本地 `git init` 和测试方案一起交给你确认。无需暂存文件、创建首次提交或连接远程仓库。CLI 会记录前后两轮测试结果，供你查看并决定是否验收。
 
 对已绑定 Twin、带有记录器的 Harbor 任务，用 `genesis-edd cloud pack --mode eval --task <目录> --twin-sidecar` 离线打包。对于每行接收一条 JSON 的命令行应用，打包器可以从符合要求的根目录 Dockerfile 读取启动命令。兼容调整只发生在临时副本中。
 

@@ -1,6 +1,6 @@
 ---
 name: edd-entry
-description: Choose a Genesis EDD workflow from an ordinary request to fix behavior and show before/after tests, assess an existing application for release, or supply missing services for tests the user already has. Works without project instructions. 识别修复并验证、上线前只评估、保留原测试并补齐模拟服务的请求。
+description: Choose a Genesis EDD workflow from an ordinary request to build a new application with acceptance tests, fix behavior and show before/after tests, assess an existing application for release, or supply missing services for tests the user already has. Works without project instructions. 识别从零写程序并验收、修复并验证、上线前只评估、保留原测试并补齐模拟服务的请求。
 ---
 
 # Genesis EDD Entry
@@ -14,6 +14,15 @@ CLI inside the project being evaluated. Every project command takes
 Use the user's request to select one lane. Project files and a Genesis Map are
 facts; they do not decide what the user asked for. If the request does not make
 the lane clear and that choice changes the work, ask one short question.
+
+Building a new program with before/after tests is a development request.
+Sample inputs such as simulated orders do not establish an existing test
+suite or a missing service. Follow the stated scope if a route conflicts.
+In an empty folder, follow agent-spec through the path decision. Include
+any local Git setup in that question. A first commit is unnecessary.
+After Direct approval, use the CLI to record tests before and after the
+implementation when requested. Keep acceptance pending until the user
+reviews the evidence and explicitly accepts.
 
 The user need not name EDD or a workflow. Check the scope in their own words.
 The installed prompt hook can suggest a skill. Without hooks, use these rules

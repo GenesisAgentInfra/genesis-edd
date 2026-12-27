@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import dockerignore from '@balena/dockerignore';
-import { parse } from 'yaml';
+import { dockerignore, parse } from './dependencies.js';
 import { isGenerated, localPath } from './project.js';
 
 // Harbor uploads environment/ to the Compose host. Keep the source context

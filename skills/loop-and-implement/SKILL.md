@@ -13,6 +13,12 @@ authorized task continues; it does not end the loop.
 Read that contract on entry and bind the development task when host hook
 context is available; use the actual host session ID.
 
+On the [direct path](references/direct.md), a fresh Git work tree is enough.
+For a requested before/after comparison, run the same tests through
+`loop tests` before and after implementation. Show `loop status` evidence
+and code changes. Only after explicit acceptance record `loop accept` and
+check that `workflow status` reports `complete` with reason `accepted`.
+
 A loop changes the application, or judges code already changed, against a
 target that does not move: the current Spec export, the eval packages and
 project kit the user confirmed, a baseline on the start code, and the
