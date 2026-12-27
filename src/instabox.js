@@ -9,7 +9,7 @@ import { validModelAlias } from './runtime-contract.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parse, stringify } from 'yaml';
+import { parse, stringify } from './dependencies.js';
 import { usesHostedProvider, serviceExecution, standinImage } from './mock-catalog.js';
 import { ROOT, localPath } from './project.js';
 import { cloudBlocked, cloudJobOptions, cloudProof } from './hosted-job.js';

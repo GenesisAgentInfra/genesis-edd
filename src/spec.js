@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
-import { parse, parseDocument, stringify } from 'yaml';
+import { parse, parseDocument, stringify } from './dependencies.js';
 import { parseWorkflow } from './business-workflow.js';
 import { adoptionOf, baseLine, correctedAdoption } from './base.js';
 import {

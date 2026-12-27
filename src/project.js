@@ -4,7 +4,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+import { parse } from './dependencies.js';
+import installation from './installation.cjs';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const SCHEMA = 'genesis-spec';
@@ -17,11 +18,10 @@ export function assertOutsideRepo(repo) {
   let root;
   let project;
   try {
-    root = realpathSync(ROOT);
     project = realpathSync(path.resolve(repo));
   } catch { return; }
-  const relative = path.relative(project, root);
-  if (relative !== '' && (relative.startsWith('..') || path.isAbsolute(relative))) return;
+  root = installation.insideProject(project);
+  if (!root) return;
   const message = `Genesis EDD runs from ${root}, which is inside the project it would judge (${project}). The CLI that judges a project has to be installed outside it.`;
   throw Object.assign(new Error(message), {
     code: 'RUNTIME_INSIDE_PROJECT',
@@ -67,6 +67,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:424b8411bfa21493dee32d5d627d0e4d58640799185c30516b13ecb61503de26', 'sha256:02ac39b0e0068a461188ae4c6ef5f5afaf1de6f1580a51ccbbaedd8899be82d9',
     'sha256:6c8df841de11e95159c57ca84f5e773454c320b9aadf72fd027a57198aa6b070'],
   'edd-entry/SKILL.md': [
+    'sha256:b301f09f4d81d006cdb9f67e6ea69f56ca921f44970746d1a35ddd46f2d86915',
     'sha256:6db6417989afeb1e3f4e1cd25e19a53ee9c6a7bfaeb141965470b755bd8d6bd1',
     'sha256:e87c1290652b6f12549194dce94139203e9eb55db34195b2dc1e1a7b1b04bfff', 'sha256:f0606933d493af9ae0d7d1fa5025b101314c672e91d166dc803f8103d648d7ff',
     'sha256:dd3d86936fee58f26b201a33ec7246b0667af731ddc5838ed3426cc1df1e4c94'],
@@ -157,6 +158,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:1bc0e1118f0ad64f7a2ea9c94c0fad62bfbbe5545b722805c7ba0284af15f0bb',
   ],
   'agent-spec/SKILL.md': [
+    'sha256:88a54afa894c673f254b8abe913820e22a9b07341290cebd84199a5479bef622',
     'sha256:234c5c7422efd441438bbe56d07434af02ca5571dc944056df0f4d4511a1814c',
     'sha256:395ef3aa8d4ec7bf84983d445380548464896fb081b687d1ca409ba551fb7e0e',
     'sha256:ae358ea22f676410c02d20aa776b83cedc73f11faa342475050d861d44170f20',
@@ -190,6 +192,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:e2870f446ac267949f8e426a94c006fd04c8b9f8949262eedbc563626c50cc57',
   ],
   'agent-spec/references/commands.md': [
+    'sha256:f40c252a40ea720262982d0b2c630f7303b4a1570e2609fe25d977abcf84ef19',
     'sha256:745a643300658ff0e60e56b5abc44b072a53ed1503f8047db69e3da4a5eaef8e',
     'sha256:bac692effb2c406d815a8698fe9858137ec9787cc334691eea7bf92d521e717b',
     'sha256:99f6ffa7cb5f0095d49426190c93db09a71490aa8552d2c15fc980d54d5bdd40',
@@ -271,6 +274,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:ea62ef4402544e26eca0fe3113155e35977364afd9a7c38235d7c57b55bba080',
   ],
   'run-eval/references/runs.md': [
+    'sha256:8421ebd2c1aa4b78d2e23540060ef64ca97775a4fad3fcc5c304802b09afbbf7',
     'sha256:0c56a979b3a2e2dbc6abe6d60d364854e23b9012506cfcddfdebb8704f62bb89',
     'sha256:49ce2397896d086c9bdf0e3be93c921d24369ad3d8543650f0a56e9253d0ee47',
     'sha256:64a540abb1b52b1ac6ac4d72d02a67bd68c606bbe3cac90bd7846d27dc4f5c18',
@@ -408,6 +412,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:631639bca1832991d74de46840d3ed3c811af7ee5c06e54a275e87ddde3c7494',
   ],
   'loop-and-implement/SKILL.md': [
+    'sha256:1424c2f12541a7cc7ab00f2282e69f72d58b4792b4ccbd9ee12cc790032f6b34',
     'sha256:5c65f9a82f174555d9e1905156e2b7e68bca59fa73751e9f7183e4cded4f8c5e',
     'sha256:4857bf975be5b2020e6d9a8dbf843a013e68e347f7ba1cc11df0bb09a3d82e40',
     'sha256:82098bbbe760871e6266740aa4bc2e99fe56a668ea64671031ecf189869dbdfc',
@@ -438,6 +443,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:050e1763bc049fa4d822742aefaec86fccd75f001c561cf8b3cec86dd08679e8',
   ],
   'loop-and-implement/references/loop.md': [
+    'sha256:a34ac2db39f872d55f5c0686e3340cea59b8802b5562b04d60ecd9e64fee1097',
     'sha256:eee7e182fdabfe81c9ea4d807c677370e6b32ad89a07a30c676286b30c4cdc4f',
     'sha256:0cb1255bfbebe071950ce6b7c858a00c5c8e2de919091743af7186d6fc5ba78d',
     'sha256:601bdbaa4ff3013e81b2308ef77230984f7a4f3a67f434762130665a7e4d21a5',
@@ -445,6 +451,7 @@ export const SHIPPED_SKILL_HASHES = {
     'sha256:a178de2e25ce842e5824fca6d698247b4d8879abc83905e12b1c13717b9c71e7',
   ],
   'loop-and-implement/references/direct.md': [
+    'sha256:9339728989fe94ba9387af1882df4e888acb358db71bee42a16d100d510bf7a0',
     'sha256:7638e14388654e1c6853dbfadcb650faa85a51b6dcbf0fa67caf25b7ddc5512a',
     'sha256:09c82ce3fd74db16bc4673a7690cdb9d314d92cdba5adb345da22efc7a4d4ca6',
   ],
@@ -749,7 +756,7 @@ export function listFiles(directory) {
 
 export function openspec(repo, args, { allowFailure = false } = {}) {
   const result = spawnSync(process.execPath, [
-    path.join(ROOT, 'node_modules/@fission-ai/openspec/bin/openspec.js'), ...args,
+    installation.dependencyPath('@fission-ai/openspec/bin/openspec.js'), ...args,
   ], {
     cwd: repo, encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, OPENSPEC_TELEMETRY: '0', DO_NOT_TRACK: '1', NO_COLOR: '1' },
@@ -932,6 +939,34 @@ export function gitStatus(repo, paths = [], untracked = 'all') {
     }
   }
   return listed;
+}
+
+// For a new application the direct path can start in a Git work tree
+// without a commit. A failed status probe alone never proves a directory
+// is safe to initialize. Offer setup only outside any existing repository.
+// Reporting this choice must not write Git metadata or grant permission.
+export function directSetup(repo, mode, snapshot) {
+  if (mode !== 'new') return null;
+  if (snapshot?.digest) return null;
+  const probe = spawnSync('git', ['-C', repo, 'rev-parse', '--is-inside-work-tree'], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, LC_ALL: 'C' },
+  });
+  if (!snapshot && probe.status === 0 && probe.stdout.trim() === 'true') return null;
+  let fresh = probe.status !== 0 && /not a git repository/i.test(probe.stderr ?? '') &&
+    !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'].some(key => process.env[key] !== undefined);
+  for (let parent = path.resolve(repo); fresh; parent = path.dirname(parent)) {
+    try { if (lstatSync(path.join(parent, '.git'), { throwIfNoEntry: false })) fresh = false; }
+    catch { fresh = false; }
+    if (path.dirname(parent) === parent) break;
+  }
+  if (!fresh) return {
+    by: 'user', decision: 'git_unavailable',
+    message: 'Direct needs a readable Git work tree. Check Git availability, repository access and the project path. Preserve the existing repository and staged files. Standalone tests leave EDD acceptance pending.',
+  };
+  return {
+    by: 'user', decision: 'initialize_git', after_approval: ['git', '-C', repo, 'init'],
+    message: 'With the Direct test plan, ask once to initialize Git locally in this project so the CLI can pin each run. Use an existing approval when it covers setup. No staging, commit or remote is needed. After approval initialize, export the Spec and run the planned tests through the direct loop. Standalone tests leave EDD acceptance pending.',
+  };
 }
 
 // Commit and application files changed since it; null where Git cannot say.

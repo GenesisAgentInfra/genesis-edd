@@ -1,7 +1,7 @@
 {
   "name": "genesis-edd",
   "displayName": "Genesis EDD",
-  "version": "0.28.0",
+  "version": "0.28.1",
   "description": "Develop and verify a feature, assess the current application or supply mock services for existing tests",
   "author": {
     "name": "Genesis Agent Infra",

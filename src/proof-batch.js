@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { parse } from './dependencies.js';
 import { ROOT, digest, listFiles, readJSON } from './project.js';
 import { stageDaytonaTask } from './daytona.js';
 import { cloudBlocked } from './hosted-job.js';

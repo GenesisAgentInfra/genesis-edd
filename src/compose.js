@@ -1,4 +1,4 @@
-import { stringify } from 'yaml';
+import { stringify } from './dependencies.js';
 import { standinImage } from './mock-catalog.js';
 import { runtimeBindings, validModelAlias } from './runtime-contract.js';
 

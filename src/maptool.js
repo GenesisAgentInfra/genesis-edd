@@ -4,8 +4,8 @@
 // Genesis Map that is there is left as it is. EDD never needs it: whatever
 // happens here, no other command fails or changes.
 //
-// The attempt is recorded in .genesis-map.json in the package root, outside
-// Git, so it is made automatically once per installed package. The record is
+// The attempt is recorded in .genesis-map.json beside the dependencies,
+// outside the packaged Codex plugin. Once per installation, the record is
 // written before anything is started, so an attempt that is interrupted is
 // still on record and still told. Everything takes its environment, the
 // package root and the function that runs a command as options, so a test
@@ -15,6 +15,7 @@ import { accessSync, constants, existsSync, linkSync, readFileSync, renameSync, 
 import os from 'node:os';
 import path from 'node:path';
 import { ROOT } from './project.js';
+import installation from './installation.cjs';
 
 // The Genesis Map this release installs. A release bumps the commit.
 export const MAP_REPOSITORY = 'https://github.com/GenesisAgentInfra/genesis';
@@ -118,7 +119,7 @@ const handCommands = (agent) => [
   ...(agent === 'none' ? [] : [`"$(uv tool dir --bin)/${MAP_COMMAND}" agent install --agent ${agent}`]),
 ];
 
-export const mapStateFile = (root = ROOT) => path.join(root, MAP_STATE_FILE);
+export const mapStateFile = (root = ROOT) => path.join(path.resolve(root) === path.resolve(ROOT) ? installation.directory : root, MAP_STATE_FILE);
 // The recorded attempt, null when none is recorded or the file does not read.
 export function readMapState(root = ROOT) {
   try {

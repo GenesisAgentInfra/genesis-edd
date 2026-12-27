@@ -1,25 +1,18 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import installation from '../src/installation.cjs';
 
 // Keep dependency failures actionable even for a checkout whose npm install was
 // skipped or removed. Static imports would otherwise fail before the CLI can
 // return its normal structured refusal.
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-function missingDependencies() {
-  const manifest = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  return Object.keys(manifest.dependencies ?? {}).filter((name) => !existsSync(path.join(ROOT, 'node_modules', name, 'package.json')));
-}
-
-const missing = missingDependencies();
+const missing = installation.missing();
 if (missing.length) {
+  const remedy = installation.external ? 'Start the installed plugin through its skill launcher to install pinned dependencies.' : `Run npm ci in ${installation.directory}.`;
   console.error(JSON.stringify({
-    error: `Genesis EDD dependencies are not installed: ${missing.join(', ')}. Run npm ci in ${ROOT}, or reinstall/update the plugin so its launcher can install the pinned dependencies.`,
+    error: `Genesis EDD dependencies are not installed: ${missing.join(', ')}. ${remedy}`,
     code: 'DEPENDENCIES_MISSING',
     gaps: [{
       code: 'dependencies_missing', kind: 'technical', owner: 'user', layer: 'machine',
-      message: 'Install the pinned Genesis EDD dependencies before running the CLI.', path: ROOT, missing,
+      message: 'Install the pinned Genesis EDD dependencies before running the CLI.', path: installation.directory, missing,
     }],
   }));
   process.exitCode = 1;

@@ -506,7 +506,7 @@ export function startDirect(repo, name, options = {}) {
   }
   const code = codeNow(repo);
   if (code.snapshot.changed_files === null || !code.digest) {
-    gaps.push(gap('git_missing', 'user', 'This project is not a Git repository with a readable commit, so the code a test run ran on cannot be pinned.', {}, 'machine'));
+    gaps.push(gap('git_missing', 'user', 'Direct needs a readable Git work tree to pin the tested code. For a fresh folder, offer local git init with the test plan and wait for permission. No initial commit is needed. Preserve existing repositories and staged files.', {}, 'machine'));
   }
   const frozen = frozenSpec(repo, name);
   if (!frozen.handoff) {

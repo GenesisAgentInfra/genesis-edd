@@ -1,7 +1,7 @@
 // The portable Prepare boundary: plain JSON in and out. No project files,
 // environment, network, clock or execution of the commands being described.
 import { createHash } from 'node:crypto';
-import semver from 'semver';
+import { semver } from './dependencies.js';
 import { publicServiceBinding, validServiceBinding } from './catalog-metadata.js';
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);

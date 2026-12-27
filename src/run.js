@@ -8,7 +8,6 @@ import { createRequire } from 'node:module';
 import { parallelRunInputs } from './parallel.js';
 import { changeRuntime } from './prepare.js';
 import { runtimeBindings, unboundEnv } from './runtime-contract.js';
-import dockerignore from '@balena/dockerignore';
 import { checkHarness, runtimeHarness, runtimeAgent, runtimeProblem, writeHarness } from './runtime-harness.js';
 import { probeVerifier } from './model-stub.js';
 import { boundProbeSeeds, currentProbeSeeds, probeSeeds } from './probe-seeds.js';
@@ -30,7 +29,7 @@ import { reserveRepair } from './seed-repairs.js';
 import { preflightShell } from './eval-shell.js';
 import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
 import path from 'node:path';
-import { stringify } from 'yaml';
+import { dockerignore, stringify } from './dependencies.js';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, listFiles, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
   PROBE_FOLDER, readCases, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,

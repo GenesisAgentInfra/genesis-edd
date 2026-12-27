@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parse } from 'yaml';
+import { parse } from './dependencies.js';
 import { cloudPlan } from './capabilities.js';
 import { localCatalog } from './catalog.js';
 import { hostedService, runtimeSidecar, stageInstaBox } from './instabox.js';
