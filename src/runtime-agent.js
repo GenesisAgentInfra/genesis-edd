@@ -64,7 +64,7 @@ export function constrain(fixed, proposed) {
   return result;
 }
 
-export function beginAttempt(history, prepared, probe) {
+export function beginAttempt(history, prepared, probe, seedDigest) {
   if (!probe) throw runtimeProblem('runtime_input_required', 'Supply a safe synthetic probe in the proposal or request.');
   if (history.length >= maxAttempts) throw runtimeProblem('agent_budget_spent', 'Three verification attempts used. Stop and review the application and Spec.');
   const { interface: { kind, input, output, lifecycle }, probeChecks, services, requiredEnv, dependencies } = prepared.runtime;
@@ -80,15 +80,24 @@ export function beginAttempt(history, prepared, probe) {
     throw runtimeProblem('agent_probe_changed', 'Do not change the probe, checks, host inputs, service requirements or protocol to make verification pass.');
   }
   const last = history.at(-1);
+  // A missing fixture can surface only after the first request. Allow adding
+  // one explicitly supplied seed file on that repair, then pin it like the
+  // original request. This neither resets the budget nor grants an upload.
+  const addingSeed = seedDigest && !last?.seed_digest && last?.retry &&
+    ['request', 'response', 'reply', 'services', 'shape'].includes(last.stage);
+  if (last && last.seed_digest !== seedDigest && !addingSeed) {
+    throw runtimeProblem('agent_probe_changed', 'Keep the reviewed probe data fixed during repair.');
+  }
   // An operator may recheck a tool failure with the same settings. That
   // failure is not authorization for the agent to try a different runtime.
   if (last && !last.retry && last.stage !== 'verified' && last.runtime_digest !== prepared.digest) {
     throw runtimeProblem('agent_repair_stopped', 'Resolve the non-repairable blocker and recheck the original runtime before changing the proposal.');
   }
-  if (history.some((item) => item.runtime_digest === prepared.digest && item.retry)) {
+  if (history.some((item) => item.runtime_digest === prepared.digest && item.seed_digest === seedDigest && item.retry)) {
     throw runtimeProblem('agent_no_progress', 'Already tried this runtime. Review the technical failure before another attempt.');
   }
-  return { attempt: history.length + 1, runtime_digest: prepared.digest, guard, required, stage: 'incomplete', retry: false };
+  return { attempt: history.length + 1, runtime_digest: prepared.digest, guard, required,
+    ...(seedDigest ? { seed_digest: seedDigest } : {}), stage: 'incomplete', retry: false };
 }
 
 export function feedback(attempt, result) {

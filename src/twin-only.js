@@ -257,7 +257,7 @@ export function configureTwinTask(repo, taskPath, request, {
 
 // The sidecar supplies frozen bindings. Existing Harbor runtime files supply
 // the seed and environment, so packing does not edit or overlay them.
-export function portableTwinBindings(repo, taskPath, { stagedTask } = {}) {
+function frozenTwinTask(repo, taskPath) {
   const task = safeTask(repo, taskPath);
   const sidecar = readExisting(localPath(task.root, path.join(task.task, SIDECAR)));
   if (sidecar?.format !== FORMAT || sidecar.managed_by !== MANAGED || sidecar.catalog?.provider !== 'cloud' ||
@@ -266,6 +266,15 @@ export function portableTwinBindings(repo, taskPath, { stagedTask } = {}) {
   const entries = Object.entries(sidecar.services);
   const bindings = cloudServiceBindings(Object.fromEntries(entries.map(([id, row]) => [id, row?.binding])));
   if (catalogBindingDigest(bindings) !== sidecar.catalog.binding_digest) throw cloudBlocked('twin_binding_digest_mismatch');
+  return { task, entries, bindings };
+}
+
+export function frozenTwinServices(repo, taskPath) {
+  return Object.keys(frozenTwinTask(repo, taskPath).bindings);
+}
+
+export function portableTwinBindings(repo, taskPath, { stagedTask } = {}) {
+  const { task, entries, bindings } = frozenTwinTask(repo, taskPath);
   const portableTask = stagedTask === undefined ? task.task : path.resolve(stagedTask);
   const portableStat = lstatSync(portableTask, { throwIfNoEntry: false });
   if (!portableStat?.isDirectory() || portableStat.isSymbolicLink()) throw cloudBlocked('twin_task_not_portable');

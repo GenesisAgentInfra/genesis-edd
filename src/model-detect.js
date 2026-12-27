@@ -40,6 +40,8 @@ export function modelHints(repo) {
       const bytes = readSync(fd, buffer, 0, Math.min(buffer.length, budget), 0);
       budget -= bytes;
       const code = buffer.toString('utf8', 0, bytes);
+      if (/\b[A-Z][A-Z0-9_]*_(?:BASE_URL|API_BASE|ENDPOINT)\b/.test(code) &&
+          /\b[A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN)\b/.test(code) && /\/chat\/completions\b/.test(code)) found.add('openai');
       for (const provider of providers) if (signals[provider].test(code)) found.add(provider);
     } catch {
       // Missing, unreadable and replaced entries give no signal.

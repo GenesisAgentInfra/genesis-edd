@@ -11,20 +11,21 @@ import { runtimeBindings, unboundEnv } from './runtime-contract.js';
 import dockerignore from '@balena/dockerignore';
 import { checkHarness, runtimeHarness, runtimeAgent, runtimeProblem, writeHarness } from './runtime-harness.js';
 import { probeVerifier } from './model-stub.js';
+import { boundProbeSeeds, currentProbeSeeds, probeSeeds } from './probe-seeds.js';
 import { deferReasons, probeInput, probeJob, probeCoverage, probeServices, recordVerification, runtimeProof, saveProbeEvidence, verifyEnvironment } from './runtime-receipt.js';
 import { composeText } from './compose.js';
 import { stageApplication, stageDaytonaTask } from './daytona.js';
 import { matchesDesktopMovie } from './desktop.js';
 import { promptModelKey } from './model-prompt.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
-import { modelSelection, requireModelSource } from './model-plan.js';
+import { interactiveModelOptions, modelAccessEvidence, modelSelection, requireModelSource } from './model-plan.js';
 import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities.js';
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { archiveConfirmed, evalInterruption, inspectAttempt, interruption, missingJobReason, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
 import { checkpointAttempt, checkpointOptions, initializeCheckpoint, planResume, resumeSource } from './run-recovery.js';
 import { hostedCall, hostedCompatibility, hostedInputDigest, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
-import { checkProofInputs, proofBatch } from './proof-batch.js';
+import { checkProofInputs, proofBatch, proofInputs } from './proof-batch.js';
 import { reserveRepair } from './seed-repairs.js';
 import { preflightShell } from './eval-shell.js';
 import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
@@ -1941,6 +1942,7 @@ function proofCall(item, target, options, proof) {
   const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'edd-cloud-proof-')));
   try {
     const directory = stageDaytonaTask(item, { scratch, tree: options.repo, files: options.files, harness: options.harness });
+    if (options.probeDigest && proofInputs(directory).digest !== options.probeDigest) throw cloudBlocked('upload_plan_changed');
     const recoverJobs = options.batch && checkProofInputs(options.batch, item.id, directory, proof, options.attempts ?? 1);
     const { hosts, cloud } = stageHostedEval(directory, { catalog: options.catalog ?? cloudCatalog, uploadAuthorized: true });
     const kit = path.join(scratch, '.proof-adapter');
@@ -3434,32 +3436,38 @@ const verifyHints = {
 
 // One ephemeral, unscored task. Use the same Harbor invocation, isolation,
 // timeout and evidence reader as a formal run, before any package or join.
-function verifyRuntime(repo, name, { env, input, defer, timeout, allowEnv, authorizeUpload }) {
+function verifyRuntime(repo, name, { env, input, defer, timeout, allowEnv, authorizeUpload, seedFile, planUpload, approvedPlan }) {
   const spec = requireSpec(repo, name).id;
   const prepared = changeRuntime(repo, name);
   if (!prepared) throw runtimeProblem('runtime_missing', `Run prepare ${name} first.`);
   const base = { mode: 'verify', change: name, spec, runtime_digest: prepared.digest };
   if (defer !== undefined) {
-    if (env !== undefined || input !== undefined || timeout !== undefined || allowEnv !== undefined || authorizeUpload || !deferReasons.includes(defer)) {
+    if (env !== undefined || input !== undefined || timeout !== undefined || allowEnv !== undefined || authorizeUpload ||
+        seedFile !== undefined || planUpload || approvedPlan !== undefined || !deferReasons.includes(defer)) {
       throw runtimeProblem('runtime_defer_invalid', `Use --defer ${deferReasons.join('|')} without --env, --input or --timeout.`);
     }
     ignoreRecords(repo, true);
     return recordVerification(repo, name, { ...base, status: 'deferred', reason: defer, execution_status: 'not_run' });
   }
-  verifyEnvironment(env, authorizeUpload, allowEnv);
+  verifyEnvironment(env, authorizeUpload, allowEnv, planUpload, approvedPlan);
   timeout ??= 10;
   if (!(timeout > 0 && Number.isFinite(timeout))) throw runtimeProblem('runtime_timeout_invalid', 'Provide a positive timeout in minutes.');
   const request = probeInput(repo, input);
   changeRuntime(repo, name, { check: 'candidate' });
   const candidate = codeSnapshot(repo).snapshot.digest;
   if (!candidate) throw runtimeProblem('runtime_candidate_missing', 'Verify requires a Git worktree with a readable candidate.');
-  ignoreRecords(repo, true);
-  const receipt = { ...base, env, candidate, input_file: path.relative(repo, localPath(repo, input)), input_digest: digest(request) };
+  const seeds = probeSeeds(repo, seedFile, prepared.runtime);
+  const receipt = { ...base, env, candidate, input_file: path.relative(repo, localPath(repo, input)), input_digest: digest(request),
+    ...(seeds.metadata ? { probe_seeds: seeds.metadata } : {}) };
+  if (!planUpload) ignoreRecords(repo, true);
   const save = (outcome) => recordVerification(repo, name, { ...receipt, ...outcome });
-  const result = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, env, authorizeUpload, receipt, probe: request, beforeRun: () => save(runtimeBlocked('incomplete')) });
+  const result = runRuntimeTasks(repo, prepared, { name, timeout, allowEnv, env, authorizeUpload, receipt, probe: request,
+    planUpload, approvedPlan, beforeRun: () => save(runtimeBlocked('incomplete')) });
+  if (planUpload) return result;
   if (result.status === 'blocked') return save(result);
   if (codeSnapshot(repo).snapshot.digest !== candidate || changeRuntime(repo, name, { check: 'candidate' })?.digest !== prepared.digest
-    || requireSpec(repo, name).id !== spec || probeInput(repo, input) !== request) return save(runtimeBlocked('stale'));
+    || requireSpec(repo, name).id !== spec || probeInput(repo, input) !== request ||
+    !currentProbeSeeds(repo, prepared.runtime, receipt)) return save(runtimeBlocked('stale'));
   const harness = runtimeHarness(repo, prepared);
   if (result.harness_digest !== harness.digest) return save(runtimeBlocked('stale'));
   writeHarness(repo, harness);
@@ -3473,14 +3481,17 @@ function runtimeBlocked(stage, gaps) {
 
 // One staged application and launch kit for both kinds of caller. Each case
 // runs in a fresh sandbox. No project module is imported by Harbor on the host.
-export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, probe, cases = [], beforeRun, disposable = false, sourceDigest, env = 'docker', authorizeUpload, receipt }) {
+export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, probe, cases = [], beforeRun, disposable = false, sourceDigest, env = 'docker', authorizeUpload, receipt, planUpload, approvedPlan }) {
   if (!(timeout > 0 && Number.isFinite(timeout))) throw runtimeProblem('runtime_timeout_invalid', 'Provide a positive timeout in minutes.');
   if (prepared.runtime.interface.method === 'GET' && [probe, ...cases.map((item) => item.request)].some((text) => !text.trimStart().startsWith('{'))) {
     throw runtimeProblem('runtime_input_invalid', 'GET requests need a JSON object of query parameters.');
   }
-  verifyEnvironment(env, authorizeUpload, allowEnv);
+  verifyEnvironment(env, authorizeUpload, allowEnv, planUpload, approvedPlan);
   const hosted = env === 'instabox';
   if (hosted && (!receipt || cases.length)) throw cloudBlocked('unsupported_cloud_configuration');
+  const seeds = boundProbeSeeds(repo, prepared.runtime, receipt);
+  if (seeds && (receipt.mode !== 'verify' || cases.length)) throw runtimeProblem('runtime_probe_seeds_invalid', 'Seeds belong to one verification probe only.');
+  if (hosted && seeds && !planUpload && approvedPlan === undefined) throw cloudBlocked('upload_plan_required');
   const options = { allowEnv, env, authorizeUpload };
   allowedNames(options);
   const bindings = runtimeBindings(prepared.runtime);
@@ -3499,9 +3510,7 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
     throw error;
   }
   if (!disposable) checkHarness(repo, harness, { allowMissing: true });
-  const tools = runTools(env);
-  if (tools.gaps.length) return runtimeBlocked('tools', tools.gaps);
-  const facts = { harbor: tools.harbor, harness_digest: harness.digest, ...(needed.length ? { host_env: needed } : {}) };
+  const facts = { harness_digest: harness.digest, ...(needed.length ? { host_env: needed } : {}) };
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'edd-verify-'));
   try {
     const tree = path.join(scratch, 'source');
@@ -3511,20 +3520,37 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
     } catch { return runtimeBlocked('context'); }
     // A standalone request has no EDD candidate receipt. Identify the exact
     // staged files, not ignored or private files in the caller's checkout.
-    if (disposable) facts.source_digest = digest(JSON.stringify(listFiles(tree).sort().map((file) => [
+    const files = listFiles(tree).sort();
+    if (disposable || planUpload || approvedPlan !== undefined) facts.source_digest = digest(JSON.stringify(files.map((file) => [
       path.relative(tree, file).split(path.sep).join('/'), statSync(file).mode & 0o111, digest(readFileSync(file)),
     ])));
     if (sourceDigest && facts.source_digest !== sourceDigest) return runtimeBlocked('stale');
     if (hosted) Object.assign(options, { repo, proof: runtimeProof({ ...receipt, harness_digest: harness.digest }),
-      files: listFiles(tree).map((file) => path.relative(tree, file)) });
+      files: files.map((file) => path.relative(tree, file)) });
     const kit = writeHarness(tree, harness);
-    const run = (id, request, expect) => runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, runtime: prepared.runtime, options, timeout });
+    const context = { name, scratch, tree, kit, harness, runtime: prepared.runtime, options, timeout };
+    const task = runtimePackage(context, 'runtime-probe', probe, undefined, seeds);
+    if (planUpload || approvedPlan !== undefined) {
+      const review = mkdtempSync(path.join(scratch, 'review-'));
+      const portable = stageDaytonaTask(task.item, { scratch: review, tree, files: options.files, harness: kit });
+      const inputs = proofInputs(portable);
+      const plan = { ...receipt, harness_digest: harness.digest, source_digest: facts.source_digest,
+        application_files: options.files, services: task.services, timeout_minutes: timeout, inputs, attempts: 1 };
+      plan.digest = digest(JSON.stringify(plan));
+      if (planUpload) return { status: 'preview', execution_status: 'not_run', upload_authorized: false, plan };
+      if (plan.digest !== approvedPlan) throw cloudBlocked('upload_plan_changed');
+      options.probeDigest = inputs.digest;
+      facts.approved_plan = approvedPlan;
+    }
+    const tools = runTools(env);
+    if (tools.gaps.length) return runtimeBlocked('tools', tools.gaps);
+    facts.harbor = tools.harbor;
     beforeRun?.();
-    const verified = run('runtime-probe', probe);
+    const verified = runtimeTask(context, task);
     if (verified.status === 'blocked' || !cases.length) return { ...facts, ...verified };
     const results = [];
     for (const [i, item] of cases.entries()) {
-      const outcome = run(`runtime-case-${i + 1}`, item.request, item.expect);
+      const outcome = runtimeTask(context, runtimePackage(context, `runtime-case-${i + 1}`, item.request, item.expect));
       if (outcome.status === 'blocked') return { ...facts, ...outcome, blocked_case: item.id, cases: results };
       results.push({ id: item.id, result: outcome.result, ...(outcome.services ? { services: outcome.services } : {}) });
     }
@@ -3533,11 +3559,8 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, runtime, options, timeout }) {
+function runtimePackage({ name, scratch, harness, runtime }, id, request, expect, seeds) {
   const business = expect !== undefined;
-  const receipt = {};
-  let call, ended;
-  const stop = (stage, gaps) => ({ ...receipt, ...(call?.proof ? { cloud_job: probeJob(call) } : {}), ...runtimeBlocked(stage, gaps) });
   const directory = path.join(scratch, id);
   const item = { id, directory };
   const services = probeServices(harness, runtime);
@@ -3548,10 +3571,18 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
   writeFileSync(path.join(directory, 'task.toml'), taskToml(name, id, business ? 'Evaluate a JSON reply' : 'Verify application startup and one JSON exchange'));
   writeFileSync(path.join(directory, 'instruction.md'), request);
   writeFileSync(path.join(directory, 'environment/docker-compose.yaml'), composeText(harness.standins, harness.launch.standin_image, true, false, runtime));
-  for (const { name } of harness.standins) writeJSON(path.join(directory, `environment/standins/${name}.json`), {});
+  for (const { name } of harness.standins) writeJSON(path.join(directory, `environment/standins/${name}.json`), seeds?.[name] ?? {});
   writeJSON(path.join(directory, 'tests/checks.json'), { checks, services, model, cwd: harness.launch.cwd, start: harness.launch.start, input: digest(request).slice(7), http: harness.launch.http, probeChecks, expect });
   writeFileSync(path.join(directory, 'tests/verify_runtime.py'), probeVerifier(Boolean(model)));
   writeFileSync(path.join(directory, 'tests/test.sh'), '#!/bin/sh\nexec python3 -I "$(dirname "$0")/verify_runtime.py"\n', { mode: 0o755 });
+  return { item, checks, services, probeChecks, business };
+}
+
+function runtimeTask({ name, scratch, tree, kit, harness, options, timeout, runtime }, { item, checks, services, probeChecks, business }) {
+  const { id } = item;
+  const receipt = {};
+  let call, ended;
+  const stop = (stage, gaps) => ({ ...receipt, ...(call?.proof ? { cloud_job: probeJob(call) } : {}), ...runtimeBlocked(stage, gaps) });
   const host = hostEnvironment(tree, [item], options);
   const hosted = options.env === 'instabox';
   const gaps = hostGaps(host, hosted ? 'Cloud runtime task' : 'Local runtime task');
@@ -3560,7 +3591,7 @@ function runtimeTask({ name, id, request, expect, scratch, tree, kit, harness, r
   const config = { repo: tree, harness: kit, agent: runtimeAgent, timeout,
     withheld: [...host.left_out, 'GENESIS_EDD_RUNTIME_AGENT_KEY'] };
   try {
-    call = hosted ? proofCall(item, target, { ...config, files: options.files, authorizeUpload: options.authorizeUpload }, options.proof)
+    call = hosted ? proofCall(item, target, { ...config, files: options.files, authorizeUpload: options.authorizeUpload, probeDigest: options.probeDigest }, options.proof)
       : harborCall(harborCommand(), item, target, { ...config, backend: 'docker' });
     [ended] = runCalls([call], 1, 'verify');
   } catch (error) {
@@ -3642,6 +3673,7 @@ function openRunLock(file) {
 }
 
 export function startRun(repo, name, options = {}) {
+  if (options.modelConfig !== undefined) options = interactiveModelOptions(options);
   const resuming = options.resume !== undefined;
   if (resuming) {
     if (options.env && options.env !== 'instabox' || options.mode || options.retryAfter || options.unavailable || options.browserOrigin) {
@@ -3653,7 +3685,7 @@ export function startRun(repo, name, options = {}) {
   // selected Cloud. Reading the saved choice never grants an upload.
   if (options.env === undefined && options.defer === undefined && options.unavailable === undefined) {
     const env = changeEnvironment(repo, name);
-    if (env === 'instabox' && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
+    if (env === 'instabox' && options.authorizeUpload !== true && !(options.mode === 'verify' && options.planUpload)) throw cloudBlocked('upload_not_authorized');
     if (env) options = { ...options, env };
   }
   if (options.mode === 'verify') return verifyRuntime(repo, name, options);
@@ -4936,6 +4968,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   }
   const record = {
     schema_version: '1.0', run_id: runId, ...linkage, side, scope,
+    ...(modelAccess && calls.length ? { model_access: modelAccessEvidence(modelAccess, calls, inputs) } : {}),
     // How a partial run chose its packages: case (--case) or affected
     // (--affected). A full run has none.
     ...(selection ? { selection } : {}),
@@ -5200,6 +5233,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     ...(parallel ? { parallel, disposition: parallelDisposition(record) } : {}),
     ...(prepared ? { runtime_digest: prepared.digest } : {}),
     run_id: runId, ...linkage, directory, side, ...(cloud ? { backend } : {}), scope: record.scope, ...(selection ? { selection } : {}), role, execution_status: status, verdict: record.verdict,
+    ...(record.model_access ? { model_access: record.model_access } : {}),
     // A run of the affected packages says in one fixed sentence how much of
     // the change it ran: of every package of the change, those it left out
     // and those that cannot run yet alike (skipped). not_run names the ones

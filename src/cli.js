@@ -1,6 +1,7 @@
 import { replayCommand } from './web-replay.js';
 import { modelAccess } from './model-access.js';
 import { inspectModel } from './model-plan.js';
+import { routeUserPrompt } from './prompt-intent.js';
 import { launch, prepareLaunch } from './run-launch.js';
 import { browserControl } from './browser-tools.js';
 import { changeEnvironment, normalizeEnvironment, selectEnvironment } from './change-environment.js';
@@ -59,8 +60,10 @@ next is the caller's choice. Decisions that are the user's take --by NAME and
 
 Cloud runner for a reviewed portable Harbor task
   cloud login [--url HTTPS_ORIGIN] | cloud status | cloud logout
-  cloud pack --mode verify|check|eval --task DIR --kit DIR [--request FILE] [--twin-sidecar] [--agent NAME] [--model NAME]
+  cloud pack --mode verify|check|eval --task DIR [--kit DIR] [--request FILE] [--twin-sidecar] [--agent NAME] [--model NAME]
       Pack offline and show the input SHA-256 and private state directory.
+      --kit is required unless --twin-sidecar can derive a recorder-backed
+      JSON-lines CLI from the project Dockerfile. Use --agent for a supplied Eval kit.
   cloud submit --state DIR --approve-sha256 SHA256
       Submit the exact approved bytes. Verify inspects the archive, Check sets
       up the environment and Eval runs the evaluation. Check and Eval verify
@@ -190,6 +193,9 @@ Project model credentials
       Inspect reads provider hints only. Use the local hidden prompt or a private pipe.
       For one approved Cloud run, run start --env cloud --authorize-upload with
       --model-source prompt opens a masked desktop dialog (no saved key).
+      --model-config prompt asks locally for a custom OpenAI-compatible HTTPS
+      API root, model ID and masked key. Supply --model-env with base, key
+      and model variable names. Confirm the destination before upload.
       --ttl run checks an existing provider environment variable without saving.
       Saved keys default to this project. --shared selects a separate entry in
       this OS user's keychain across projects. Select shared-keychain explicitly
@@ -400,6 +406,10 @@ Runs
   run verify NAME --defer needs-standins|no-safe-input|custom-runtime
       Check one safe synthetic request against the prepared CLI or HTTP app
       and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
+      With --input or --proposal, optionally add --probe-seeds FILE under .genesis/
+      containing {"SERVICE":{"collections":{"COLLECTION":[...]}}}.
+      Preview a Cloud probe with --plan-upload. For seeded uploads include
+      --approved-plan SHA256 from that preview with fresh --authorize-upload.
       Cloud requires fresh --authorize-upload. --allow-env is local only.
   run prepare-launch NAME --model-provider openai|anthropic [--baseline --expect FILE]
       [--model-base-url URL --model-env MAPPING --model-name NAME] [--attempts N] [--timeout MINUTES]
@@ -408,6 +418,7 @@ Runs
       Review interactively, authorize once, then enter the key in the masked dialog.
   run start NAME [--env docker|instabox|cloud|daytona] [--authorize-upload]
                  [--model-provider openai|anthropic --model-source prompt|environment|keychain|shared-keychain]
+                 [--model-config prompt --model-env base=VAR,key=VAR,model=VAR[,mode=VAR]]
                  [--model-base-url HTTPS_API_ROOT] [--model-env base=VAR,key=VAR[,mode=VAR][,model=VAR] --model-name NAME] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
                  [--at-start] [--case ID]... [--affected] [--attempts N]
                  [--agent NAME|module:Class] [--model MODEL] [--timeout MINUTES]
@@ -636,6 +647,9 @@ Genesis Map (a separate, optional tool; these commands take no NAME)
       of each skill folder, what EDD did (edd), and the pinned commit.
 
 Status
+  workflow route --stdin
+      Read a plain-language request from stdin and suggest a skill without a project,
+      execution, upload, cost approval or a saved copy of the request.
   workflow status NAME [--env docker|instabox|cloud|daytona] [--full]
       Read-only; --env previews without saving. The facts of every layer (spec, packages, confirmation,
       baseline, loop, ledger, direct, machine; machine.map says what files
@@ -704,10 +718,11 @@ const OPTIONS = {
   run: {
     'prepare-launch': { 'model-provider': { type: 'string' }, 'model-base-url': { type: 'string' }, 'model-env': { type: 'string' },
       'model-name': { type: 'string' }, baseline: { type: 'boolean' }, expect: { type: 'string' }, attempts: { type: 'string' }, timeout: { type: 'string' } },
-    verify: { env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, proposal: { type: 'string' }, refresh: { type: 'boolean' }, input: { type: 'string' }, timeout: { type: 'string' }, defer: { type: 'string' }, 'allow-env': { type: 'string' } },
+    verify: { env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, proposal: { type: 'string' }, refresh: { type: 'boolean' }, input: { type: 'string' }, timeout: { type: 'string' }, defer: { type: 'string' }, 'allow-env': { type: 'string' },
+      'probe-seeds': { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' } },
     start: {
       env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, 'browser-origin': { type: 'string' },
-      'model-provider': { type: 'string' }, 'model-source': { type: 'string' },
+      'model-provider': { type: 'string' }, 'model-source': { type: 'string' }, 'model-config': { type: 'string' },
       'model-base-url': { type: 'string' }, 'model-env': { type: 'string' }, 'model-name': { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
       case: { type: 'string', multiple: true }, attempts: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
@@ -904,6 +919,7 @@ export function main(given) {
     : given[0]?.startsWith('--repo=') ? [...given.slice(1), given[0]] : given;
   const result = dispatch(argv);
   const [command] = argv;
+  if (command === 'workflow' && argv[1] === 'route') return result;
   if (command === 'run' && argv[1] === 'launch') return result; // asynchronous local confirmation
   if (['map', 'init', 'prepare', 'inspect', 'catalog', 'intake', '--version'].includes(command)
       || command === 'cloud' && ['login', 'status', 'logout'].includes(argv[1]) || process.exitCode) return result;
@@ -1000,6 +1016,12 @@ function dispatch(argv) {
     return catalog;
   }
   if (command === 'workflow') {
+    if (action === 'route') {
+      const { values } = parseArgs({ args: argv.slice(2), options: { stdin: { type: 'boolean' }, repo: { type: 'string' } },
+        strict: true, allowPositionals: false });
+      if (!values.stdin) throw new Error('Use workflow route --stdin with the request as plain text.');
+      return routeUserPrompt(readFileSync(0, 'utf8'));
+    }
     if (['follow', 'pause'].includes(action)) {
       const { values } = parseArgs({ args: argv.slice(3), options: {
         repo: { type: 'string' }, session: { type: 'string' }, scope: { type: 'string' }, ref: { type: 'string' },
@@ -1207,16 +1229,20 @@ function dispatch(argv) {
   if (command === 'run') {
     if (action === 'prepare-launch') return prepareLaunch(repo, name, values);
     if (action === 'verify') {
+      const probe = { seedFile: values['probe-seeds'], planUpload: values['plan-upload'], approvedPlan: values['approved-plan'] };
+      const execution = () => probe.planUpload
+        ? { env: changeEnvironment(repo, name, values.env) ?? 'instabox', authorizeUpload: values['authorize-upload'] }
+        : executionOptions(repo, name, values);
       if (values.proposal !== undefined) {
         if ('input' in values || 'defer' in values) throw new Error('Use --proposal instead of --input or --defer.');
-        const result = hostProposal(repo, name, values.proposal, { verify: true, ...executionOptions(repo, name, values), refresh: values.refresh, timeout, allowEnv: values['allow-env'] });
-        if (result.status !== 'verified') process.exitCode = 1;
+        const result = hostProposal(repo, name, values.proposal, { verify: true, ...execution(), ...probe, refresh: values.refresh, timeout, allowEnv: values['allow-env'] });
+        if (!['verified', 'preview'].includes(result.status)) process.exitCode = 1;
         return result;
       }
       if (values.refresh) throw new Error('--refresh requires --proposal.');
-      const execution = values.defer === undefined ? executionOptions(repo, name, values)
+      const backend = values.defer === undefined ? execution()
         : { env: values.env, authorizeUpload: values['authorize-upload'] };
-      const result = startRun(repo, name, { mode: 'verify', ...execution, input: values.input, defer: values.defer, timeout, allowEnv: values['allow-env'] });
+      const result = startRun(repo, name, { mode: 'verify', ...backend, ...probe, input: values.input, defer: values.defer, timeout, allowEnv: values['allow-env'] });
       if (result.status === 'blocked') process.exitCode = 1;
       return result;
     }
@@ -1236,7 +1262,7 @@ function dispatch(argv) {
       if (result.errors?.length) process.exitCode = 1;
       return result;
     }
-    if (['model-provider', 'model-source', 'model-base-url', 'model-env', 'model-name'].some((key) => values[key] !== undefined) && !['cloud', 'instabox'].includes(values.env)) {
+    if (['model-provider', 'model-source', 'model-config', 'model-base-url', 'model-env', 'model-name'].some((key) => values[key] !== undefined) && !['cloud', 'instabox'].includes(values.env)) {
       throw new Error('Select --env cloud --authorize-upload or --env instabox explicitly for model access.');
     }
     if (values['browser-origin'] !== undefined && values.env !== 'instabox') {
@@ -1247,9 +1273,9 @@ function dispatch(argv) {
       process.exitCode = 2;
       return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
-    const { 'model-provider': modelProvider, 'model-source': modelSource, 'model-base-url': modelBaseUrl, 'model-env': modelEnv, 'model-name': modelName, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
+    const { 'model-provider': modelProvider, 'model-source': modelSource, 'model-config': modelConfig, 'model-base-url': modelBaseUrl, 'model-env': modelEnv, 'model-name': modelName, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
     delete rest['authorize-upload'];
-    const result = startRun(repo, name, { ...rest, ...execution, modelProvider, modelSource, modelBaseUrl, modelEnv, modelName, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
+    const result = startRun(repo, name, { ...rest, ...execution, modelProvider, modelSource, modelConfig, modelBaseUrl, modelEnv, modelName, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
       approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;

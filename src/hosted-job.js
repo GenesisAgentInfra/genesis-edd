@@ -11,8 +11,13 @@ const bindingKeys = ['kind', 'service_version', 'capability_sha256', 'routes_sha
 const identityKeys = ['job', 'mode', 'source', 'runtime', 'input_sha256', 'service_bindings'];
 
 export function cloudBlocked(code) {
-  return Object.assign(new Error(`Cloud execution blocked: ${code}.`), { code, status: 'blocked',
-    gaps: [{ code, kind: 'technical', owner: 'agent', layer: 'cloud', message: `Cloud execution blocked: ${code}.` }] });
+  let message = `Cloud execution blocked: ${code}.`;
+  if (code === 'twin_kit_required') message += ' Review the launch command and recorder. Supply --kit DIR and, for Eval, --agent module:Class.';
+  if (code === 'upload_plan_required' || code === 'upload_plan_changed') {
+    message += ' Preview with --plan-upload. After approval replace it with --approved-plan <plan.digest> --authorize-upload.';
+  }
+  return Object.assign(new Error(message), { code, status: 'blocked',
+    gaps: [{ code, kind: 'technical', owner: 'agent', layer: 'cloud', message }] });
 }
 
 export function cloudServiceBindings(value, services = Object.keys(value ?? {})) {

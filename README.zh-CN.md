@@ -63,7 +63,17 @@ codex plugin add genesis-edd@genesis-edd
 
 第一次使用时还会安装 [Genesis Map](https://github.com/GenesisAgentInfra/genesis)，这是一个独立的工具，用来梳理项目的业务流程，装好后 agent 会告诉你。它需要 [uv](https://docs.astral.sh/uv/getting-started/installation/)，而且是可选的：安装失败，或者你用 `GENESIS_EDD_SKIP_MAP=1` 跳过，Genesis EDD 都照常工作。Setup 文档写了[它装了什么、装在哪、怎么卸载](guide/setup.md#genesis-map)。
 
-### 2. 描述改动
+### 2. 描述任务
+
+开启插件的提示词钩子后，直接描述目标即可，项目里无需预先放置 `AGENTS.md`。也可以把需求文本通过标准输入交给 `genesis-edd workflow route --stdin`，查看建议流程。识别流程不会自动授权上传、执行或付费。
+
+| 你可以这样说 | 建议流程 |
+| --- | --- |
+| 修好这个问题，给我看修复前后的验证结果。 | 开发并验证 |
+| 上线前评估一下当前表现，给我看证据，先不要改代码。 | [只评估](skills/evaluate-only/SKILL.md) |
+| 现有测试缺少依赖服务，补齐后按原判定标准跑一遍。 | [只补模拟服务](skills/twin-only/SKILL.md) |
+
+对已绑定 Twin、带有记录器的 Harbor 任务，用 `genesis-edd cloud pack --mode eval --task <目录> --twin-sidecar` 离线打包。对于每行接收一条 JSON 的命令行应用，打包器可以从符合要求的根目录 Dockerfile 读取启动命令。兼容调整只发生在临时副本中。
 
 打开你的项目，告诉 agent 一个想改的行为和一个想保留的行为。拿 Reportbot 来说：
 
@@ -97,6 +107,8 @@ agent 会从两条路径里推荐一条，由你来选。
 
 **写第一个评测包前，先检查应用能否运行。** 对于收发 JSON 的 Node、Python 或 Dockerfile 产物（命令行应用或 HTTP 服务），经你同意后，可以运行 `genesis-edd run verify <change> --repo <app> --env instabox --authorize-upload --input .genesis/inputs/probe.json`（本地执行时把两个云端选项换成 `--env docker`），用一条安全的模拟请求检查安装、构建、启动和 JSON 往返，不判断业务对错。需要外部服务时，用 `genesis-edd catalog slack` 离线查看服务能力，在 `prepare` 时加 `--service slack`，验证和评测就会使用同一套替身。`ready` 只表示服务已就绪，`observed` 才表示收到了请求。暂不支持的服务可用 `run verify <change> --defer needs-standins` 明确延期。新项目可用 `prepare <change> --harness` 只生成启动配置，不等应用写完。编写评测包用的是随工具分发的替身配置，不需要云账号。用 `prepare <change> --refresh --dry-run` 可以预览启动配置的更新。
 
+**用业务模拟数据验证启动。** 需要读取订单、页面等记录时，在 `run verify` 的 `--input` 或 `--proposal` 后加上 `--probe-seeds .genesis/inputs/records.json`。云端先用 `--env cloud --plan-upload` 预览文件、记录条数和摘要。获得授权后，把 `--plan-upload` 换成 `--approved-plan <plan.digest> --authorize-upload`。数据只用于这次启动验证。[查看 JSON 格式和示例](skills/agent-spec/references/prepare.md#synthetic-probe-data)。
+
 **不初始化 EDD 也能接入。** 使用 `genesis-edd intake request.json --repo <父目录>` 解析运行配置，默认不写文件、不启动应用。参见[请求格式和本地 Docker 运行方式](skills/agent-spec/references/prepare.md#run-a-standalone-request)。只有显式启用[托管 Agent](skills/agent-spec/references/prepare.md#optional-managed-agent) 才会请求配置的模型端点。
 
 **同一个改动只需选择一次环境。** `--env instabox`（别名 `cloud`）选择[云端运行服务](skills/run-eval/references/runs.md#instabox)。首次运行前执行 `genesis-edd cloud login`，按照终端提示在 GitHub 确认设备码。新版插件登录 Genesis Cloud 后有效期为 7 天，不自动续期。升级前的会话仍按原时间过期，重新登录即可获得 7 天有效期。用 `genesis-edd cloud status` 查看本机会话，`genesis-edd cloud logout` 删除本机凭证。`--env docker` 切换到本地，需要启动 Docker 并用 `uv tool install harbor==0.27.0` 安装 Harbor。`prepare <change>`、`eval environment`、`run verify`、`eval check` 和 `run start` 可以保存选择。`workflow status --env` 只预览，不改选择。云端失败不会自动改用本地。
@@ -119,10 +131,13 @@ agent 会从两条路径里推荐一条，由你来选。
 
 Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-works.md#work-already-in-progress)。
 
-## 五个技能
+## 技能
 
 | 技能 | 做什么 |
 | --- | --- |
+| [edd-entry](skills/edd-entry/SKILL.md) | 根据自然语言需求选择流程。 |
+| [evaluate-only](skills/evaluate-only/SKILL.md) | 评估现有应用并报告证据，保留应用代码。 |
+| [twin-only](skills/twin-only/SKILL.md) | 为已有 Harbor 任务补齐模拟服务，保留原始判定程序。 |
 | [agent-spec](skills/agent-spec/SKILL.md) | 写规格：每条需求和它的出处，加上验收场景。 |
 | [prepare](skills/prepare/SKILL.md) | 基于代码和清单提出运行方案，在编写评测前用 Runner 验证启动。 |
 | [write-eval](skills/write-eval/SKILL.md) | 编写一条端到端的 happy path，并验证检查能拒绝错误结果。 |
@@ -132,6 +147,8 @@ Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-work
 每个技能都能单独使用，顺序由 agent 决定。想自己指定的话，在 Claude Code 里用 `/genesis-edd:agent-spec`，在 Codex 里输入 `$` 然后选 `agent-spec`。
 
 编写评测用的是你的编码 agent。如果被测应用本身需要调用模型，write-eval 会先问你用哪家模型、密钥要在本机保留多久。你可以选仅本次、1 小时、24 小时或保留到手动删除。选择保存时使用系统钥匙串。到期立即停用，下次查询或使用时尝试删除。授权[云端模型调用](skills/run-eval/references/runs.md#model-access)后，临时云机在本次运行期间使用密钥。请在本机终端输入，勿把密钥发进聊天。
+
+**自定义模型配置。** 使用兼容 OpenAI 的服务时，编码助手根据应用的变量名设置 `--model-env`，用 `--model-config prompt` 启动你批准的运行。你在本机依次填写公网 HTTPS API 根地址和模型 ID，最后核对两项内容并在遮罩框输入该服务商签发的密钥。根地址包含服务商要求的路径，不含 `/chat/completions`。地址和模型会记入运行配置，密钥仅用于当次运行。取消任一步都会在上传前停止。[查看完整示例](skills/run-eval/references/runs.md#compatible-model-endpoints)。
 
 ## 由你决定的事
 
