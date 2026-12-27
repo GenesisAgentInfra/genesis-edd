@@ -2,6 +2,7 @@
 // An explicit development binding is scoped to a host session and prompt.
 // Every new user prompt disarms it until the agent reconciles the new scope.
 import { presentRunSuggestion } from './run-environment.js';
+import { routeUserPrompt } from './prompt-intent.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -11,6 +12,18 @@ import { fileURLToPath } from 'node:url';
 const MAX_CORRECTIONS = 3;
 const MAX_AGE = 24 * 60 * 60 * 1000;
 const LAUNCHER = fileURLToPath(new URL('../skills/agent-spec/scripts/run.mjs', import.meta.url));
+const skillFile = name => fileURLToPath(new URL(`../skills/${name}/SKILL.md`, import.meta.url));
+const scope = {
+  develop: 'Develop. Carry the requested change through before/after verification.',
+  evaluate: 'Evaluate-only. Report the existing behavior and evidence. Preserve application code and do not start a development loop.',
+  twin: 'Twin-only. Inspect the existing task and supply its missing services. Preserve the application, inputs and verifier.',
+};
+
+function promptHint(route) {
+  if (route.status === 'unmatched') return '';
+  if (route.status === 'ambiguous') return 'Genesis EDD found conflicting scope signals. Clarify the intended scope if it changes the work. No execution, upload, cost or edits are authorized by routing.';
+  return `Genesis EDD suggested workflow: ${scope[route.intent]} Read ${JSON.stringify(skillFile('edd-entry'))} and ${JSON.stringify(skillFile(route.entry_skill))} from this installation. Check the user’s actual scope first. Routing grants no execution, upload, cost, retry or acceptance consent.`;
+}
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const canonical = (value) => realpathSync(path.resolve(value));
@@ -112,10 +125,15 @@ export async function continuationHook(input, { home, now = Date.now(), status }
     // Compaction is not a new request. Keep a live binding and its bounded
     // retry count; a real new prompt always requires scope reconciliation.
     const preserve = event === 'SessionStart' && input.source === 'compact' && state?.cwd === cwd;
+    const wasActive = state?.active && state.cwd === cwd;
     if (!preserve) state = save({ schema: 'genesis-edd.session/1', session, cwd, active: false,
       corrections: 0, at: now, prompt: input.turn_id ?? randomUUID() }, { home });
+    const route = event === 'UserPromptSubmit' && routeUserPrompt(input.prompt);
+    if (route?.status === 'unmatched' && nonempty(input.prompt) && !wasActive) return {};
+    const hint = route && promptHint(route);
+    if (hint && route.intent !== 'develop') return { hookSpecificOutput: { hookEventName: event, additionalContext: hint } };
     const context = `Genesis EDD host session: ${session}. This plugin's launcher is node ${JSON.stringify(LAUNCHER)}; use it instead of an older project copy for these commands. For a multi-stage EDD development request, after reading this plugin's continuation contract, run workflow follow <change> --repo <app> --session ${JSON.stringify(session)} --scope development --ref <user-request>. Reconcile this prompt with the existing task first; do not bind standalone questions, single-stage work, cancelled or replaced tasks. A status question during ongoing development preserves its scope. No command here grants run or cost consent.${preserve ? ' Compaction preserved the active binding; inspect actual files and task handles before resuming.' : ''}`;
-    return { hookSpecificOutput: { hookEventName: event, additionalContext: context } };
+    return { hookSpecificOutput: { hookEventName: event, additionalContext: hint ? hint + ' ' + context : context } };
   }
   if (!state?.active || state.cwd !== cwd || (input.turn_id && state.prompt !== input.turn_id)) return {};
   const read = status ?? (await import('./workflow.js')).workflowStatus;

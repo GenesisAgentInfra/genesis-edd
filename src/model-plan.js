@@ -1,13 +1,18 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { digest, localPath, readJSON } from './project.js';
+import { inspectCloudResult } from './hosted-job.js';
 import { MODEL_PROVIDER_ENV, MODEL_SOURCES, modelAccess } from './model-access.js';
 import { modelHints } from './model-detect.js';
+import { promptModelName, promptModelRoot } from './model-prompt.js';
 
 export function inspectModel(repo) {
   const providers = modelHints(repo);
   return { detected: providers, advisory: true, supported: Object.keys(MODEL_PROVIDER_ENV),
     ...(providers.length ? { must_decide: { by: 'user', decision: 'model_access',
-      question: 'Does the evaluated path need a model key? Choose its provider and local retention before authoring.',
+      question: 'Does the evaluated path need a model key? Choose the protocol, API root, model and local retention before authoring.',
       retention: process.platform === 'win32' ? ['run'] : ['run', '1h', '24h', 'forever'], alternatives: ['already_configured', 'not_required', 'defer'],
-      cloud_retention: 'one attempt in VM memory', input: 'Prefer --model-source prompt for one local masked dialog per approved Cloud run. The agent starts and follows the run. Never paste a key in chat.' } } : {}) };
+      cloud_retention: 'one attempt in VM memory', input: 'Use --model-config prompt with a reviewed --model-env mapping to enter a custom OpenAI-compatible API root, model and masked key locally. Use --model-source prompt for the key alone. Never paste a key in chat.' } } : {}) };
 }
 
 // The API root is a run argument, never inferred from the application, its
@@ -79,4 +84,56 @@ export function requireModelSource(repo, { provider, source }) {
   if (!['saved', 'environment_ready'].includes(status.status)) {
     throw new Error(`Model access unavailable (${status.status}). Set up ${provider} locally or change the explicitly selected source.`);
   }
+}
+
+// Resolve the two non-secret fields before staging, so normal routing,
+// admission, result binding and recovery all see the same immutable plan.
+// The separate final key dialog still runs only after admission and staging.
+export function interactiveModelOptions(options) {
+  if (options.modelConfig !== 'prompt' || options.env !== 'instabox' || options.authorizeUpload !== true ||
+      options.resume !== undefined || options.mode !== undefined || options.browserOrigin !== undefined || options.unavailable !== undefined ||
+      options.modelBaseUrl !== undefined || options.modelName !== undefined ||
+      ![undefined, 'openai'].includes(options.modelProvider) || ![undefined, 'prompt'].includes(options.modelSource)) {
+    throw new Error('--model-config prompt requires an explicitly approved OpenAI-compatible Cloud run without preset URL, name or other key source.');
+  }
+  if (![options.approvedBy, options.ref].every(value => typeof value === 'string' && value.trim())) {
+    throw new Error('Approve the run and possible provider charges with --approved-by and --ref before opening local configuration.');
+  }
+  mapping(options.modelEnv, 'validation');
+  const modelBaseUrl = upstream(promptModelRoot());
+  if (/\/(?:chat\/completions|responses)$/i.test(modelBaseUrl)) throw new Error('Enter the API root without the operation path. No run started.');
+  const modelName = promptModelName();
+  if (/^(?:sk-|Bearer|https?:)/i.test(modelName)) throw new Error('Enter a model identifier only. No run started.');
+  mapping(options.modelEnv, modelName);
+  const { modelConfig, ...rest } = options;
+  return { ...rest, modelProvider: 'openai', modelSource: 'prompt', modelBaseUrl, modelName };
+}
+
+// Count only acknowledgements and result bytes from the corresponding jobs.
+// Neither an accepted key nor a completed sandbox proves an inference call.
+export function modelAccessEvidence(access, calls, inputs) {
+  const expected = { provider: access.provider, scope: 'attempt',
+    ...(access.baseUrl ? { upstream_sha256: digest(access.baseUrl).slice(7) } : {}) };
+  const summary = { ...expected, source: access.source, model_name: access.mapping?.name ?? null,
+    attempts: 0, key_accepted: 0, key_consumed: 0, results_verified: 0, model_calls: null };
+  for (const { id, logs, attempts } of calls) {
+    for (let i = 1; i <= attempts; i++) {
+      summary.attempts++;
+      try {
+        const file = name => localPath(logs, `attempt-${i}/${name}`);
+        const { job, identity } = readJSON(file('job.json'));
+        if (!/^[a-f0-9]{32}$/.test(job) || identity?.mode !== 'eval' ||
+            (inputs && inputs[id] !== identity.input_sha256) || readJSON(file('model-key.json')).state !== 'accepted') continue;
+        summary.key_accepted++;
+        const receipt = readJSON(file('receipt.json'));
+        if (receipt.job === job && receipt.input_sha256 === identity.input_sha256 && receipt.audit?.model_handoff === 'consumed') summary.key_consumed++;
+        const archive = file('result.tgz');
+        const info = lstatSync(archive);
+        if (!info.isFile() || info.size > 128 * 1024 * 1024) continue;
+        const vm = inspectCloudResult(readFileSync(archive), receipt, { ...identity, job });
+        if (isDeepStrictEqual(vm.model_access, expected)) summary.results_verified++;
+      } catch { /* Partial handoffs remain visible. Do not retry or turn them into usage. */ }
+    }
+  }
+  return summary;
 }

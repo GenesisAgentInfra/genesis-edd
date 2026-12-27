@@ -30,6 +30,11 @@ or `run start --trial`. Reuse the selected backend, never the upload permission.
 Report each prepared service as `ready` (healthy, not exercised) or `observed`
 (received traffic). For `stage: services` return the specific technical gaps
 to the lead. Do not use real tokens or edit the pinned provider to pass.
+
+For a required business record, use [synthetic probe data](../agent-spec/references/prepare.md#synthetic-probe-data).
+Pass `--probe-seeds FILE` with either probe input form. Preview the Cloud
+upload with `--plan-upload`, then use `--approved-plan <plan.digest>` and
+`--authorize-upload` for the reviewed scope.
 On Docker only, use `--allow-env NAME[,NAME]` with permission for the declared test inputs.
 An HTTP readiness check must be followed by a successful JSON exchange.
 For an explicit external JSON request without an EDD project, follow the
@@ -62,7 +67,15 @@ attempt may make multiple model calls. Show and respect any existing spend
 limit. A hard cap requires provider enforcement. Do not extend a baseline
 approval to later runs. Reuse explicit approval only within its stated scope.
 
-For one-run access, **start and follow the run yourself** with
+For a custom OpenAI-compatible service, let the user enter the API root,
+model ID and key on the local desktop. After approval of the run's data and
+cost scope, use `--env cloud --authorize-upload --model-config prompt` with
+the application's reviewed `--model-env` mapping, `--approved-by` and `--ref`.
+The final masked dialog confirms the actual destination before submission.
+The provider owns the key. Never send a user to a different provider for one.
+See [compatible endpoints](references/runs.md#compatible-model-endpoints).
+
+For one-run access with an already selected destination, **start and follow the run yourself** with
 `--env cloud --authorize-upload --model-provider openai|anthropic --model-source prompt`
 and the user's own `--approved-by` and `--ref` after approval. The user enters
 the key once in the local masked dialog. Do not ask them to export variables,

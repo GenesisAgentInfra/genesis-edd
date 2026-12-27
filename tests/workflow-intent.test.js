@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { executionStatusContinuation, intentStatus, mergeIntentStatuses, routeWorkflowIntent } from '../src/continuation.js';
+import { routeUserPrompt } from '../src/prompt-intent.js';
 import { startRun } from '../src/run.js';
 import { workflowStatusForIntent } from '../src/workflow.js';
 import { CHANGE, readRecord, readyProject } from './helpers/edd.js';
@@ -13,9 +14,70 @@ test('Develop, Evaluate and Twin have explicit owning lanes; unknown intent neve
   assert.deepEqual(routeWorkflowIntent('EVALUATE').entry_skill, 'write-eval');
   assert.deepEqual(routeWorkflowIntent('Twin').status_source, 'twin');
   assert.equal(routeWorkflowIntent('maybe'), null);
+  assert.equal(routeWorkflowIntent('constructor'), null);
+  assert.equal(routeWorkflowIntent('__proto__'), null);
   const unknown = workflowStatusForIntent('/missing/project', 'no-change', 'maybe');
   assert.equal(unknown.continuation.state, 'blocked');
   assert.equal(unknown.continuation.reason, 'intent_unknown');
+});
+
+test('ordinary requests route by requested scope without requiring workflow names or granting consent', () => {
+  for (const [intent, skill, inputs] of [
+    ['develop', 'agent-spec', [
+      '系统不能因为用户催促就自动放行。请查清楚、修好，并展示修复前后的验证结果。',
+      '实现批量导出功能并提供验收用例。', 'Fix the assistant and show the before and after results.',
+      'Please repair the existing app and run the regression tests.',
+      '修复应用并验证，保留现有测试。', 'Keep existing tests but fix the app and verify it.',
+      '请给这个应用加导出功能，做好验收。', 'Fix this and show before and after results',
+      'Implement the feature and verify it against the existing tests, without changing them.',
+      'Fix the app without changing tests, then show me the results.',
+    ]],
+    ['evaluate', 'evaluate-only', [
+      '上线前看看这个助手的实际表现，给我证据，先不要改应用或测试。', '按当前版本实测并说明影响，别直接修改。',
+      'Evaluate our existing service before launch without changing code.', 'Check whether this agent is ready to ship. Do not fix it.',
+      'Evaluate-only: collect results for these scenarios.',
+      '我已实现一个应用，请评估一下当前表现。', '开发之前先评估当前版本。',
+      'Don’t fix the app, only test it.', '先不要用 Twin-only，帮我验证应用。',
+      '这个系统现在可以上线吗？先别改。', '只跑现有测试，报告结果，不修改代码。',
+      'Is this ready to ship? Show me how it behaves today', 'Does the current version pass the tests?',
+      '只评估这个功能能否正常工作。', '不要补模拟服务，只跑现有用例。',
+    ]],
+    ['twin', 'twin-only', [
+      '应用和测试我都有了。请补齐测试环境缺少的外部服务，让原测试跑一遍。保留判断标准。',
+      '给已有用例接入模拟服务，别动已有代码。', 'Mock the missing API for the existing test suite, keep the verifier.',
+      'Wire a test double into this Harbor task.', 'Twin-only',
+      '应用开发好了，现有测试缺模拟服务，请补上。', '请实现一个模拟服务，帮我跑现有测试，不要改应用。',
+      'Build a mock for the existing tests. Keep the application unchanged.',
+      'The tests are ready but missing a service. Make them run unchanged',
+      'The integration tests need a fake payment service. Keep the application and tests intact.',
+      '已有用例，只缺第三方 API，可以搭个替身吗？',
+      '现有测试缺服务，帮我跑通。', 'I already have a test suite. Can you mock the network for it?',
+    ]],
+  ]) for (const input of inputs) {
+    const answer = routeUserPrompt(input);
+    assert.equal(answer.intent, intent, input);
+    assert.equal(answer.entry_skill, skill);
+    assert.deepEqual(answer.authorization, { intent_grants_consent: false, actions: [] });
+    assert.ok(!JSON.stringify(answer).includes(input));
+  }
+  for (const input of [null, {}, '', 'What is Twin-only?', '请解释如何验证一个应用。', '先不要用 Evaluate-only。',
+    'Stop developing and explain the test suite.', 'Cancel this task.', 'What is the status of the existing tests?',
+    'Do not evaluate this app.', '不要模拟任何外部服务，先看看现有测试。', 'Check the progress on the fix and tests.',
+    '帮我看一下修复和验收的进展。', 'Give me a summary of the fix and its tests.', 'Tell me about Twin-only.',
+    'Show me how to test the app.', '是否可以讲一下 Twin-only 怎么用？',
+    '修复错别字。', '给我写一首诗', 'How does the mock test suite work?', 'A'.repeat(70000)]) {
+    assert.equal(routeUserPrompt(input).status, 'unmatched', input);
+  }
+  for (const input of ['Evaluate-only or Twin-only?', '修复应用并验证，但这次不要改代码。',
+    'Use Evaluate-only, then fix any issues and rerun the tests.']) {
+    assert.equal(routeUserPrompt(input).status, 'ambiguous');
+    assert.equal(routeUserPrompt(input).intent, null);
+  }
+});
+
+test('the three plugin starter prompts lead to their respective workflows', () => {
+  const { defaultPrompt } = JSON.parse(readFileSync(new URL('../.codex-plugin/plugin.json', import.meta.url))).interface;
+  assert.deepEqual(defaultPrompt.map(prompt => routeUserPrompt(prompt).intent), ['develop', 'evaluate', 'twin']);
 });
 
 test('intent status keeps the real EDD continuation and recorded consent details', (t) => {

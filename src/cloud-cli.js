@@ -4,11 +4,13 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { cloudBlocked, cloudModes, cloudServiceBindings } from './hosted-job.js';
 import { cloudPackageCall, hostedService, stageInstaBox } from './instabox.js';
 import { stageDaytonaTask as stagePortableTask } from './daytona.js';
-import { portableTwinBindings } from './twin-only.js';
+import { frozenTwinServices, portableTwinBindings } from './twin-only.js';
+import { adaptTwinLayout, twinBuildFiles, twinLaunchKit } from './twin-package.js';
+import { runtimeAgent } from './runtime-harness.js';
 import { assertOutsideRepo, localPath, projectRoot, ROOT } from './project.js';
 
 const client = path.join(ROOT, 'src/hosted_client.py');
@@ -19,8 +21,11 @@ const json = (file) => {
   return JSON.parse(readFileSync(file, 'utf8'));
 };
 
-function stageTwinCloudTask(repo, task, kit, services, scratch) {
-  const staged = stagePortableTask({ id: 'twin-cloud', directory: task }, { scratch, tree: repo, harness: kit });
+function stageTwinCloudTask(repo, task, kit, requested, services, scratch, generated) {
+  // An embedded kit takes precedence in portable staging. Do not pair an
+  // inferred adapter with a different recorder already inside the task.
+  if (generated && existsSync(localPath(task, 'environment/.edd-kit'))) throw cloudBlocked('twin_kit_required');
+  const staged = stagePortableTask({ id: 'twin-cloud', directory: task }, { scratch, tree: repo, harness: kit, selectFiles: twinBuildFiles });
   const composeFile = path.join(staged, 'environment', 'docker-compose.yaml');
   if (!existsSync(composeFile)) throw cloudBlocked('twin_compose_missing');
   let compose;
@@ -32,13 +37,15 @@ function stageTwinCloudTask(repo, task, kit, services, scratch) {
     throw cloudBlocked('twin_compose_invalid');
   }
 
-  const requested = Object.keys(services);
   const defined = requested.filter((name) => Object.hasOwn(compose.services, name));
   const official = Object.keys(compose.services).filter((name) => name !== 'main' && hostedService(name));
   if (official.some((name) => !requested.includes(name))) throw cloudBlocked('twin_compose_service_mismatch');
+  let changes = [];
   if (defined.length === requested.length) {
+    changes = adaptTwinLayout(staged, compose, requested, generated);
+    if (changes.length) writeFileSync(composeFile, stringify(compose, { lineWidth: 0 }));
     try {
-      stageInstaBox(staged, {
+      services = stageInstaBox(staged, {
         cloudServices: requested,
         serviceHosts: services,
         slackRecordReplies: requested.includes('slack') && Boolean(compose.configs?.record),
@@ -47,7 +54,7 @@ function stageTwinCloudTask(repo, task, kit, services, scratch) {
       throw new Error(`Twin-only Cloud rejected the Compose package: ${error.message}`);
     }
     compose = parse(readFileSync(composeFile, 'utf8'), { merge: true });
-  } else if (defined.length !== 0) {
+  } else if (defined.length !== 0 || generated || !services) {
     throw cloudBlocked('twin_compose_service_mismatch');
   }
 
@@ -72,7 +79,7 @@ function stageTwinCloudTask(repo, task, kit, services, scratch) {
       requested.some((name) => Object.hasOwn(compose.services, name))) {
     throw cloudBlocked('twin_compose_not_cloud_ready');
   }
-  return staged;
+  return { staged, changes, services };
 }
 
 function twinInputBindings(task) {
@@ -85,8 +92,8 @@ function twinInputBindings(task) {
     throw cloudBlocked('input_binding_invalid');
   }
   const bindings = checks.journey_case?.input_bindings;
-  if (bindings === undefined) return {};
-  if (!Array.isArray(bindings) || !bindings.length || bindings.length > 64 ||
+  if (bindings === undefined || (Array.isArray(bindings) && !bindings.length)) return {};
+  if (!Array.isArray(bindings) || bindings.length > 64 ||
       bindings.some((row) => !row || typeof row !== 'object' || Array.isArray(row))) {
     throw cloudBlocked('input_binding_invalid');
   }
@@ -127,25 +134,28 @@ export function cloudMain(argv) {
   const repo = projectRoot(values.repo ?? '.');
   assertOutsideRepo(repo);
   if (action === 'pack') {
-    const { mode, agent, model } = values;
+    const { mode, model } = values;
+    const generateKit = values['twin-sidecar'] && values.kit === undefined;
+    const agent = values.agent ?? (generateKit && mode === 'eval' ? runtimeAgent : undefined);
     if (!cloudModes.includes(mode)) throw cloudBlocked('unsupported_mode');
     if (mode !== 'eval' && (agent || model)) throw cloudBlocked('unsupported_cloud_configuration');
     if (mode === 'eval' && !agent) throw cloudBlocked('agent_required');
-    if (!values.task || !values.kit) throw new Error('cloud pack requires --task and --kit inside the selected project.');
+    if (!values.task || (!values.kit && !generateKit)) throw new Error('cloud pack requires --task and --kit inside the selected project.');
     const task = localPath(repo, values.task);
-    const kit = localPath(repo, values.kit);
-    if (!lstatSync(task).isDirectory() || !lstatSync(kit).isDirectory() || !lstatSync(path.join(task, 'task.toml')).isFile()) {
+    let kit = generateKit ? null : localPath(repo, values.kit);
+    if (!lstatSync(task).isDirectory() || (kit && !lstatSync(kit).isDirectory()) || !lstatSync(path.join(task, 'task.toml')).isFile()) {
       throw cloudBlocked('package_invalid');
     }
     const request = values.request ? json(localPath(repo, values.request)) : {};
     if (!request || typeof request !== 'object' || Array.isArray(request)) throw cloudBlocked('metadata_invalid');
     if (values['twin-sidecar'] && Object.hasOwn(request, 'service_bindings')) throw cloudBlocked('twin_binding_override');
-    const { services = {}, service_bindings = {}, ...extra } = request;
+    const { services: hosts = {}, service_bindings = {}, ...extra } = request;
+    let services = hosts;
     let bindings = values['twin-sidecar'] ? null : service_bindings;
     if (Object.keys(extra).length || !services || typeof services !== 'object' || Array.isArray(services) ||
         Object.values(services).some((host) => typeof host !== 'string' || !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host) ||
           host.split('.').some((part) => Number(part) > 255 || String(Number(part)) !== part))) throw cloudBlocked('metadata_invalid');
-    if (values['twin-sidecar'] && !Object.keys(services).length) throw cloudBlocked('twin_services_required');
+    if (values['twin-sidecar'] && values.request && !Object.keys(services).length) throw cloudBlocked('twin_services_required');
     const state = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'genesis-cloud-'));
     // The packer needs the transport shape to encode the metadata but strips
     // authorization from the archive. The user authorizes the digest at submit.
@@ -153,9 +163,16 @@ export function cloudMain(argv) {
     try {
       let packageTask = task;
       let twinOptions = {};
+      let adaptations, launch;
       if (values['twin-sidecar']) {
         stageRoot = mkdtempSync(path.join(state, 'stage-'));
-        packageTask = stageTwinCloudTask(repo, task, kit, services, stageRoot);
+        const requested = values.request ? Object.keys(services) : frozenTwinServices(repo, values.task);
+        if (generateKit) {
+          kit = twinLaunchKit(repo, stageRoot, requested, agent);
+          launch = { agent: runtimeAgent, source: 'Dockerfile', cwd: '/app' };
+        }
+        ({ staged: packageTask, changes: adaptations, services } =
+          stageTwinCloudTask(repo, task, kit, requested, values.request ? services : undefined, stageRoot, generateKit));
         bindings = portableTwinBindings(repo, values.task, { stagedTask: packageTask });
         twinOptions = twinInputBindings(packageTask);
       }
@@ -167,8 +184,8 @@ export function cloudMain(argv) {
       }), repo);
       if (stageRoot) rmSync(stageRoot, { recursive: true, force: true });
       writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ ...cloud, input_sha256: packed.input_sha256 }), { flag: 'wx', mode: 0o600 });
-      return { status: 'packed', state, task: values.task, kit: values.kit,
-        ...(values['twin-sidecar'] ? { packaging: 'twin-cloud-portable' } : {}),
+      return { status: 'packed', state, task: values.task, kit: values.kit ?? 'generated',
+        ...(values['twin-sidecar'] ? { packaging: 'twin-cloud-portable', adaptations, ...(launch ? { launch } : {}) } : {}),
         ...cloud, ...packed, upload_authorized: false };
     } catch (error) {
       rmSync(state, { recursive: true, force: true });
