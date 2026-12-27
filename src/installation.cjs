@@ -11,12 +11,13 @@ const root = path.dirname(__dirname);
 const manifest = path.join(root, 'package.json');
 const lock = path.join(root, 'package-lock.json');
 const names = Object.keys(JSON.parse(readFileSync(manifest, 'utf8')).dependencies ?? {});
-// A normal checkout (including a worktree) and a prebuilt distribution
-// continue using their own dependencies. The Claude directory has no Codex
-// manifest. Do not depend on a host-specific environment variable here:
-// Stop hooks and manual CLI invocations must resolve the same installation.
+// Codex copies .git too when the marketplace comes from Git. Treat every
+// dependency-free Codex distribution as immutable, whatever its origin.
+// A checkout prepared with npm ci and the standalone Claude directory
+// continue using local dependencies. Hooks and launchers agree without
+// relying on host-specific environment variables or installation paths.
 const external = existsSync(path.join(root, '.codex-plugin/plugin.json')) &&
-  !existsSync(path.join(root, '.git')) && !existsSync(path.join(root, 'node_modules'));
+  !existsSync(path.join(root, 'node_modules'));
 function cacheDirectory() {
   const id = createHash('sha256').update(realpathSync(root)).update('\0')
     .update(readFileSync(manifest)).update('\0').update(readFileSync(lock))
