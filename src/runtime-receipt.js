@@ -6,6 +6,7 @@ import { applicationSnapshot, digest, localPath, readJSON } from './project.js';
 import { changeRuntime, saveRuntimeRecord } from './prepare.js';
 import { checkHarness, runtimeHarness, runtimeProblem } from './runtime-harness.js';
 import { recordedModel } from './runtime-contract.js';
+import { currentProbeSeeds } from './probe-seeds.js';
 import { inspectCloudResult, validateCloudReceipt } from './hosted-job.js';
 
 const format = 'genesis.runtime-verification/1';
@@ -28,11 +29,14 @@ export function probeCoverage(runtime, services = {}) {
   return unobserved.length ? { unobserved } : {};
 }
 
-export function verifyEnvironment(env, authorizeUpload, allowEnv) {
+export function verifyEnvironment(env, authorizeUpload, allowEnv, planUpload, approvedPlan) {
+  if ((planUpload || approvedPlan !== undefined) && env !== 'instabox' || planUpload && (authorizeUpload || approvedPlan !== undefined)) {
+    throw runtimeProblem('runtime_plan_invalid', 'Use --plan-upload for a read-only Cloud preview. Supply --approved-plan and --authorize-upload only when submitting.');
+  }
   if (!['docker', 'instabox'].includes(env)) throw runtimeProblem('runtime_environment_required',
     'Select Genesis Cloud (--env instabox) or explicitly choose local Docker (--env docker).');
   if (env === 'instabox') {
-    if (authorizeUpload !== true) throw runtimeProblem('upload_not_authorized',
+    if (!planUpload && authorizeUpload !== true) throw runtimeProblem('upload_not_authorized',
       'Review the application build context, launch kit and synthetic request. Obtain upload approval before adding --authorize-upload.');
     if (allowEnv !== undefined) throw runtimeProblem('cloud_host_env_unsupported', 'Cloud probes cannot forward host environment variables.');
   } else if (authorizeUpload) throw runtimeProblem('runtime_environment_required', 'Upload approval only applies to Genesis Cloud.');
@@ -41,9 +45,10 @@ export function verifyEnvironment(env, authorizeUpload, allowEnv) {
 // Bind the VM's technical receipt to this change, not just to the fact that
 // some Harbor task ran successfully. The exact service bindings and submitted
 // archive digest are independently checked against the job and VM identities.
-export function runtimeProof({ change, spec, candidate, runtime_digest, harness_digest, input_digest }) {
+export function runtimeProof({ change, spec, candidate, runtime_digest, harness_digest, input_digest, probe_seeds }) {
   return { kind: 'runtime_probe', context_sha256: digest(JSON.stringify([
     change, spec, candidate, runtime_digest, harness_digest, input_digest,
+    ...(probe_seeds ? [probe_seeds.digest] : []),
   ])).slice(7) };
 }
 
@@ -149,6 +154,7 @@ export function verificationStatus(repo, name, spec, prepared, candidate, proofP
       return cloudVerificationStatus(row.cloud_receipt, row.cloud_identity, result);
     }
     const current = changeRuntime(repo, name, { check: 'candidate' });
+    if (!currentProbeSeeds(repo, current.runtime, row)) return { status: 'stale' };
     const harness = runtimeHarness(repo, current);
     checkHarness(repo, harness);
     if (row.status === 'verified' && (cloud || row.env === 'docker') && row.harness_digest === harness.digest

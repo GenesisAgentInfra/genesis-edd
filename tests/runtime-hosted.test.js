@@ -2,11 +2,11 @@
 // Only the HTTP exchange is synthetic; no local container engine or runner access.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ROOT, initProject, projectRoot, readJSON } from '../src/project.js';
+import { ROOT, digest, initProject, projectRoot, readJSON } from '../src/project.js';
 import { exportSpec, newSpec } from '../src/spec.js';
 import { changeRuntime } from '../src/prepare.js';
 import { verificationStatus } from '../src/runtime-receipt.js';
@@ -97,6 +97,131 @@ test('hosted verification requires per-upload consent; promotes a real trial and
   assert.notEqual(status().status, 'verified');
   assert.throws(() => newEval(repo, CHANGE), { code: 'runtime_verification_required' });
   assert.ok(!existsSync(local));
+});
+
+test('a seeded probe previews both entry points offline, binds the approved package and never promotes the seed', (t) => {
+  const { repo, put, file, proposal, input, dir, status, local } = project(t);
+  const source = readJSON(file(proposal));
+  source.runtime.services = [{ id: 'notion' }];
+  source.runtime.probeChecks.observed = ['notion'];
+  put(proposal, source);
+  const catalog = localCatalog(path.join(ROOT, 'skills/write-eval/assets'));
+  const services = { notion: versionedService({ ...catalog.services.notion, kind: 'twin' }) };
+  process.env.PROBE_TEST_CATALOG = path.join(path.dirname(local), 'catalog.json');
+  process.env.PROBE_TEST_MODE = 'seeded';
+  const seeds = `${dir}/seeds.json`;
+  const seed = { notion: { collections: { pages: [{ id: 'probe-page', label: 'PROBE_ONLY' }] } } };
+  put(seeds, seed);
+  const verify = (...args) => cli(['run', 'verify', CHANGE, '--repo', repo, '--env', 'cloud', '--probe-seeds', seeds, ...args]);
+  const proposalArgs = ['--proposal', proposal];
+  const preview = verify(...proposalArgs, '--plan-upload');
+  assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+  assert.equal(preview.json.status, 'preview');
+  assert.equal(preview.json.upload_authorized, false);
+  const { plan } = preview.json;
+  assert.deepEqual(plan.probe_seeds.collections, { notion: { pages: 1 } });
+  assert.equal(plan.probe_seeds.digest, digest(readFileSync(file(seeds))));
+  assert.ok(plan.inputs.bytes.application && plan.inputs.bytes.kit && plan.inputs.bytes.task);
+  assert.doesNotMatch(preview.stdout, /PROBE_ONLY|probe-page|NEVER_SEND/);
+  for (const name of ['environment.json', 'latest.json', 'agent.json']) assert.ok(!existsSync(file(`${dir}/${name}`)));
+  assert.equal(changeRuntime(repo, CHANGE), null);
+  writeFileSync(process.env.PROBE_TEST_CATALOG, JSON.stringify({ version: 1, services }));
+  assert.equal(verify(...proposalArgs, '--plan-upload', '--authorize-upload').json.code, 'runtime_plan_invalid');
+  assert.equal(verify(...proposalArgs, '--approved-plan', plan.digest).json.code, 'upload_not_authorized');
+  assert.equal(verify(...proposalArgs, '--authorize-upload').json.code, 'upload_plan_required');
+  put(seeds, { notion: { collections: { pages: [{ id: 'different' }] } } });
+  const submit = (args, hash) => verify(...args, '--approved-plan', hash, '--authorize-upload');
+  assert.equal(submit(proposalArgs, plan.digest).json.code, 'upload_plan_changed');
+  assert.ok(!existsSync(process.env.PROBE_TEST_TRACE));
+  assert.ok(!existsSync(file(`${dir}/agent.json`)));
+  put(seeds, seed);
+  const result = submit(proposalArgs, plan.digest);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.status, 'verified');
+  assert.equal(result.json.approved_plan, plan.digest);
+  assert.equal(status().services.notion, 'observed');
+  for (const key of [`${dir}/agent.json`, `${dir}/latest.json`, '.genesis/edd/harness/standins/notion.json']) {
+    assert.doesNotMatch(readFileSync(file(key), 'utf8'), /PROBE_ONLY|probe-page/);
+  }
+  const args = ['--input', input];
+  const direct = verify(...args, '--plan-upload');
+  assert.equal(direct.status, 0, direct.stderr + direct.stdout);
+  const sent = submit(args, direct.json.plan.digest);
+  assert.equal(sent.status, 0, sent.stderr + sent.stdout);
+  assert.equal(status().application_verified, true);
+  const latest = `${dir}/latest.json`;
+  const receipt = readJSON(file(latest));
+  const { probe_seeds, ...stripped } = receipt;
+  put(latest, stripped);
+  assert.equal(status().status, 'stale');
+  put(latest, receipt);
+  put(seeds, { notion: { collections: { pages: [{ id: 'changed' }] } } });
+  assert.equal(status().status, 'stale');
+  put(latest, { ...receipt, probe_seeds: { ...probe_seeds, digest: digest(readFileSync(file(seeds))) } });
+  assert.equal(status().status, 'stale', 'editing local metadata cannot change the VM proof');
+  rmSync(file(seeds));
+  assert.equal(status().status, 'stale');
+  assert.ok(!existsSync(local));
+});
+
+test('a missing service record can be added once during proposal repair with the same request, checks and budget', (t) => {
+  const { run, put, file, proposal, dir, status, local } = project(t);
+  const source = readJSON(file(proposal));
+  source.runtime.services = [{ id: 'notion' }];
+  source.runtime.probeChecks.observed = ['notion'];
+  put(proposal, source);
+  const catalog = localCatalog(path.join(ROOT, 'skills/write-eval/assets'));
+  const services = { notion: versionedService({ ...catalog.services.notion, kind: 'twin' }) };
+  process.env.PROBE_TEST_CATALOG = path.join(path.dirname(local), 'catalog.json');
+  writeFileSync(process.env.PROBE_TEST_CATALOG, JSON.stringify({ version: 1, services }));
+  const original = run();
+  assert.equal(original.status, 'blocked');
+  assert.equal(original.feedback.stage, 'services');
+  assert.equal(original.feedback.remaining, 2);
+  const seedFile = `${dir}/seed.json`;
+  put(seedFile, { notion: { collections: { pages: [{ id: 'probe-page', label: 'PROBE_ONLY' }] } } });
+  const preview = opts => run({ planUpload: true, authorizeUpload: false, ...opts });
+  assert.throws(() => preview({}), { code: 'agent_no_progress' });
+  const { plan } = preview({ seedFile });
+  assert.equal(readJSON(file(`${dir}/agent.json`)).history.length, 1);
+  assert.throws(() => run({ seedFile }), { code: 'upload_plan_required' });
+  process.env.PROBE_TEST_MODE = 'seeded';
+  const repaired = run({ seedFile, approvedPlan: plan.digest });
+  assert.equal(repaired.status, 'verified');
+  assert.equal(repaired.feedback.attempt, 2);
+  assert.equal(repaired.feedback.remaining, 1);
+  assert.equal(status().services.notion, 'observed');
+  assert.throws(() => preview({}), { code: 'agent_probe_changed' });
+  put(seedFile, { notion: { collections: { pages: [] } } });
+  assert.throws(() => preview({ seedFile }), { code: 'agent_probe_changed' });
+  assert.equal(status().status, 'stale');
+});
+
+test('probe seeds reject undeclared services, invalid records and provider changes before upload without echoing data', (t) => {
+  const { run, put, file, proposal, dir } = project(t);
+  const source = readJSON(file(proposal));
+  source.runtime.services = [{ id: 'notion' }];
+  put(proposal, source);
+  const seedFile = `${dir}/seeds.json`;
+  const pages = [{ id: 'DO_NOT_QUOTE' }];
+  for (const value of ['', 'DO_NOT_QUOTE', null, {}, [], { slack: { collections: { pages } } }, { notion: { collections: { pages }, routes: [] } },
+    { notion: { events: [], collections: { pages } } }, { notion: { collections: { unknown: pages } } },
+    ...[{}, [null], [1], [{ id: 'a', api_key: 'DO_NOT_QUOTE' }], [...pages, ...pages], [{ id: 'p', parent: { database_id: 'missing' } }],
+      [{ id: 'a', inner: { PROVIDER_API_KEY: 'DO_NOT_QUOTE' } }], [{ id: 'a', token: 'DO_NOT_QUOTE' }],
+      [{ id: 'a', amount: 2 ** 53 }]]
+      .map(records => ({ notion: { collections: { pages: records } } })), 'x'.repeat(256 * 1024 + 1)]) {
+    put(seedFile, value);
+    assert.throws(() => run({ seedFile }), error => error.code === 'runtime_probe_seeds_invalid' && !error.message.includes('DO_NOT_QUOTE'));
+  }
+  assert.throws(() => run({ seedFile: '.env' }), { code: 'runtime_probe_seeds_invalid' });
+  put(seedFile, { notion: { collections: { pages } } });
+  if (process.platform !== 'win32') {
+    symlinkSync(file(seedFile), file(`${dir}/linked.json`));
+    assert.throws(() => run({ seedFile: `${dir}/linked.json` }), { code: 'runtime_probe_seeds_invalid' });
+  }
+  linkSync(file(seedFile), file(`${dir}/second-name.json`));
+  assert.throws(() => run({ seedFile }), { code: 'runtime_probe_seeds_invalid' });
+  assert.ok(!existsSync(process.env.PROBE_TEST_TRACE));
 });
 
 for (const mode of ['shape', 'unbound', 'swapped']) test(`hosted ${mode} failure cannot promote a proposal or fall back`, (t) => {

@@ -34,6 +34,10 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
             assert b'NEVER_SEND' not in b''.join(archive.extractfile(name).read() for name in names)
             assert '${GENESIS_EDD_' not in archive.extractfile('task/environment/docker-compose.yaml').read().decode()
             checks = json.load(archive.extractfile('task/tests/checks.json'))['checks']
+            if mode == 'seeded':
+                seed = 'task/environment/standins/notion.json'
+                assert json.load(archive.extractfile(seed)) == {'collections': {'pages': [{'id': 'probe-page', 'label': 'PROBE_ONLY'}]}}
+                assert b'PROBE_ONLY' not in b''.join(archive.extractfile(name).read() for name in names if name != seed)
         identity = dict(cfg['cloud'], input_sha256=hashlib.sha256(body).hexdigest(), job=job)
         assert identity['mode'] == metadata['X-Genesis-Mode'] == 'eval'
         if os.getenv('GENESIS_EDD_SYNTHETIC_CLOUD_ROOT'):
@@ -42,6 +46,8 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
             assert jobs.validate_submission(metadata, body, lambda: json.loads(Path(os.environ['PROBE_TEST_CATALOG']).read_text())).input_sha256 == identity['input_sha256']
         trace.write_text(json.dumps(cfg['proof']))
         rows = [dict(id=c['id'], result='fail' if c['id'] == mode else 'pass', evidence='ready' if c['id'].startswith('service-') else c['id']) for c in checks]
+        if mode == 'seeded':
+            next(row for row in rows if row['id'] == 'service-notion')['evidence'] = 'observed'
         reward = int(all(c['result'] == 'pass' for c in rows))
         raw = lambda obj: json.dumps(obj).encode()
         files = {'harbor/probe/result.json': raw(dict(exception_info=None, verifier_result={'rewards': {'reward': reward}})),

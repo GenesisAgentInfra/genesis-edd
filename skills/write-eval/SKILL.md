@@ -47,7 +47,11 @@ The optional `agent/model-usage.json` is aggregate diagnostic evidence only.
 No live credentials are needed for a stub. For a live model, ask in the user's language **before writing**
 which provider and route it uses and how long to retain the key locally.
 Use the host's choice control and wait. Recommend **this run only** via
-`--model-source prompt` or offer existing access or deferral. Offer saved
+`--model-source prompt` or offer existing access or deferral. For an
+OpenAI-compatible endpoint offer [local configuration](../run-eval/references/runs.md#compatible-model-endpoints)
+of the URL, model and masked key via `--model-config prompt`. Review the
+application's environment variable names and avoid hardcoding a provider.
+Offer saved
 keys only for official routes on macOS or Linux (1 hour, 24 hours, until removed). Reuse a clear
 answer for this project. The same advisory in the initial design brief is a
 reminder, so ask only once. Explain that only an approved cloud attempt receives

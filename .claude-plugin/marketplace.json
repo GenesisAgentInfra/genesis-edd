@@ -11,7 +11,7 @@
     {
       "name": "genesis-edd",
       "source": "./",
-      "description": "Turn a feature request into a testable spec and eval packages, then implement it in a loop until its checks pass against a baseline",
+      "description": "Develop and verify a feature, assess the current application or supply mock services for existing tests",
       "homepage": "https://github.com/GenesisAgentInfra/genesis-edd"
     }
   ]

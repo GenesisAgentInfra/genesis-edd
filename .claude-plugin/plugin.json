@@ -1,8 +1,8 @@
 {
   "name": "genesis-edd",
   "displayName": "Genesis EDD",
-  "version": "0.27.0",
-  "description": "Turn a feature request into a testable spec, build and evaluate a candidate, and use recorded evidence to review or repair it",
+  "version": "0.28.0",
+  "description": "Develop and verify a feature, assess the current application or supply mock services for existing tests",
   "author": {
     "name": "Genesis Agent Infra",
     "url": "https://github.com/GenesisAgentInfra"

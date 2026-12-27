@@ -8,7 +8,8 @@ import test from 'node:test';
 import { parse, stringify } from 'yaml';
 import { hostedCall, stageInstaBox } from '../src/instabox.js';
 import { modelAccess } from '../src/model-access.js';
-import { inspectModel, modelSelection, requireModelSource } from '../src/model-plan.js';
+import { inspectModel, interactiveModelOptions, modelSelection, requireModelSource } from '../src/model-plan.js';
+import { promptModelKey } from '../src/model-prompt.js';
 import { ROOT } from '../src/project.js';
 
 const synthetic = { OPENAI_API_KEY: 'SYNTHETIC-openai', ANTHROPIC_API_KEY: 'SYNTHETIC-anthropic' };
@@ -39,6 +40,50 @@ test('model inspect asks about detected providers without selecting either for a
   assert.equal(report.must_decide.decision, 'model_access');
   assert.equal(report.advisory, true);
   assert.equal(modelSelection(repo, { env: 'instabox', ...report }), null);
+  writeFileSync(path.join(repo, 'client.py'), 'root = os.getenv("LLM_BASE_URL")\nsecret = os.getenv("LLM_API_KEY")\nurl = root + "/chat/completions"\n');
+  assert.deepEqual(inspectModel(repo).detected, ['openai', 'anthropic']);
+});
+
+test('local custom routing collects only a reviewed root and model before a separate masked key confirmation', (t) => {
+  const repo = scratch(t);
+  const base = { env: 'instabox', authorizeUpload: true, modelConfig: 'prompt', approvedBy: 'tester', ref: 'one case',
+    modelEnv: 'base=LLM_BASE_URL,key=LLM_API_KEY,model=LLM_MODEL' };
+  const dialogs = [], answers = [];
+  t.mock.method(childProcess, 'spawnSync', (bin, args, opts) => {
+    assert.ok(['osascript', 'zenity', 'powershell.exe'].includes(path.basename(bin)));
+    const display = JSON.stringify([args, opts.input]);
+    assert.doesNotMatch(display, /FAKE-RUN-KEY/);
+    assert.equal(opts.env.OPENAI_API_KEY, undefined);
+    dialogs.push(display);
+    const answer = answers.shift();
+    return { status: answer ? 0 : 1, stdout: Buffer.from(answer ?? '') };
+  });
+  for (const change of [{ env: 'docker' }, { authorizeUpload: false }, { approvedBy: '' }, { ref: undefined },
+    { modelEnv: undefined }, { modelEnv: 'base=LLM_BASE_URL,key=LLM_API_KEY' }, { modelSource: 'environment' },
+    { modelBaseUrl: 'https://other.example' }, { modelName: 'preset' }, { modelProvider: 'anthropic' }]) {
+    assert.throws(() => interactiveModelOptions({ ...base, ...change }));
+  }
+  assert.equal(dialogs.length, 0);
+  for (const root of [null, 'http://private.local', 'https://relay.example/chat/completions', 'https://relay.example/?token=x']) {
+    answers.push(root);
+    assert.throws(() => interactiveModelOptions(base));
+  }
+  assert.equal(dialogs.length, 4);
+  answers.push('https://relay.example/v2', null);
+  assert.throws(() => interactiveModelOptions(base), /No run started/);
+  answers.push('https://relay.example/tenant/v2/\n', 'vendor/chat-1\n', 'FAKE-RUN-KEY\n');
+  const options = interactiveModelOptions(base);
+  const access = modelSelection(repo, options);
+  assert.equal(access.baseUrl, 'https://relay.example/tenant/v2');
+  assert.equal(access.mapping.name, 'vendor/chat-1');
+  assert.equal(access.source, 'prompt');
+  assert.equal(answers.length, 1);
+  const key = promptModelKey(access, 1, 1);
+  assert.equal(key.toString(), 'FAKE-RUN-KEY');
+  key.fill(0);
+  assert.match(dialogs.at(-1), /relay.example.*vendor\/chat-1/s);
+  assert.match(dialogs.at(-1), /hidden answer|--hide-text|UseSystemPasswordChar = \$true/);
+  assert.doesNotMatch(JSON.stringify(options), /FAKE-RUN-KEY|modelConfig/);
 });
 
 test('run start refuses implicit hosting, incomplete authorization and conflicting options before staging', (t) => {

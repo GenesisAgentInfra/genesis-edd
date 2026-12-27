@@ -161,7 +161,7 @@ const uniqueValues = (values) => {
 
 export function routeWorkflowIntent(intent) {
   const key = intentKey(intent);
-  const route = INTENT_ROUTES[key];
+  const route = Object.hasOwn(INTENT_ROUTES, key) ? INTENT_ROUTES[key] : null;
   return route ? { schema: 'genesis-edd.intent-route/1', intent: key, ...route, skills: [...route.skills] } : null;
 }
 

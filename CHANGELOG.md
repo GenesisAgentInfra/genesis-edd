@@ -3,6 +3,19 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.28.0
+
+- Use `run verify --probe-seeds` to supply synthetic service records. Preview
+  seeded Cloud probes with `--plan-upload` and approve the exact plan digest.
+- Pack existing recorder-backed Harbor tasks from a simple project Dockerfile
+  with `cloud pack --twin-sidecar`. The temporary copy keeps the original
+  verifier and handles legacy evidence mounts and empty input bindings.
+- Suggest a workflow from an ordinary request in the prompt hook or with
+  `workflow route --stdin`. No project instructions are required.
+- Use `run start --model-config prompt` to choose a trusted OpenAI-compatible
+  root, model and run-only key locally. The run records handoff and result
+  counts separately from application evidence.
+
 ## 0.27.0
 
 - Include independently reviewed code-patch counterexamples in Cloud Check

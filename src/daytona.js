@@ -64,7 +64,7 @@ function sourceFiles(tree) {
   return list.stdout.split('\0').filter(Boolean);
 }
 
-export function stageDaytonaTask(item, { scratch, tree, harness, files }) {
+export function stageDaytonaTask(item, { scratch, tree, harness, files, selectFiles }) {
   const task = localPath(path.resolve(scratch), item.id);
   copyTree(item.directory, task);
   const environment = path.join(task, 'environment');
@@ -82,7 +82,8 @@ export function stageDaytonaTask(item, { scratch, tree, harness, files }) {
     if (!builds.length) throw new Error('The hosted task needs a project-root Compose build context for GENESIS_EDD_REPO.');
     const destination = path.join(environment, SOURCE);
     mkdirSync(destination);
-    copyContext(tree, destination, builds, files ?? sourceFiles(tree));
+    const inputs = files ?? sourceFiles(tree);
+    copyContext(tree, destination, builds, selectFiles ? selectFiles(tree, builds, inputs) : inputs);
   }
   if (portable.includes(KIT)) {
     const destination = path.join(environment, KIT);

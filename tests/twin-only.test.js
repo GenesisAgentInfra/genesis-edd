@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parse, stringify } from 'yaml';
 import { configureTwinTask, inspectTwinTask } from '../src/twin-only.js';
 import { twinOnlyMain } from '../src/twin-only-cli.js';
 import { cloudMain } from '../src/cloud-cli.js';
@@ -203,6 +204,109 @@ test('portable Cloud pack stages Twin helpers before validation and preserves Sl
   assert.equal(existsSync(path.join(task, 'environment/.edd-kit/environment/standin.py')), false);
   writeFileSync(path.join(task, 'environment/standins/slack.json'), '{}');
   assert.throws(() => cloudMain(args), { code: 'twin_seed_mismatch' });
+});
+
+function originalTask(t) {
+  const { repo, task, relative } = project(t);
+  const configured = configureTwinTask(repo, relative, { services: [{ id: 'slack' }] }, {
+    catalog: cloud(), catalogAdapter: { ...catalogAdapter, catalogBindingDigest }, hostedAdapter, write: true,
+  });
+  assert.equal(configured.status, 'configured');
+  const config = JSON.parse(readFileSync(mockSource('slack'), 'utf8'));
+  const compose = parse(composeText([{ name: 'slack', config, url: config.url_env, token: config.token_env }], standinImage, true, false, undefined, { intervals: false }));
+  const { main, slack } = compose.services;
+  main.build.dockerfile = 'Dockerfile';
+  main.environment.EXAMPLE_LEDGER = '/evidence/actions.jsonl';
+  main.volumes = ['evidence:/evidence'];
+  slack.volumes = ['evidence:/evidence'];
+  slack.command.splice(-4, 4, '--ledger', '/evidence/slack.jsonl', '--state', '/evidence/slack.state.json');
+  const write = (dir, file, text) => writeFileSync(path.join(dir, file), text);
+  const dockerfile = 'FROM python:3.12-slim\nWORKDIR /app\nCOPY app.py ./app.py\nENTRYPOINT ["python3","app.py"]\n';
+  write(repo, 'Dockerfile', dockerfile);
+  write(repo, 'app.py', 'raise AssertionError("do not execute project code locally")\n');
+  write(repo, 'unrelated.md', 'not a build input');
+  write(task, 'instruction.md', '{"a":1}\n{"a":2}\n');
+  write(task, 'tests/checks.json', '{"journey_case":{"input_bindings":[]}}');
+  mkdirSync(path.join(task, 'environment/standins'));
+  write(task, 'environment/standins/slack.json', '{}');
+  const save = () => write(task, 'environment/docker-compose.yaml', stringify(compose));
+  save();
+  const pack = (...extra) => {
+    const result = cloudMain(['pack', '--repo', repo, '--mode', 'eval', '--task', relative, '--twin-sidecar', ...extra]);
+    t.after(() => rmSync(result.state, { recursive: true, force: true }));
+    return result;
+  };
+  return { repo, task, pack, save, compose, dockerfile };
+}
+
+test('an original Harbor CLI builds from its root Dockerfile with no extra kit or host map', (t) => {
+  const { repo, task, pack, dockerfile } = originalTask(t);
+  const compose = readFileSync(path.join(task, 'environment/docker-compose.yaml'), 'utf8');
+  const result = pack();
+  assert.equal(result.upload_authorized, false);
+  assert.equal(result.kit, 'generated');
+  assert.deepEqual(result.launch, { agent: 'genesis_runtime:RuntimeAgent', source: 'Dockerfile', cwd: '/app' });
+  assert.ok(result.adaptations.includes('service_receipts'));
+  const archive = JSON.parse(execFileSync('python3', ['-c', `
+import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as pack:
+    print(json.dumps({n:pack.extractfile(n).read().decode() for n in pack.getnames()
+        if n in ['options.json','kit/genesis_runtime.py','task/environment/docker-compose.yaml','task/instruction.md','task/tests/checks.json','task/tests/check.sh']
+        or n.startswith('task/environment/.edd-source/')}))`, path.join(result.state, 'input.tgz')], { encoding: 'utf8' }));
+  const options = JSON.parse(archive['options.json']);
+  assert.ok(!Object.hasOwn(options, 'input_bindings'));
+  assert.deepEqual(options.services, { slack: '127.0.0.2' });
+  assert.match(archive['kit/genesis_runtime.py'], /"start":\["python3","app.py"\]/);
+  const main = parse(archive['task/environment/docker-compose.yaml']).services.main;
+  assert.deepEqual(main.volumes, ['./.edd-receipts:/evidence/services:ro', './.edd-bus:/opt/edd-bus:ro']);
+  const source = 'task/environment/.edd-source/';
+  const recipe = archive[source + main.build.dockerfile];
+  assert.ok(recipe.startsWith(dockerfile));
+  assert.match(recipe, /ENTRYPOINT \[\]/);
+  assert.match(recipe, /"65534".*"0600".*"\/evidence\/actions.jsonl"/);
+  assert.ok(archive[source + 'app.py']);
+  assert.ok(!Object.keys(archive).some(name => name.startsWith(source + 'evals/') || name.endsWith('unrelated.md')));
+  for (const file of ['instruction.md', 'tests/checks.json', 'tests/check.sh']) {
+    assert.equal(archive['task/' + file], readFileSync(path.join(task, file), 'utf8'));
+  }
+  assert.equal(readFileSync(path.join(task, 'environment/docker-compose.yaml'), 'utf8'), compose);
+  assert.equal(readFileSync(path.join(repo, 'Dockerfile'), 'utf8'), dockerfile);
+  assert.ok(!existsSync(path.join(task, 'environment/.edd-kit')));
+  assert.equal(pack().input_sha256, result.input_sha256);
+  const kit = '.genesis/edd/harness';
+  writeFileSync(path.join(repo, kit, 'genesis_runtime.py'), '# existing adapter');
+  writeFileSync(path.join(repo, kit, 'environment/record.py'), '# existing recorder');
+  const supplied = pack('--kit', kit, '--agent', 'genesis_runtime:RuntimeAgent');
+  assert.equal(supplied.kit, kit);
+  assert.equal(supplied.launch, undefined);
+});
+
+test('legacy compatibility does not accept ambiguous launches, malformed bindings or weakened isolation', (t) => {
+  const { repo, task, pack, compose, save, dockerfile } = originalTask(t);
+  const checks = path.join(task, 'tests/checks.json');
+  for (const value of [null, false, {}, 'bad', [null], [[]]]) {
+    writeFileSync(checks, JSON.stringify({ journey_case: { input_bindings: value } }));
+    assert.throws(() => pack(), { code: 'input_binding_invalid' });
+  }
+  writeFileSync(checks, '{}');
+  writeFileSync(path.join(repo, 'Dockerfile'), dockerfile + 'CMD ["ambiguous"]\n');
+  assert.throws(() => pack(), { code: 'twin_kit_required', message: /--kit DIR.*--agent/ });
+  writeFileSync(path.join(repo, 'Dockerfile'), dockerfile);
+  const embedded = path.join(task, 'environment/.edd-kit');
+  mkdirSync(embedded);
+  assert.throws(() => pack(), { code: 'twin_kit_required' });
+  rmSync(embedded, { recursive: true });
+  compose.services.main.privileged = true;
+  save();
+  assert.throws(() => pack(), /rejected the Compose/);
+  delete compose.services.main.privileged;
+  compose.services.main.environment.EXAMPLE_LEDGER = '/evidence/services/other.jsonl';
+  save();
+  assert.throws(() => pack(), { code: 'twin_ledger_invalid' });
+  compose.services.slack.command[1] = 'other.py';
+  compose.services.slack.command.pop();
+  save();
+  assert.throws(() => pack(), { code: 'twin_evidence_layout_invalid' });
 });
 
 test('Twin-only does not follow linked task parents or requests', async (t) => {

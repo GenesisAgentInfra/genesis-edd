@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -35,6 +35,43 @@ test('an unbound chat and standalone question are untouched; a development bindi
   assert.match(result.reason, /exact failed call/);
   assert.deepEqual(await h.hook('Stop', { session_id: 'another-session' }, unexpected), {});
   assert.deepEqual(await h.hook('Stop', { turn_id: 'another-prompt' }, unexpected), {});
+});
+
+test('fresh prompt hook and route CLI agree without a project, stored prompts or an automatic binding', (t) => {
+  const { cwd, home, input } = host(t);
+  const env = { ...process.env, GENESIS_EDD_SKIP_MAP: '1', GENESIS_EDD_SESSION_HOME: home };
+  for (const [prompt, entry] of [
+    ['请修复这个缺陷并提供回归验证结果', 'agent-spec'],
+    ['请评估现有程序的表现，只看结果，先不改代码', 'evaluate-only'],
+    ['请帮我的测试补齐缺少的服务，保留判断标准', 'twin-only'],
+  ]) {
+    const request = prompt + ' PRIVATE_REQUEST';
+    const route = spawnSync(process.execPath, [path.join(ROOT, 'bin/genesis-edd.js'), 'workflow', 'route', '--stdin'],
+      { cwd, env, encoding: 'utf8', input: request });
+    assert.equal(route.status, 0, route.stderr);
+    assert.equal(JSON.parse(route.stdout).entry_skill, entry);
+    const hook = spawnSync(process.execPath, [path.join(ROOT, 'hooks/continuation.mjs')], {
+      cwd, env, encoding: 'utf8', input: JSON.stringify({ ...input, hook_event_name: 'UserPromptSubmit', prompt: request }),
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    const context = JSON.parse(hook.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(context.includes(JSON.stringify(path.join(ROOT, 'skills', entry, 'SKILL.md'))), context);
+    assert.match(context, /Routing grants no/);
+    if (entry !== 'agent-spec') assert.doesNotMatch(context, /workflow follow/);
+    const session = readSession(input.session_id, { home });
+    assert.equal(session.active, false);
+    assert.doesNotMatch(route.stdout + hook.stdout + JSON.stringify(session), /PRIVATE_REQUEST/);
+    assert.deepEqual(readdirSync(cwd), ['state']);
+  }
+});
+
+test('unrelated prompts stay quiet and conflicting requests never suggest binding a development task', async (t) => {
+  const h = host(t);
+  assert.deepEqual(await h.hook('UserPromptSubmit', { prompt: '先不要用 Evaluate-only。' }), {});
+  const result = await h.hook('UserPromptSubmit', { prompt: 'Evaluate-only or Twin-only?' });
+  assert.match(result.hookSpecificOutput.additionalContext, /conflicting scope/);
+  assert.doesNotMatch(result.hookSpecificOutput.additionalContext, /workflow follow/);
+  assert.equal(readSession(h.input.session_id, { home: h.home }).active, false);
 });
 
 test('user prompts, interruptions, workspace switches and ended sessions cannot inherit a stale active task', async (t) => {
