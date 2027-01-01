@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import { hostedCompatibility, hostedCall, stageInstaBox } from '../src/instabox.js';
+import { cloudAccess, hostedCompatibility, hostedCall, stageInstaBox } from '../src/instabox.js';
 import { mockCatalog, runtimeStandins, standinImage } from '../src/mock-catalog.js';
 import { runTools } from '../src/run.js';
 
@@ -93,6 +94,34 @@ test('a hosted run requires a Genesis ticket and HTTPS, never a provider account
   const tools = runTools('instabox');
   assert.deepEqual(tools.gaps, []);
   assert.equal(tools.docker, null);
+});
+
+test('local Cloud access exposes only known status and timing, even if the client returns private or malformed data', (t) => {
+  const spawn = childProcess.spawnSync;
+  const reply = { status: 'authenticated', url: 'https://private.invalid', login: 'PRIVATE_ACCOUNT', ticket: 'PRIVATE_TICKET' };
+  let result = { status: 0, stdout: JSON.stringify(reply) };
+  const mock = t.mock.method(childProcess, 'spawnSync', (program, args, options) =>
+    args.at(-1) === '--cloud-status' ? result : spawn(program, args, options));
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  assert.deepEqual(cloudAccess(), { status: 'authenticated' });
+  result.stdout = JSON.stringify({ ...reply, expires_at: 1234567890 });
+  const expired = cloudAccess();
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.remaining_seconds, 0);
+  assert.doesNotMatch(JSON.stringify(expired), /PRIVATE|private\.invalid/);
+  for (result of [
+    { status: 0, stdout: 'PRIVATE_ERROR' },
+    { status: 1, stdout: JSON.stringify(reply), stderr: 'PRIVATE_ERROR' },
+    { status: 0, stdout: JSON.stringify({ ...reply, status: 'PRIVATE_STATUS' }) },
+    { status: 0, stdout: JSON.stringify({ ...reply, url: 'https://PRIVATE@private.invalid' }) },
+  ]) {
+    const access = cloudAccess();
+    assert.equal(access.status, 'unavailable');
+    assert.match(access.message, /edd cloud status/);
+    assert.doesNotMatch(JSON.stringify(access), /PRIVATE|private\.invalid/);
+    assert.equal(runTools('instabox').gaps[0].code, 'runner_access_missing');
+  }
 });
 
 test('generated stand-ins become loopback providers with separate evidence in one sealed main', (t) => {

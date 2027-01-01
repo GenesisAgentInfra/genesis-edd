@@ -35,6 +35,8 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
         if saved.with_suffix('.lost').exists():
             saved.with_suffix('.lost').unlink()
             raise TimeoutError()
+        if route.endswith('/result') and saved.exists() and (mode == 'lost-result' or mode == 'lost-second' and attempt == 2):
+            raise TimeoutError()
         if saved.exists() and (mode != 'application-model' or handed_off or not attempt):
             return saved.with_suffix('.tgz').read_bytes() if route.endswith('/result') else json.loads(saved.read_text())
     if route == client.RECOVERY:
@@ -143,7 +145,7 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
             vm['proof'] = proof
         data, status = artifact(seal(vm, files), files)
         status.update(identity)
-        if proof is None:
+        if proof is None or mode == 'lost-second' or mode == 'lost-result' and proof.get('fixture') == 'review-c1':
             assert 'checkpoint' not in cfg
             saved = receipt.with_name(job)
             if os.environ.get('PACKAGE_TEST_BREAK') == 'provision':

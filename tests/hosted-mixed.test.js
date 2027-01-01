@@ -7,7 +7,8 @@ import test from 'node:test';
 import { parse, stringify } from 'yaml';
 import { composeText } from '../src/compose.js';
 import { stageDaytonaTask } from '../src/daytona.js';
-import { hostedCompatibility, stageInstaBox } from '../src/instabox.js';
+import { hostedCall, hostedCompatibility, hostedInputDigest, stageInstaBox } from '../src/instabox.js';
+import { reviewBindings, uploadPackage } from '../src/run-upload.js';
 import { mockSource, standinImage } from '../src/mock-catalog.js';
 import { hostedBaselineBindings, stageHostedEval } from '../src/hosted-eval.js';
 import { localCatalog } from '../src/catalog.js';
@@ -247,6 +248,27 @@ test('formal hosted eval binds only official services and stops on stale catalog
   const third = portable(t, ['slack', 'queue']);
   live.services.slack = { ...slack, service_version: 'revised' };
   assert.throws(() => stageHostedEval(third.task, { ...options, baseline }), { code: 'binding_mismatch' });
+});
+
+test('a reviewed Twin inventory uses local bindings, cannot submit and matches the archive after live validation', t => {
+  const first = portable(t, ['slack', 'queue']);
+  const second = portable(t, ['slack', 'queue']);
+  const slack = versionedService({ ...localCatalog(first.kit).services.slack, kind: 'twin' });
+  const runtime = { services: [{ ...slack, id: 'slack' }] };
+  const preview = stageHostedEval(first.task, { previewBindings: ids => reviewBindings(ids, runtime, () => assert.fail('read proofs')),
+    catalog: () => assert.fail('queried Cloud during preview') });
+  const item = { id: 'portable', directory: first.task, ...preview };
+  const options = { harness: first.kit, cloud: preview.cloud, agent: 'synthetic:Agent', attempts: 1, desktop: true };
+  assert.throws(() => hostedCall(item, 'target', 'logs', options, 1), { code: 'upload_not_authorized' });
+  const plan = uploadPackage(item, options, 1, false);
+  assert.deepEqual(plan.custom, ['queue']);
+  assert.ok(plan.files.adapter.includes('kit/desktop_recorder.py'));
+  assert.ok(plan.files.kit.includes('task/environment/.edd-kit/standins/slack.json'));
+  const catalog = () => ({ version: 1, status: 'available', services: { slack } });
+  const staged = stageHostedEval(second.task, { catalog, uploadAuthorized: true });
+  assert.equal(hostedInputDigest({ ...item, directory: second.task, ...staged }, { ...options, cloud: staged.cloud, harness: second.kit }, 1), plan.input_sha256);
+  const proof = { probe: { ok: true, cloud_attempts: [{ service_bindings: staged.cloud.service_bindings }] } };
+  assert.deepEqual(reviewBindings(['slack'], undefined, () => proof), plan.service_bindings);
 });
 
 test('sealed synthetic runtime dependencies do not become Twin bindings, fixture ledgers or paid model access', (t) => {

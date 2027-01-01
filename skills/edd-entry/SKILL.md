@@ -71,8 +71,11 @@ A change remembers Cloud (`cloud` or `instabox`) or local Docker, not consent.
 `workflow status` and `workflow check` only preview `--env`. For Cloud `run verify`
 and `eval check`, review the payload and get permission before adding
 `--authorize-upload` each time. For `eval check` preview the entire batch with `--plan-upload` and obtain one decision for its exact plan, not one per case. Inherited Cloud `run start` needs the same flag;
-explicit `run start --env instabox` itself authorizes one upload. Never turn a
-status suggestion into permission. Do not retry locally on Cloud failure.
+explicit `run start --env instabox` itself authorizes one upload unless
+`--plan-upload` is present. For a reviewed Cloud Eval, preview the exact
+run arguments with `--plan-upload`. After separate approval replace that flag
+with `--approved-plan <plan.digest> --authorize-upload` using the full digest.
+Never turn a status suggestion into permission. Do not retry locally on Cloud failure.
 
 When the selected Cloud workflow supports Verify, Check and Eval, follow the
 mode named by its current status. Verify and Check do not count as an Eval.

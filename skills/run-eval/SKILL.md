@@ -58,6 +58,18 @@ to diagnose a mismatch. Retain the original trial evidence and verdict.
 
 Only when this change has no selected environment, offer **Run locally (Docker)** and **Run in the cloud (InstaBox)** in the user's language. Use the host's choice control when available, or ask in chat, and wait for the answer. Reuse an explicit selection already made for this change. An explicit project-level or conversation-level Cloud-only instruction is a selection: use `--env instabox` for every mock-backed EDD run and never offer Docker as an equivalent. If Cloud is unavailable or blocked, stop and report the Cloud blocker. Credentials, a running Docker daemon, a previous unrelated run or a generic “go ahead” do not select a backend. If Cloud sign-in is missing, show `edd cloud login` as the next step; do not switch to local automatically.
 
+For a sealed Cloud baseline, head or trial, first add `--plan-upload` to
+the intended `edd run start <change> --env cloud` command. Include the
+actual package selection, attempts, jobs, timeout, expectations and any known
+model route. Review [the upload inventory](references/runs.md#review-a-cloud-upload)
+and summarize the data, skipped cases and limits. Check `cloud_access` and
+explain that quota is unchecked. This preview writes no run and uploads nothing.
+After approval for that scope, replace only `--plan-upload` with
+`--approved-plan <plan.digest> --authorize-upload`. Use the full digest
+yourself. If the scope or files change, preview again. A Check or Verify
+approval does not cover an Eval. Private browsers and `--model-config prompt`
+have separate interactive approval flows.
+
 If the app needs a model, use the [model access handoff](references/runs.md#model-access).
 Confirm the provider, exact trusted API root, model, data transfer and scope of
 possible charges. Prefer **baseline only** (show cases and attempts per case),
@@ -76,7 +88,7 @@ The provider owns the key. Never send a user to a different provider for one.
 See [compatible endpoints](references/runs.md#compatible-model-endpoints).
 
 For one-run access with an already selected destination, **start and follow the run yourself** with
-`--env cloud --authorize-upload --model-provider openai|anthropic --model-source prompt`
+`--env cloud --approved-plan <plan.digest> --authorize-upload --model-provider openai|anthropic --model-source prompt`
 and the user's own `--approved-by` and `--ref` after approval. The user enters
 the key once in the local masked dialog. Do not ask them to export variables,
 paste commands in PowerShell or send secrets in chat. If unavailable or
@@ -97,7 +109,8 @@ or a used launch require checking the ledger first. Follow the normal run
 records yourself. Do not request terminal output or duplicate the start.
 Windows redirected CLI JSON escapes Unicode for PowerShell 5.1.
 
-A saved choice is not consent to execute. With fresh approval, use `run start --authorize-upload` for inherited Cloud or `run start --env docker` for local execution. Start the requested run unless an existing host task for it is pending. After an interruption,
+A saved choice grants no upload permission. Inherited Cloud uses the same
+preview and approval flags. Use `run start --env docker` for approved local execution. Start the requested run unless an existing host task for it is pending. After an interruption,
 inspect that task before starting another run; read a finished result instead
 of repeating it. Use the installed skill directory given at invocation.
 For a trial the user selected to run locally:
@@ -106,9 +119,10 @@ For a trial the user selected to run locally:
 node "<absolute skill directory>/scripts/run.mjs" run start <change> --trial --result --env docker --repo .
 ```
 
-Explicit `run start --env instabox` itself authorizes that upload. Never add
-it just because status reports Cloud. Status `--env` is a read-only preview;
-comparisons and retries inherit the target but require their own approval. The hosted
+For compatibility, explicit `run start --env instabox` without either plan
+flag still authorizes one upload. Never use it as a preview.
+Status `--env` only previews the backend.
+Comparisons and retries inherit the target but require their own approval. The hosted
 runner receives the selected task, its Python adapter and portable build
 inputs. It provisions one isolated VM per attempt and collects the actual
 service records before grading. Use [hosted setup](references/runs.md#instabox)

@@ -65,9 +65,11 @@ edd run verify <change> --proposal FILE --env instabox --authorize-upload
 `prepare --proposal` always previews, even without `--dry-run`. Use the Verify example only with approval for this upload, or replace both Cloud flags with `--env docker` for an explicitly local run. Verify executes
 in the selected environment and promotes the launch files only on success. Keep FILE for freshness checks. On a generated kit change use
 `--refresh` instead of `--harness` for preview and include `--refresh` on verify.
-Use `feedback.stage` for technical repair; preserve the synthetic request and
-checks. Only retry when `feedback.retry` permits it (three attempts including
-the first on the same candidate and Spec). This is not the implementation loop.
+Use `feedback.stage` for technical repair and preserve the synthetic request and
+checks. `feedback.retry` controls whether the agent may **change the proposal**.
+The budget is three started attempts for the same candidate and Spec.
+If `feedback.started` is false, `attempt` is null and `remaining` reflects
+the existing execution history.
 
 ## Python and Dockerfile artifacts
 
@@ -282,6 +284,15 @@ path, not A's source. Do not make B wait for A.
 
 Use a Git worktree. Reuse the environment selected for this change or ask once.
 For Cloud review the files and request, and obtain permission for this upload.
+Before asking for approval, preview either `--input` or `--proposal` with
+`--env cloud --plan-upload`. The local `cloud_access` check reports the
+session status and, when known, `expires_at` (Unix seconds) and
+`remaining_seconds`. You can review the plan while signed out. For a
+missing or expired session run `edd cloud login` locally. With unchanged
+inputs, keep the same digest and replace `--plan-upload` with
+`--approved-plan <plan.digest> --authorize-upload` after fresh approval.
+Execution checks access again. A login block with `submitted: false`
+leaves the previous verification receipt intact. No Cloud job was started.
 For local execution replace `--env instabox --authorize-upload` below with
 `--env docker`; only the local path needs Docker and Harbor 0.27.0 installed.
 Put one safe, synthetic JSON request (at most
@@ -351,8 +362,17 @@ edd run verify <change> --repo <app> --env cloud --proposal <proposal.json> \
 ```
 
 Review the synthetic request and records locally. The preview lists application
-files, services, collection counts, sizes and digests. It does not upload files
-or consume an attempt. After approval, repeat the command replacing
+files, services, collection counts, sizes and digests. `plan.application_files`
+lists the source files. `build_context.generated_files` lists the generated
+Dockerfile and ignore file with their sizes and digests. The source and generated
+bytes together equal `plan.inputs.bytes.application`. For any Verify preview,
+`inventory.files` lists the staged relative paths, modes, sizes and hashes
+that make up `plan.inputs.digest`. Its application, kit and task entries
+sum to the corresponding `plan.inputs.bytes` groups. The separate
+`inventory.adapter` describes the runtime adapter bound by `plan.harness_digest`.
+These are portable inputs before Cloud Compose changes and compression.
+The preview uploads
+nothing and uses no attempt. After approval, repeat the command replacing
 `--plan-upload` with `--approved-plan <plan.digest> --authorize-upload`.
 For a previously prepared runtime replace `--proposal <proposal.json>` with
 `--input <request.json>`. For approved local execution use `--env docker`

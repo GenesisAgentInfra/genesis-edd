@@ -59,7 +59,8 @@ next is the caller's choice. Decisions that are the user's take --by NAME and
 --ref REF, which record who decided and where they said so.
 
 Cloud runner for a reviewed portable Harbor task
-  cloud login [--url HTTPS_ORIGIN] | cloud status | cloud logout
+  cloud login [--url HTTPS_ORIGIN] | cloud status [--repo DIR] | cloud logout
+      Status is account-wide. An optional project path never selects credentials.
   cloud pack --mode verify|check|eval --task DIR [--kit DIR] [--request FILE] [--twin-sidecar] [--agent NAME] [--model NAME]
       Pack offline and show the input SHA-256 and private state directory.
       --kit is required unless --twin-sidecar can derive a recorder-backed
@@ -215,6 +216,8 @@ Eval packages
       List project and shipped service capabilities. --cloud reads the authenticated runner catalog.
   eval design NAME [--draft] [--case-file FILE [--write]]
       Read the offline brief or check one journey design. --write saves design.json without granting access.
+      Review scenario_scope for the total and the branches a journey would exclude.
+      Use independent_command when offered to build one package per example.
   replay capture --approved (--input FILE | --origin HTTPS_ORIGIN --path TARGET ...) [--cache DIR]
   replay find --origin HTTPS_ORIGIN [--path TARGET ...] [--cache DIR]
   replay fetch --origin HTTPS_ORIGIN --digest SHA256 [--cache DIR]
@@ -235,6 +238,8 @@ Eval packages
       Writes one Harbor task package per scenario that has none, under
       .genesis/edd/NAME/evals/, with one gating check per THEN or AND line and
       a sealed docker-compose.yaml. It never rewrites an existing package.
+      Single-scenario packages use checks.json 1.1. Read package_format before
+      writing checks. Use the Spec evidence fields in the verifier.
       --trace-input PATH prepares a Python verifier for a caller-supplied,
       read-only JSON file at that absolute container path. Implement tests/assess.py.
       --journey writes instead one package for the user's whole goal,
@@ -285,6 +290,8 @@ Eval packages
       its checks under unsatisfied or waiting, package_unsatisfied and
       other_parts_with_problems; it exits 1 when that part is not ok.
   eval plan NAME [--group-size N]
+      For 1.1 packages, consult Task.md and packages[].evidence_map to find
+      the Spec's evidence sources and marked reply fields for each check.
       Uses the prepared services and bindings. For a legacy kit, copies
       missing stand-in configs named by the Spec's EVIDENCE into standins/
       (kit_copied; one the library lacks too is kit_missing). Unless a service is
@@ -304,6 +311,8 @@ Eval packages
                   [--yes | --allow-env NAME[,NAME]] [--full]
       Preview one Cloud batch with --plan-upload (no upload). After approval add
       --approved-plan SHA256 and --authorize-upload instead of --plan-upload.
+      Check cloud_access for local login status. The cost summary gives job
+      limits, waves and repeated input bytes before compression.
       Optional --seed-repairs 1..3 allows reviewed synthetic seed-only repairs for one hour.
       Preview and execute a revision with --repair-of ORIGINAL_SHA256.
       Preview recovers saved requests automatically. For legacy inputs only,
@@ -408,7 +417,8 @@ Runs
       and its prepared mocks before authoring. No business verdict. Deferral runs nothing.
       With --input or --proposal, optionally add --probe-seeds FILE under .genesis/
       containing {"SERVICE":{"collections":{"COLLECTION":[...]}}}.
-      Preview a Cloud probe with --plan-upload. For seeded uploads include
+      Preview the portable file inventory and adapter with --plan-upload.
+      For seeded uploads include
       --approved-plan SHA256 from that preview with fresh --authorize-upload.
       Cloud requires fresh --authorize-upload. --allow-env is local only.
   run prepare-launch NAME --model-provider openai|anthropic [--baseline --expect FILE]
@@ -416,7 +426,8 @@ Runs
       Prepare a one-shot local review for a full Cloud model run. No key or upload.
   run launch ID
       Review interactively, authorize once, then enter the key in the masked dialog.
-  run start NAME [--env docker|instabox|cloud|daytona] [--authorize-upload]
+  run start NAME [--env docker|instabox|cloud|daytona]
+                 [--plan-upload | --authorize-upload [--approved-plan SHA256]]
                  [--model-provider openai|anthropic --model-source prompt|environment|keychain|shared-keychain]
                  [--model-config prompt --model-env base=VAR,key=VAR,model=VAR[,mode=VAR]]
                  [--model-base-url HTTPS_API_ROOT] [--model-env base=VAR,key=VAR[,mode=VAR][,model=VAR] --model-name NAME] [--browser-origin HTTPS_ORIGIN] [--baseline [--unavailable REASON] [--expect FILE]] [--trial]
@@ -426,9 +437,13 @@ Runs
                  [--retry-after RUN] [--approved-by NAME --ref REF] [--all-packages] [--jobs N] [--result]
       --result also returns the observed gating verdict, check evidence and
       each attempt's raw Harbor result path and verifier reward for every case run.
+      Preview a sealed Cloud run with --plan-upload. Review the archive paths,
+      byte counts, attempts, jobs and timeout. No uploads or run records.
+      After approval replace that flag with --approved-plan SHA256 and
+      --authorize-upload. Keep the other run flags. Quota is not checked.
       Reuse the change selection or choose --env docker for local execution.
       With no selection a real run offers both choices and exits 2. Explicit
-      --env instabox authorizes this upload to the Genesis runner. Inherited
+      --env instabox still authorizes an upload without plan flags. Inherited
       Cloud execution requires \`edd cloud login\` and --authorize-upload. Never falls back to Docker.
       For model use, approve cases, attempts and possible charges; no USD
       estimate is required. Optional --max-cost stops later Loop work on
@@ -436,7 +451,7 @@ Runs
       --env daytona uploads the selected
       task and its build inputs to a fresh Daytona sandbox and requires
       harbor[daytona] and Daytona credentials. --affected needs local Docker.
-      Each invocation writes one record
+      Each run writes one record
       under runs/, listed in runs/index.jsonl before Harbor starts and after
       it ends. A run whose folder or run.json is gone counts as a failure of
       its gating checks on its code. --baseline records the code before a
@@ -722,6 +737,7 @@ const OPTIONS = {
       'probe-seeds': { type: 'string' }, 'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' } },
     start: {
       env: { type: 'string' }, 'authorize-upload': { type: 'boolean' }, 'browser-origin': { type: 'string' },
+      'plan-upload': { type: 'boolean' }, 'approved-plan': { type: 'string' },
       'model-provider': { type: 'string' }, 'model-source': { type: 'string' }, 'model-config': { type: 'string' },
       'model-base-url': { type: 'string' }, 'model-env': { type: 'string' }, 'model-name': { type: 'string' },
       baseline: { type: 'boolean' }, unavailable: { type: 'string' }, expect: { type: 'string' }, 'at-start': { type: 'boolean' }, trial: { type: 'boolean' },
@@ -858,10 +874,14 @@ function nextRun(repo, name, includeCommand = false) {
 }
 
 function executionOptions(repo, name, values, start = false) {
-  const env = start && values.env === 'daytona' ? values.env : changeEnvironment(repo, name, values.env);
+  const planned = start && (values['plan-upload'] || values['approved-plan'] !== undefined);
+  const env = start && values.env === 'daytona' ? values.env : changeEnvironment(repo, name, values.env) ?? (planned ? 'instabox' : undefined);
+  if (planned && (values['plan-upload'] || !values['authorize-upload'] || env !== 'instabox')) {
+    return { env, authorizeUpload: values['authorize-upload'] };
+  }
   // Only the original explicit run start spelling grants one upload. Neither
   // the saved preference, --yes nor a previous approval can grant another.
-  const authorizeUpload = values['authorize-upload'] === true || (start && values.env === 'instabox');
+  const authorizeUpload = values['authorize-upload'] === true || (start && !planned && values.env === 'instabox');
   if (authorizeUpload && env !== 'instabox') throw new Error('--authorize-upload requires a Cloud environment.');
   if (values.env !== undefined && env !== 'daytona') selectEnvironment(repo, name, env);
   if (env === 'instabox' && !authorizeUpload) {
@@ -919,6 +939,7 @@ export function main(given) {
     : given[0]?.startsWith('--repo=') ? [...given.slice(1), given[0]] : given;
   const result = dispatch(argv);
   const [command] = argv;
+  if (command === 'run' && argv[1] === 'start' && result?.status === 'preview') return result;
   if (command === 'workflow' && argv[1] === 'route') return result;
   if (command === 'run' && argv[1] === 'launch') return result; // asynchronous local confirmation
   if (['map', 'init', 'prepare', 'inspect', 'catalog', 'intake', '--version'].includes(command)
@@ -1280,10 +1301,11 @@ function dispatch(argv) {
       process.exitCode = 2;
       return { execution_status: 'awaiting_environment', ...runEnvironmentChoice(argv) };
     }
-    const { 'model-provider': modelProvider, 'model-source': modelSource, 'model-config': modelConfig, 'model-base-url': modelBaseUrl, 'model-env': modelEnv, 'model-name': modelName, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages, ...rest } = values;
+    const { 'model-provider': modelProvider, 'model-source': modelSource, 'model-config': modelConfig, 'model-base-url': modelBaseUrl, 'model-env': modelEnv, 'model-name': modelName, 'browser-origin': browserOrigin, 'at-start': atStart, 'allow-env': allowEnv, 'without-env': withoutEnv, 'approved-by': approvedBy, 'retry-after': retryAfter, 'all-packages': allPackages,
+      'plan-upload': planUpload, 'approved-plan': approvedPlan, ...rest } = values;
     delete rest['authorize-upload'];
     const result = startRun(repo, name, { ...rest, ...execution, modelProvider, modelSource, modelConfig, modelBaseUrl, modelEnv, modelName, browserOrigin, timeout, attempts: number(values.attempts), jobs: number(values.jobs), atStart: atStart === true, trial: values.trial === true,
-      approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
+      planUpload, approvedPlan, approvedBy, retryAfter, ref: values.ref, allowEnv, withoutEnv, allPackages: allPackages === true });
     if (!['completed', 'not_run'].includes(result.execution_status)) process.exitCode = 1;
     return result;
   }

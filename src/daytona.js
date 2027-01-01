@@ -23,18 +23,26 @@ function copyTree(from, to) {
   } });
 }
 
-function copyContext(tree, destination, builds, files) {
+function copyContext(tree, destination, builds, files, selectFiles, reviewSource) {
   const dockerfiles = builds.map((build) => build.dockerfile_inline == null ? build.dockerfile ?? 'Dockerfile' : null);
   const ignoreFiles = dockerfiles.map((file) => {
     if (file && privatePath(file)) throw new Error(`Refusing private build input: ${file}`);
     const specific = file && localPath(tree, file + '.dockerignore');
     return specific && existsSync(specific) ? specific : localPath(tree, '.dockerignore');
   });
-  const filters = [...new Set(ignoreFiles)].map((file) => dockerignore().add(existsSync(file) ? readFileSync(file, 'utf8') : ''));
-  stageApplication(tree, destination, filters, files);
-  // Docker reads these even when the build excludes their parent directory.
-  for (const file of dockerfiles) if (file) copyInput(tree, destination, file);
-  for (const file of ignoreFiles) if (existsSync(file)) copyInput(tree, destination, path.relative(tree, file));
+  const rules = [...new Set(ignoreFiles)].map(file => [file, existsSync(file) ? readFileSync(file, 'utf8') : null]);
+  const copy = () => {
+    const inputs = files ?? sourceFiles(tree);
+    const filters = rules.map(([, text]) => dockerignore().add(text ?? ''));
+    stageApplication(tree, destination, filters, selectFiles ? selectFiles(tree, builds, inputs) : inputs);
+    // Docker reads these even when the build excludes their parent directory.
+    for (const file of dockerfiles) if (file) copyInput(tree, destination, file);
+    for (const file of ignoreFiles) if (existsSync(file)) copyInput(tree, destination, path.relative(tree, file));
+  };
+  // Check's read-only inventory can take one snapshot per build context.
+  // Selected files, reconstructed trees and every execution still copy in full.
+  if (reviewSource && !files && !selectFiles) reviewSource(JSON.stringify([tree, dockerfiles, rules]), destination, copy);
+  else copy();
 }
 
 function copyInput(tree, destination, file) {
@@ -63,7 +71,7 @@ function sourceFiles(tree) {
   return list.stdout.split('\0').filter(Boolean);
 }
 
-export function stageDaytonaTask(item, { scratch, tree, harness, files, selectFiles }) {
+export function stageDaytonaTask(item, { scratch, tree, harness, files, selectFiles, reviewSource }) {
   const task = localPath(path.resolve(scratch), item.id);
   copyTree(item.directory, task);
   const environment = path.join(task, 'environment');
@@ -81,8 +89,7 @@ export function stageDaytonaTask(item, { scratch, tree, harness, files, selectFi
     if (!builds.length) throw new Error('The hosted task needs a project-root Compose build context for GENESIS_EDD_REPO.');
     const destination = path.join(environment, SOURCE);
     mkdirSync(destination);
-    const inputs = files ?? sourceFiles(tree);
-    copyContext(tree, destination, builds, selectFiles ? selectFiles(tree, builds, inputs) : inputs);
+    copyContext(tree, destination, builds, files, selectFiles, reviewSource);
   }
   if (portable.includes(KIT)) {
     const destination = path.join(environment, KIT);

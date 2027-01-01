@@ -134,6 +134,44 @@ class CrossTests(unittest.TestCase):
                 self.assertEqual(server.validate_vm_artifact(data, job), vm)
                 self.assertEqual(client.cloud_result(data, outer, identity, proof), vm)
 
+    def test_manual_reply_survives_verifier_vm_archive_and_client_receive(self):
+        verifier = load('cross_reply_checks', ROOT/'skills/write-eval/assets/checks.py')
+        vm = load('cross_vm_packer', CLOUD/'runner/vm/vm.py')
+        evidence, logs = self.root/'evidence', self.root/'logs'
+        folder = Path('harbor/trial/verifier')
+        (evidence/'replies').mkdir(parents=True)
+        (logs/folder).mkdir(parents=True)
+        for index in (1, 2):
+            reply = dict(stdin='private-input', stderr='private-diagnostic', exit_status=0,
+                         stdout=json.dumps(dict(id=index, items=[dict(qty=3, note='private-note')])))
+            (evidence/'replies'/f'{index:04d}.json').write_text(json.dumps(reply))
+        manual = dict(check='m1', then='Show the confirmed order', reason='Inspect the item count',
+                      reply=dict(record=2, fields=['id', 'items.qty']))
+        checks_file = self.task/'checks.json'
+        checks_file.write_text(json.dumps(dict(checks=[], journey=[dict(manual=[manual])])))
+        self.assertEqual(verifier.main(['--checks', str(checks_file), '--evidence', str(evidence),
+                                        '--rows', str(self.root/'rows'), '--out', str(logs/folder)]), 0)
+        identity = dict(job='a'*32, mode='eval', source='cloud', runtime='instabox',
+                        input_sha256=hashlib.sha256(checks_file.read_bytes()).hexdigest(), service_bindings={})
+        receipt = dict(identity, eval_count=1, runtime_ready=False, harbor_exit=0)
+        archive = self.root/'result.tgz'
+        vm.package_result(logs, archive, receipt)
+        data = archive.read_bytes()
+        job = SimpleNamespace(id=identity['job'], **identity)
+        self.assertEqual(server.validate_vm_artifact(data, job), receipt)
+        audit = dict(result_sha256=hashlib.sha256(data).hexdigest(), receipt_path='instabox.json',
+                     vm_receipt_sha256=hashlib.sha256((logs/'instabox.json').read_bytes()).hexdigest(),
+                     cleanup_verified=True, machine_deleted=True, eval_count=1, runtime_ready=False)
+        self.assertEqual(client.cloud_result(data, dict(identity, stage='complete', audit=audit), identity), receipt)
+        download = self.root/'download'
+        client.receive(data, download, 1, None)
+        body = (download/folder/'behavior.json').read_bytes()
+        self.assertEqual(body, (logs/folder/'behavior.json').read_bytes())
+        self.assertNotIn(b'private-', body)
+        selected, = json.loads(body)['manual_replies']
+        self.assertEqual((selected['record'], selected['status']), (2, 'partial'))
+        self.assertEqual(selected['observed'], {'id': 2, 'items': [{'qty': 3}]})
+
     def test_cloud_live_drift_blocks_every_mode_and_never_reserves_execution(self):
         self.catalog['services']['gitlab']['capability_sha256'] = 'f'*64
         for mode in ('verify', 'check', 'eval'):

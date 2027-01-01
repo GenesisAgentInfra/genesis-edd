@@ -106,6 +106,9 @@ export function probeInput(repo, file, kind) {
 }
 
 export function recordVerification(repo, name, result) {
+  // A local Cloud access check reports its own blocker to the caller, but
+  // cannot supersede the last probe's evidence or count as a new probe.
+  if (result.submitted === false) return result;
   saveRuntimeRecord(recordFile(repo, name), { format, ...result, at: new Date().toISOString() });
   return result;
 }

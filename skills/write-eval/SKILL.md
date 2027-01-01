@@ -112,6 +112,14 @@ the lead before authoring. On legacy kits, `eval plan` copies missing bundled
 configs; resolve `kit_missing` and `standin_image` locally. Local capabilities
 do not guarantee that a cloud service is available or equivalent.
 
+Before choosing a journey, read `scenario_scope` in `edd eval design <change>`.
+Review each excluded branch against the user's scope. For separate requests
+in a Spec without a Workflow, use the [independent packages](references/commands.md#the-commands)
+route when `independent_command` is present. Run `edd eval new <change>`
+without `--journey` before binding a shared journey. Use each package's
+`Task.md` and `evidence_map` from `eval plan` to implement its verifier in
+the 1.1 format. Skip the shared journey and 1.2 worker steps for that route.
+
 Before binding a Workflow, map each outcome to its triggering input or state. For incompatible worlds (success, refusal, failure or retry), use a [scenario set](references/commands.md#independent-workflow-scenarios) instead of one success journey. Preserve every accepted line. Do not invent a trigger for an ambiguous business requirement. Use grouped planning, not the single-journey finish launcher.
 
 For a single compatible Workflow, build one journey in its exact stage
@@ -162,6 +170,7 @@ Without `parallel start`, follow `edd workflow status <change>` after step 3: [p
 - For a multi-call journey, bind actions and prohibitions to the triggering `record`. Use `status: "any"` to include rejected attempts. Use a [chain](references/checks.md#link-events-across-invocations) to carry observed IDs, revisions and receipts across events. Check cumulative state at the required cutoff. Keep missing evidence visible. Never trigger an extra attempt to prove key stability.
 - Never change the Spec, a `then`, a fixture's `expect` or a verdict to get a result. An expectation the Spec does not state stays `draft` for its owner; never settle a business decision, choose a tier or clear a user's gap by editing files.
 - What free text means is a `judge` line or manual, never a rule.
+- If a person must inspect a recorded JSON report, [select public reply fields](references/checks.md#retain-a-recorded-json-reply-for-human-review) for that exact invocation before review. Show the selection and its retention scope. Without it, do not promise that the returned logs will include the report.
 - A fixture never writes `/evidence`. Never stand in for what the change modifies. The adapter only starts the program; a crash is a result.
 - Nothing of `tests/`, an expected result or the application enters the program's image. For local Docker, a secret is a host variable with a default (`${NAME:-}`). Never log in for the user or bypass a CAPTCHA.
 - Never pass `--yes`, `--allow-env` or `--without-env` without the user's consent.
