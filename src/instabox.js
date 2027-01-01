@@ -1,4 +1,4 @@
-import { pythonCommand, spawnPython } from './python.js';
+import { pythonCommand, pythonEnvironment, spawnPython } from './python.js';
 import { MODEL_PROVIDER_ENV } from './model-access.js';
 import { eventProblem } from './external-events.js';
 import { seedProblems } from './seed-preflight.js';
@@ -153,30 +153,48 @@ export function runnerQuota(required) {
   return { required, status: 'unavailable' };
 }
 
+// Read only the local ticket state, including Windows DPAPI. The public
+// preview must never contain the account, origin, ticket or subprocess output.
 function runnerStatus() {
-  // Only the Python client reads the stored ticket, including Windows DPAPI.
-  const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--cloud-status'],
-    { encoding: 'utf8', timeout: 10_000, maxBuffer: 4096 });
+  const unavailable = { status: 'unavailable' };
   try {
-    const { url, status } = JSON.parse(result.stdout);
+    const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--cloud-status'],
+      { encoding: 'utf8', timeout: 10_000, maxBuffer: 4096 });
+    if (result.status !== 0) return unavailable;
+    const { status, url, expires_at } = JSON.parse(result.stdout);
+    if (status === 'not_authenticated') return { status };
+    if (!['authenticated', 'expired'].includes(status)) return unavailable;
     const origin = new URL(url);
-    if (result.status === 0 && origin.protocol === 'https:' && url === origin.origin) return status;
-  } catch { /* report configuration without echoing credentials */ }
-  return 'not_authenticated';
+    if (origin.protocol !== 'https:' || url !== origin.origin) return unavailable;
+    if (expires_at == null) return { status }; // Operator tickets can omit expiry.
+    if (!Number.isSafeInteger(expires_at) || expires_at < 0) return unavailable;
+    const left = expires_at - Math.floor(Date.now() / 1000);
+    if (status === 'expired' || left <= 0) return { status: 'expired', expires_at, remaining_seconds: 0 };
+    return { status, expires_at, remaining_seconds: left };
+  } catch { return unavailable; }
 }
 
-export function runnerTools() {
+export function cloudAccess() {
+  const access = runnerStatus();
+  const { status } = access;
+  if (status === 'authenticated') return access;
+  const reason = status === 'expired' ? 'Your Genesis Cloud session has expired.'
+    : status === 'not_authenticated' ? 'Genesis Cloud requires sign-in.'
+      : 'Could not check your local Genesis Cloud session.';
+  const login = status === 'unavailable' ? 'Check Python 3.10+ and run `edd cloud status` locally.'
+    : process.env.GENESIS_EDD_RUNNER_URL || process.env.GENESIS_EDD_RUNNER_TOKEN
+      ? 'Refresh the runner credentials or unset GENESIS_EDD_RUNNER_URL and GENESIS_EDD_RUNNER_TOKEN before `edd cloud login`.'
+      : 'Sign in with `edd cloud login`.';
+  return { ...access, message: `${reason} ${login} This command uploaded nothing and submitted no new job. If inputs are unchanged, reuse the preview digest with fresh upload approval.` };
+}
+
+export function runnerTools(access = cloudAccess()) {
   const gaps = [];
-  const status = runnerStatus();
-  if (!['expired', 'authenticated'].includes(status)) {
+  if (access.status !== 'authenticated') {
     gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
-      message: 'Sign in to Genesis Cloud with `edd cloud login` before running a hosted check or eval.' });
+      cloud_status: access.status, submitted: false, message: access.message });
   }
-  if (status === 'expired') {
-    gaps.push({ code: 'runner_access_missing', kind: 'technical', owner: 'user', layer: 'machine',
-      message: 'Your Genesis Cloud session has expired. Sign in again with `edd cloud login`.' });
-  }
-  return { harbor: 'harbor 0.27.0', docker: null, cpus: 1, gaps };
+  return { harbor: 'harbor 0.27.0', docker: null, cpus: 1, gaps, cloud_access: access };
 }
 
 // Generated infrastructure is neither a Twin binding nor a custom service
@@ -357,11 +375,27 @@ export function hostedInputDigest(item, options, steps) {
   return result.stdout.trim();
 }
 
+// The read-only packer reports the archive's relative paths and sizes. It
+// needs neither credentials nor permission to submit the resulting bytes.
+export function hostedInputManifest(item, options, steps) {
+  const args = hostedArgs(item, { ...options, cloud: undefined }, steps);
+  args.cloud = { mode: 'eval', service_bindings: options.cloud.service_bindings };
+  const result = spawnPython(['-I', '-B', path.join(ROOT, 'src/hosted_client.py'), '--input-manifest', item.directory,
+    options.harness, JSON.stringify(args)], { encoding: 'utf8', timeout: 60000, maxBuffer: 32 << 20, env: pythonEnvironment() });
+  try {
+    const info = JSON.parse(result.stdout);
+    if (result.status === 0 && /^[0-9a-f]{64}$/.test(info.input_sha256) && Number.isSafeInteger(info.upload_bytes) &&
+        info.upload_bytes > 0 && Array.isArray(info.files) && info.files.length) return info;
+  } catch { /* do not echo paths or subprocess output */ }
+  throw cloudBlocked('upload_plan_pack_failed');
+}
+
 export function hostedCall(item, target, logs, options, steps) {
   const attempts = options.attempts ?? 1;
   const access = options.modelAccess;
   const args = hostedArgs(item, options, steps);
   if (options.checkpoint) args.checkpoint = options.checkpoint;
+  else if (options.approvedInput) args.approved_input_sha256 = options.approvedInput;
   return { id: item.id, target, logs, attempts, timeout: options.timeout, overlay: { services: ['main'], kept: [] },
     ...(args.proof ? { proof: args.proof } : {}),
     log: path.join(logs,'harbor.log'), cwd: target, timeout_ms: options.timeout * attempts * 60_000,

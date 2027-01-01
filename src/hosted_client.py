@@ -1,4 +1,5 @@
 """Credential-separated client for the Genesis runner. Standard library only."""
+import errno
 import io
 import gzip
 import hashlib
@@ -253,12 +254,27 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
     if path.startswith(('/v1/browser/', '/v1/auth/')) or path.endswith('/model-key') or path=='/healthz':
         limit = 8192
     # Retry reads only. A lost POST reply may already have started a VM.
-    attempts = 3 if method=='GET' and (path.startswith('/v1/jobs/') or path == '/healthz') else 1
-    if method == 'GET' and path == '/v1/catalog':
+    attempts = 1
+    # Only a known job's status and artifact get a longer backoff. Share one
+    # time budget here; polling, downloads and reconciliation must not stack
+    # their own retry loops or change admission and model handoff semantics.
+    job_read = method == 'GET' and re.fullmatch(r'/v1/jobs/[a-f0-9]{32}(?:/result)?', path) is not None
+    status_read = job_read and not path.endswith('/result')
+    if job_read:
+        attempts = 5
+        deadline = time.monotonic() + timeout
+    elif method == 'GET' and (path.startswith('/v1/jobs/') or path == '/healthz'):
+        attempts = 3
+    elif method == 'GET' and path == '/v1/catalog':
         attempts = 2
+    remaining = 5 if path == '/v1/catalog' else 8 if path.startswith('/v1/replays/') else timeout
     for attempt in range(attempts):
+        delay = 0.5 * (2 ** attempt if job_read else attempt + 1)
+        # A hanging status lookup should leave time to reconnect. A large
+        # artifact can use all the remaining time on its first transfer.
+        socket_timeout = min(10, remaining) if status_read else remaining
         try:
-            with build_opener(NoRedirect).open(req,timeout=5 if path=='/v1/catalog' else 8 if path.startswith('/v1/replays/') else timeout) as response:
+            with build_opener(NoRedirect).open(req, timeout=socket_timeout) as response:
                 length = response.headers.get('Content-Length')
                 if length is not None and int(length)>limit:
                     raise ValueError('Response too large')
@@ -266,9 +282,9 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
                 if len(result)>limit:
                     raise ValueError('Response too large')
                 # A bounded read can return early on disconnect without raising.
-                if length is not None and len(result)<int(length):
+                if (length is not None and len(result)<int(length)) or (job_read and length is None and not result):
                     raise IncompleteRead(b'')
-                if path.startswith('/v1/quota?') or path == RECOVERY:
+                if path.startswith('/v1/quota?') or path == RECOVERY or status_read:
                     return cloud_json(result)
                 return result if path.endswith(('/result','/screen')) else json.loads(result)
         except HTTPError as exc:
@@ -286,20 +302,34 @@ def request(method, path, body=None, *, screen=None, runner=None, timeout=60, me
                         raise HourlyLimit() from None
                 finally:
                     exc.close()
-            transient = exc.code in (500,502,503,504)
+            transient = exc.code in (500, 502, 503, 504) or (job_read and exc.code in (408, 429))
+            if job_read and transient and exc.headers:
+                retry_after = exc.headers.get('Retry-After')
+                if retry_after is not None:
+                    # Do not retry early on an unrecognized or distant date.
+                    delay = max(delay, int(retry_after)) if re.fullmatch('[0-9]{1,6}', retry_after) else timeout
             message = 'Genesis runner HTTP '+str(exc.code)
             if exc.fp is not None:
                 exc.close()
-        except (URLError, *INTERRUPTED) as exc:
+        except (OSError, *INTERRUPTED) as exc:
+            if not job_read and not isinstance(exc, (URLError, *INTERRUPTED)):
+                raise
             cause = exc.reason if isinstance(exc,URLError) else exc
             transient = (isinstance(cause,INTERRUPTED) or
-                         isinstance(cause,gaierror) and cause.errno==EAI_AGAIN)
+                         isinstance(cause,gaierror) and cause.errno==EAI_AGAIN or
+                         job_read and isinstance(cause, OSError) and cause.errno in
+                         (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH))
             message = 'Genesis runner connection failed: '+type(cause).__name__
-        if not transient or attempt+1==attempts:
-            error = RunnerTransportError(message)
-            error.transient = transient
-            raise error from None
-        time.sleep(0.5 * (attempt+1))
+        if not transient or attempt + 1 == attempts or (job_read and time.monotonic() + delay >= deadline):
+            break
+        time.sleep(delay)
+        if job_read:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+    error = RunnerTransportError(message)
+    error.transient = transient
+    raise error from None
 
 
 def open_desktop(runner_origin, claim):
@@ -384,7 +414,19 @@ def browser_control(operation, message):
     return dict(origin=origin, status='desktop_open_failed', aborted=False, request=reference)
 
 
-def bundle(task, kit, opts):
+class InventoryReader:
+    """Hash only the chunks tarfile actually copies into the reviewed archive."""
+    def __init__(self, source):
+        self.source = source
+        self.digest = hashlib.sha256()
+
+    def read(self, size=-1):
+        chunk = self.source.read(size)
+        self.digest.update(chunk)
+        return chunk
+
+
+def bundle(task, kit, opts, *, inventory=None):
     buf = io.BytesIO()
     # Stable bytes let a restarted client compare the exact uploaded input.
     # Transport-only fields and consent are never interpreted by the task.
@@ -393,7 +435,10 @@ def bundle(task, kit, opts):
         raise CloudJobBlocked('metadata_invalid')
     opts = {k: v for k, v in opts.items() if k != 'cloud'}
     if transport is not None:
-        opts['cloud'] = cloud_options(transport, opts.get('services', {}))
+        # An inventory can describe the exact archive before consent. Submission
+        # still requires authorization here and independently in cloud_job.
+        metadata = cloud_metadata if inventory is not None else cloud_options
+        opts['cloud'] = metadata(transport, opts.get('services', {}))
     with gzip.GzipFile(fileobj=buf, mode='wb', filename='', mtime=0) as zipped, tarfile.open(fileobj=zipped,mode='w') as archive:
         def add(file, name):
             info = archive.gettarinfo(str(file), name)
@@ -402,7 +447,14 @@ def bundle(task, kit, opts):
             info.uid = info.gid = info.mtime = 0
             info.uname = info.gname = ''
             with file.open('rb') as source:
-                archive.addfile(info, source)
+                if inventory is None:
+                    archive.addfile(info, source)
+                else:
+                    if not info.isfile():
+                        raise ValueError('Unexpected job input')
+                    reader = InventoryReader(source)
+                    archive.addfile(info, reader)
+                    inventory.append((info.name, info.size, reader.digest.hexdigest()))
         for root, name in [(task,'task'),(kit,'kit')]:
             files.check_directory(root)
             for f in sorted(root.rglob('*'), key=lambda f: f.relative_to(root).as_posix()):
@@ -423,6 +475,8 @@ def bundle(task, kit, opts):
         meta = tarfile.TarInfo('options.json')
         meta.size = len(raw)
         archive.addfile(meta,io.BytesIO(raw))
+        if inventory is not None:
+            inventory.append((meta.name, meta.size, hashlib.sha256(raw).hexdigest()))
     if buf.tell()>MAX:
         raise ValueError('Job exceeds 32 MiB')
     return buf.getvalue()
@@ -441,6 +495,12 @@ class CloudJobBlocked(RuntimeError):
 
 
 def cloud_options(options, services=None):
+    if not isinstance(options, dict) or options.get('upload_authorized') is not True:
+        raise CloudJobBlocked('upload_not_authorized')
+    return cloud_metadata(options, services)
+
+
+def cloud_metadata(options, services=None):
     if not isinstance(options, dict) or 'proof' in options:
         raise CloudJobBlocked('metadata_invalid')
     mode = options.get('mode', 'eval')
@@ -450,8 +510,6 @@ def cloud_options(options, services=None):
         raise CloudJobBlocked('unsupported_source')
     if options.get('runtime', 'instabox') != 'instabox':
         raise CloudJobBlocked('unsupported_runtime')
-    if options.get('upload_authorized') is not True:
-        raise CloudJobBlocked('upload_not_authorized')
     bindings = options.get('service_bindings', {})
     keys = {'kind', 'service_version', 'capability_sha256', 'routes_sha256'}
     if (not isinstance(bindings, dict) or services is not None and set(bindings) != set(services)):
@@ -643,7 +701,7 @@ def resolve_submission(row, runner, send, *, transmit=None):
         raise CloudJobBlocked({'expired': 'job_expired', 'not_accepted': 'not_accepted'}.get(state, 'outcome_unknown'))
 
 
-def cloud_job(payload, options, target, *, services=None, runner=None, send=None, pause=None, on_status=None):
+def cloud_job(payload, options, target, *, services=None, runner=None, send=None, pause=None, on_status=None, proof=None):
     """Authorize one reservation, or read the same durable job.
 
     Modern callers explicitly select this protocol; a response that lacks the
@@ -651,6 +709,10 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
     The run ticket remains outside the package and state file.
     """
     identity = cloud_options(options, services)
+    if proof is not None:
+        validate_proof(proof, identity['mode'])
+        if payload is None or on_status is not None:
+            raise CloudJobBlocked('unsupported_cloud_configuration')
     runner = access() if runner is None else runner
     send = request if send is None else send
     pause = time.sleep if pause is None else pause
@@ -675,6 +737,8 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
         if row is not None:
             if row.get('identity') != identity or (row.get('scope') or {}).get('origin') != scope['origin']:
                 raise CloudJobBlocked('job_binding_mismatch')
+            if payload is not None and 'expected_proof' in row and row['expected_proof'] != proof:
+                raise CloudJobBlocked('job_binding_mismatch')
             if row.get('scope') != scope:
                 # A renewed login can only read a guarded, server-confirmed job.
                 if not GUARD.fullmatch(row.get('idempotency_key') or '') or on_status is not None:
@@ -693,10 +757,18 @@ def cloud_job(payload, options, target, *, services=None, runner=None, send=None
                 raise CloudJobBlocked('outcome_unknown')
             if options.get('job', job) != job:
                 raise CloudJobBlocked('job_binding_mismatch')
+            # A re-staged Check may upgrade an older ledger only after the
+            # complete input hash, scope and existing job have matched.
+            if proof is not None:
+                row['expected_proof'] = proof
         else:
             if payload is None or 'job' in options:
                 raise CloudJobBlocked('known_job_required')
             row = dict(format='genesis.cloud-job/1', identity=identity, scope=scope, state='submitting')
+            # The proof comes from the local options sealed into this payload.
+            # Persist it before POST, outside the runner's admission identity.
+            if proof is not None:
+                row['expected_proof'] = proof
             try:
                 key = new_recovery_key(identity, runner, send)
             except Exception:
@@ -967,20 +1039,21 @@ def cloud_download(status, expected, target, runner, proof=None, *, update_ledge
     cached = target/'result.tgz'
     if files.linked(cached):
         raise CloudJobBlocked('result_publication_conflict')
+    data = None
     if cached.exists():
         if not cached.is_file() or cached.stat().st_size > MAX_RESULT:
             raise CloudJobBlocked('result_publication_conflict')
         with files.read_file(cached) as stream:
             data = stream.read(MAX_RESULT + 1)
-    else:
-        checksum = status.get('audit', {}).get('result_sha256')
-        if not isinstance(checksum, str) or not re.fullmatch('[a-f0-9]{64}', checksum):
-            raise CloudJobBlocked('result_receipt_missing')
-        try:
-            data = request('GET', '/v1/jobs/'+expected['job']+'/result', runner=runner)
-        except Exception:
-            raise CloudJobBlocked('result_unavailable') from None
     try:
+        if data is None:
+            checksum = status.get('audit', {}).get('result_sha256')
+            if not isinstance(checksum, str) or not re.fullmatch('[a-f0-9]{64}', checksum):
+                raise CloudJobBlocked('result_receipt_missing')
+            try:
+                data = request('GET', '/v1/jobs/'+expected['job']+'/result', runner=runner)
+            except Exception:
+                raise CloudJobBlocked('result_unavailable') from None
         receipt = cloud_result(data, status, expected, proof)
     except CloudJobBlocked as error:
         row = read_cloud_state(target/'job.json') if update_ledger else None
@@ -1200,6 +1273,7 @@ def main():
     task,kit,logs = map(Path,sys.argv[1:4])
     opts = cloud_json(sys.argv[5])
     checkpoint = opts.pop('checkpoint', None)
+    approved_input = opts.pop('approved_input_sha256', None)
     recover_jobs = opts.pop('recover_jobs', {})
     proof = proof_request(opts)
     if (not isinstance(recover_jobs, dict) or recover_jobs and (not proof or not opts.get('cloud') or
@@ -1257,6 +1331,8 @@ def main():
             raise RuntimeError('Runner does not support temporary model access')
     payload = bundle(task,kit,opts)
     payload_digest = hashlib.sha256(payload).hexdigest()
+    if approved_input is not None and approved_input != payload_digest:
+        raise CloudJobBlocked('upload_plan_changed')
     if checkpoint is not None and checkpoint.get('input_sha256') != payload_digest:
         raise CloudJobBlocked('checkpoint_input_changed')
     for n in range(1,int(sys.argv[4])+1):
@@ -1273,7 +1349,7 @@ def main():
         if modern is not None:
             previous = checkpoint_attempt(logs, target, slots[n-1], payload_digest) if slots else recover_jobs.get(target.name)
             selected = dict(modern, job=previous) if previous else modern
-            status = cloud_job(payload, selected, target, services=opts.get('services', {}), runner=runner,
+            status = cloud_job(payload, selected, target, services=opts.get('services', {}), runner=runner, proof=proof,
                                on_status=handoff if provider and not previous else None)
             job = status['job']
             last = status['stage']
@@ -1458,6 +1534,8 @@ def reconcile_attempt(target, *, recover=False, runner=None):
                 return dict(result, status='outcome_unknown')
         if identity != dict(cloud_options(dict(identity, upload_authorized=True)), input_sha256=digest):
             raise CloudJobBlocked('job_binding_mismatch')
+        if recover and 'expected_proof' in row:
+            validate_proof(row['expected_proof'], identity['mode'])
         try:
             runner = access() if runner is None else runner
         except Exception:
@@ -1510,11 +1588,15 @@ def reconcile_attempt(target, *, recover=False, runner=None):
             result['error'] = status['error']
             result.update(vm_diagnostic(status))
         if recover and status['stage'] == 'complete' and not status.get('error'):
+            proof = row.get('expected_proof')
             try:
-                cloud_download(status, expected, target, runner, update_ledger=False)
+                cloud_download(status, expected, target, runner, proof, update_ledger=False)
                 result['result'] = 'verified_cache'
             except CloudJobBlocked as error:
-                result['result'] = error.code
+                # Older Check ledgers need the native Check path to rebuild
+                # and bind local inputs. Never infer a proof from the VM.
+                missing = proof is None and error.code == 'vm_proof_mismatch'
+                result['result'] = 'proof_required' if missing else error.code
         return result
 
 
@@ -1606,6 +1688,11 @@ if __name__=='__main__':
         sys.exit(0)
     elif len(sys.argv) == 4 and sys.argv[1] == '--resume':
         print(json.dumps(cloud_job(None, json.loads(sys.argv[3]), Path(sys.argv[2]))))
+        sys.exit(0)
+    elif len(sys.argv) == 5 and sys.argv[1] == '--input-manifest':
+        inventory = []
+        payload = bundle(Path(sys.argv[2]), Path(sys.argv[3]), cloud_json(sys.argv[4]), inventory=inventory)
+        print(json.dumps(dict(input_sha256=hashlib.sha256(payload).hexdigest(), upload_bytes=len(payload), files=inventory)))
         sys.exit(0)
     elif len(sys.argv) == 5 and sys.argv[1] == '--input-digest':
         options = cloud_json(sys.argv[4])

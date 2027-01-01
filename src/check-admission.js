@@ -7,7 +7,7 @@ import { ROOT, digest, localPath, readJSON } from './project.js';
 import { spawnPython } from './python.js';
 import { cloudBlocked } from './hosted-job.js';
 import { reviewEval } from './confirm.js';
-import { combineReview } from './plan.js';
+import { combineReview, REVIEW_SCOPE_HINT } from './plan.js';
 
 const numbered = (dir, pattern) => existsSync(dir) ? readdirSync(dir).filter((file) => pattern.test(file)).sort() : [];
 
@@ -38,7 +38,15 @@ export function reviewedInputs(repo, name, root) {
     const delivered = readJSON(localPath(root, 'review.json'));
     if (review.delivery.state === 'ready' && combined.review.origin === 'review' && delivered.review.origin === 'review'
         && isDeepStrictEqual(delivered.lines, combined.lines) && stamp === reviewStamp(root)) return stamp;
-  } catch { /* missing, malformed, incomplete or stale independent review */ }
+  } catch (error) {
+    // Only report a static remediation. Review contents and file paths are local.
+    if (error?.code === 'review_scope_required') {
+      const blocked = cloudBlocked('independent_review_required');
+      blocked.message += ` ${REVIEW_SCOPE_HINT}`;
+      blocked.gaps[0].message = blocked.message;
+      throw blocked;
+    }
+  }
   throw cloudBlocked('independent_review_required');
 }
 
@@ -61,25 +69,43 @@ export function inspectAttempt(dir, recover = false) {
 }
 
 export function submissionState(logs, includeKnown = false) {
-  const entries = [];
+  const attempts = [];
   for (const attempt of numbered(logs, /^attempt-\d+$/)) {
     const file = localPath(logs, `${attempt}/job.json`);
     if (!existsSync(file)) continue;
     let row;
     try { row = readJSON(file); } catch { throw cloudBlocked('job_state_invalid'); }
-    if (row?.job && ['complete', 'failed', 'blocked'].includes(row.receipt?.stage) && row.receipt.job === row.job) continue;
+    const stage = row?.job && row.receipt?.job === row.job ? row.receipt.stage : null;
+    if (stage === 'failed' || stage === 'blocked') continue;
     if (!row?.job && row?.state === 'rejected' && refused.has(row.error)) continue;
+    // Cloud completion precedes GET /result. Older clients left no error on
+    // download failure. A rejected artifact, however, is a failed proof.
+    let reason;
+    if (stage === 'complete') {
+      if (row.error && !['result_unavailable', 'status_unavailable'].includes(row.error)) continue;
+      if (row.error) reason = row.error;
+      else if (!existsSync(localPath(logs, `${attempt}/result.tgz`))
+          && !existsSync(localPath(path.dirname(logs), `cloud-${attempt.slice(8)}.tgz`))) reason = 'result_unavailable';
+    }
+    attempts.push({ attempt, row, stage, reason });
+  }
+  // A stability worker replays all attempts in order. Bind its cached first
+  // result too when the second job was interrupted, at zero new starts.
+  const recoverStep = attempts.some(({ row, stage, reason }) => reason || (row?.job && stage !== 'complete'));
+  const entries = [];
+  for (const { attempt, row, stage, reason } of attempts) {
+    if (stage === 'complete' && !recoverStep) continue;
     const input = row?.identity?.input_sha256;
     if (row?.job && !includeKnown) throw cloudBlocked('known_job_requires_recovery');
     if ((!row?.job && !['outcome_unknown', 'submitting'].includes(row?.state)) || typeof input !== 'string' || !/^[a-f0-9]{64}$/.test(input)) throw cloudBlocked('outcome_unknown');
-    entries.push({ attempt, input, known: row?.job, guarded: row?.idempotency_key?.startsWith('g1.') });
+    entries.push({ attempt, input, known: row?.job, guarded: row?.idempotency_key?.startsWith('g1.'), reason });
   }
   return entries;
 }
 
 // A preview only reads remote admission. Freeze its disposition in the plan
 // and repeat the lookup before execution. A missing row never grants a retry.
-export function reconciliations(root, cases, confirmed, pending) {
+export function reconciliations(root, cases, confirmed, pending, beforeLookup) {
   const entries = [], recovering = [], manual = [];
   for (const { id } of cases) {
     const dir = localPath(root, `checks/${id}`);
@@ -88,12 +114,14 @@ export function reconciliations(root, cases, confirmed, pending) {
       const logs = localPath(dir, `${step}/logs`);
       for (const { attempt, input, known, guarded } of submissionState(logs, !!pending)) {
         const entry = { case: id, step, attempt, input_sha256: input };
+        if (pending) beforeLookup?.();
         const report = pending ? inspectAttempt(localPath(logs, attempt)) : null;
         if (report?.input_sha256 === input && report.accepted === true && /^[0-9a-f]{32}$/.test(report.job)) {
           const plan = pending.get(id);
           const fixture = plan.toRun.find(f => f.name === step);
           const count = step === '_probe' ? Number(plan.probe) : fixture ? plan.attempts(fixture) : 0;
-          if (!/^attempt-[1-9]\d*$/.test(attempt) || Number(attempt.slice(8)) > count
+          if ((known && known !== report.job) || !Number.isSafeInteger(count)
+              || !/^attempt-[1-9]\d*$/.test(attempt) || Number(attempt.slice(8)) > count
               || !['complete', 'queued', 'validate', 'provision', 'boot', 'upload', 'run', 'retrieve', 'download', 'cleanup'].includes(report.status)) {
             throw cloudBlocked('known_job_requires_recovery');
           }
@@ -133,7 +161,10 @@ export function archiveConfirmed(root, id, step, confirmed) {
 
 export function interruption(call) {
   try {
-    if (submissionState(call.logs).length) return 'outcome_unknown';
+    const pending = submissionState(call.logs, true);
+    const interrupted = pending.find(entry => entry.reason);
+    if (interrupted) return interrupted.reason;
+    if (pending.length) return pending.some(entry => entry.known) ? 'known_job_requires_recovery' : 'outcome_unknown';
     for (let i = 1; i <= call.attempts; i++) {
       const file = localPath(call.logs, `attempt-${i}/job.json`);
       if (!existsSync(file)) continue;

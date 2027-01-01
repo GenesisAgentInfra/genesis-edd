@@ -97,8 +97,14 @@ export function hostProposal(repo, name, file, { verify = false, env, authorizeU
         outcome = { status: 'blocked', stage: 'stale', execution_status: 'blocked' };
       } else prepareProject(repo, options);
     }
-    const entry = feedback(current, outcome);
+    // beginAttempt reserves the next number for validation. Only beforeRun
+    // commits it. A local blocker must report the existing history unchanged.
+    const entry = started ? feedback(current, outcome) : {
+      ...current, attempt: null, stage: outcome.stage, remaining: maxAttempts - history.length,
+      ...(outcome.hint ? { hint: outcome.hint } : {}),
+      ...(outcome.submitted === false ? { resume: 'No attempt used. `retry` only controls proposal changes. After sign-in, obtain fresh upload approval to run the same configuration.' } : {}),
+    };
     if (started) save(entry);
-    return { ...record(outcome), feedback: entry, ...analysis };
+    return { ...record(outcome), feedback: { ...entry, started, attempts_used: history.length + Number(started) }, ...analysis };
   } finally { rmSync(lock, { force: true }); }
 }

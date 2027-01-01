@@ -32,7 +32,13 @@ with `--input FILE` or `--proposal FILE`. For synthetic business records use
 `--probe-seeds FILE` and the [reviewed probe plan](../agent-spec/references/prepare.md#synthetic-probe-data).
 Prove packages separately with
 `eval check <change> --env instabox --authorize-upload`. Review the scope and
-obtain one approval for a bounded `eval check --plan-upload` batch, then use `--approved-plan <plan.digest>` and the upload flag. Obtain separate approval for inherited Cloud `run start`.
+obtain one approval for a bounded `eval check --plan-upload` batch, then use `--approved-plan <plan.digest>` and the upload flag.
+For the formal Cloud Eval, preview `run start <change> --env instabox --plan-upload`
+with the exact baseline, case, attempt, timeout and concurrency options.
+Review the file list, generated inputs, job bounds and login status. Obtain
+separate approval. Replace `--plan-upload` with
+`--approved-plan <plan.digest> --authorize-upload` using the complete digest.
+If the plan changes, review the new preview before proceeding.
 A local proof cannot substitute for a Cloud proof.
 
 The path preserves these boundaries.

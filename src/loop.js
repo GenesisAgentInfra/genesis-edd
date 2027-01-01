@@ -2438,7 +2438,7 @@ function runProofs(repo, name, evals, loop, run, tier, judgeGating = []) {
   const held = (row) => row.status === 'manual' && Array.isArray(row.judges) && row.judges.length > 0 && gatingJudges.includes(judgeKey(row.case, row.then));
   const judgeChecks = (row) => row.judges.map((entry) => entry.check);
   const rows = (evals.then_lines ?? []).filter((row) => (row.status === 'gating' || held(row)) && Object.hasOwn(run.task_digest ?? {}, row.case));
-  const proofOf = (row) => proofs.get(proofKey(row.case, row.then));
+  const proofOf = (row) => proofs.get(proofKey(row));
   const unproven = rows.filter((row) => (light || held(row) ? !proofOf(row)?.sources.length : !['counterexample', 'near_miss'].some((source) => proofOf(row)?.sources.includes(source))));
   const missingOf = (row) => (proofOf(row)?.missing ?? ['no proof could be read']).join('; ');
   const lacking = unproven.filter((row) => !held(row));

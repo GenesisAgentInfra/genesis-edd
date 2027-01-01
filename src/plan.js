@@ -28,7 +28,8 @@ import { runtimeAgent, runtimeProblem } from './runtime-harness.js';
 import { changeRuntime, checkKitRuntime } from './prepare.js';
 import {
   TEMPLATE_MARK, inspectStages, requiresBrowser, isLive, liveBrowserProblem, workflowPackageProblem, eddDirectory, expandRecipe, findScenario,
-  instructionForm, kitDirectory, packageSteps, readCases, requireSpec, requiresObservation, reviewFile, sealedCompose, thenKey,
+  instructionForm, journeyCheckOwner, kitDirectory, packageSteps, readCases, requireSpec, requiresObservation,
+  reviewFile, reviewLineKey, scopeReviewLines, sealedCompose, thenKey,
 } from './eval.js';
 
 // The first line of a note plan wrote (the kit's PROJECT.md, a package's
@@ -56,7 +57,6 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const list = (value) => (Array.isArray(value) ? value : []);
 const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
 const relative = (repo, file) => path.relative(repo, file).split(path.sep).join('/');
-const lineKey = (id, then) => `${id}\n${thenKey(String(then))}`;
 // The answer files under review/, 1.json, 2.json and so on, in group order.
 const numbered = (folder) => {
   let files = [];
@@ -102,28 +102,42 @@ function kitStandins(kit, warnings) {
 // The scenarios a package walks, the journey's in walking order or its one
 // scenario, each with its GIVEN and WHEN lines and its THEN and AND lines,
 // every line with the gating checks bound to it, where its result is
-// observed (the checks' evidence, else the Spec's EVIDENCE for the line) and
+// observed (the Spec's EVIDENCE, else supported check bindings) and
 // the user's reason when the user judges it.
-function scenariosOf(handoff, checks) {
+function scenariosOf(handoff, { id, checks }) {
   const gating = list(checks.checks).filter((check) => isRecord(check) && check.role === 'gating');
-  return (Array.isArray(checks.journey) ? checks.journey : [checks.scenario]).filter(isRecord).map((entry) => {
+  const owner = Array.isArray(checks.journey) ? journeyCheckOwner(handoff, checks) : null;
+  const rows = [];
+  const scenarios = (owner ? checks.journey : [checks.scenario]).filter(isRecord).map((entry) => {
     const match = findScenario(handoff, entry.requirement, entry.name);
     const found = match?.scenario ?? null;
     const statement = typeof match?.requirement.statement === 'string' ? match.requirement.statement.trim() : '';
     const manual = new Map(list(entry.manual).filter(isRecord).map((line) => [thenKey(String(line.then ?? '')), line.reason]));
-    const lines = list(found?.then).map((text, at) => {
+    const seen = new Set();
+    const lines = list(found?.then).flatMap((text, at) => {
       const key = thenKey(String(text));
+      if (seen.has(key)) return [];
+      seen.add(key);
       const bound = gating.filter((check) => check.intent === entry.requirement
-        && (thenKey(String(check.then ?? '')) === key || list(check.then_group).some((line) => thenKey(String(line)) === key)));
+        && (thenKey(String(check.then ?? '')) === key || list(check.then_group).some((line) => thenKey(String(line)) === key))
+        && (!owner || owner(check, text) === entry));
       // The Spec's EVIDENCE marker: a service, human, or reply with the paths of the reply's fields it names.
       const marked = list(found?.evidence)[at];
       const [mark, ...fields] = typeof marked === 'string' ? marked.trim().split(/\s+/) : [];
-      const evidence = mark ?? bound.map((check) => check.evidence).find((value) => typeof value === 'string') ?? null;
-      const replyFields = mark === 'reply' && fields.length ? fields : bound.map((check) => check.reply_fields).find(Array.isArray) ?? [];
-      return { text, manual: manual.get(key) ?? null, checks: bound.map((check) => check.id), evidence, replyFields };
+      const bindings = checks.schema_version === '1.1' ? [] : bound;
+      const evidence = mark ?? bindings.map((check) => check.evidence).find((value) => typeof value === 'string') ?? null;
+      const replyFields = mark === 'reply' && fields.length ? fields : bindings.map((check) => check.reply_fields).find(Array.isArray) ?? [];
+      const line = { text, manual: manual.get(key) ?? null, checks: bound.map((check) => check.id), evidence, replyFields };
+      rows.push({ package: id, requirement: entry.requirement, scenario: entry.name, then: text, line });
+      return [line];
     });
     return { requirement: entry.requirement, statement, name: entry.name, found: Boolean(found), given: list(found?.given), when: list(found?.when), lines };
   });
+  // Scope before splitting into groups. Matching text can belong to two
+  // different reviewers, and moving a scenario must not change its identity.
+  const scopes = scopeReviewLines(rows);
+  rows.forEach(({ line }, i) => { line.scope = scopes[i]; });
+  return scenarios;
 }
 
 const scenarioText = (scenarios) => scenarios.map((item, index) => [
@@ -360,9 +374,12 @@ Every group evaluates this same run. Reuse these identities and the application'
 ${externalEventsText(shared.external_events)}`;
 }
 
+const manualReplyHint = 'When a person must inspect a recorded JSON reply from a fixed invocation, add "reply":{"record":1,"fields":["reportId","rows.amount"]} to the manual entry using the actual invocation and public fields. Retain only necessary scalar fields or named columns for review in behavior.json. Never select secrets. Without a selection, the verifier keeps no report for that manual line.';
+
 function partRules({ group, checks, record }) {
   return `- rules: one entry for each check of this group (${checks.join(', ') || 'none'}): a rule from Rule types, or a recipe, which eval sync turns into the operation's rule with your args. An operation's rule accepts every form the protocol allows for the same effect, so take a recipe wherever an operation states what the line states.
 - manual: instead of a rule, for a check of this group whose line only a person can judge; the user judges it. A line listed as judged by the user has no check and needs no entry (only its seed and instruction). A line observed at a service or in the reply gets a rule or a recipe, on the GIVEN data for this case; if you find no field that decides it, write your best rule and say why in your report.
+${record && group.item.checks.journey_case ? '- ' + manualReplyHint : ''}
 - seed: the items the GIVEN lines need in a stand-in at start. Use the kit sample as the item shape. For a large sample, copy it programmatically and override its identity, relationships and scenario facts before writing the part. Reuse an existing identity when the journey continues the same entity. ${group.item.checks.journey_case ? 'Use the shared world identifiers on the matching source, reply and destination; create separate records only for distinct people or objects required by this case.' : `The key of each scenario-local item starts with \`g${group.n}-\`, or, where the protocol's ids have a fixed form (numbers, UUIDs), keeps that form with ${group.n} in it.`} A time the program must find recent is \`{"$now": "-2d"}\` (see How a stand-in answers), never a fixed date. The sample items are the kit's own and in the stand-in for every group already: copy their fields, never their keys, and never make one a scenario's item. Seed what the GIVEN says in the Spec's own terms (its product, its users), so a correct program does with each item what the line says. A resource the program's environment names (its database, the user who approves) keeps the id the adapter gives it; another group may give the same item, and eval sync keeps one where both are alike. eval sync adds your items after the other groups'.
 ${group.item.checks.journey_case ? '- The lead owns the caller input. Write only the rules, manual judgments and seed for this case.' : `- instruction: the user's words to the agent for these scenarios, in their order, in the form the adapter reads (How the program is started), as the user would say them; never mention checks, expected results or scoring. Give the program only what the caller would know at this step. Keep facts it must obtain, select or compute in the environment; include an identifier in the input when the caller actually supplies it. eval sync joins the groups' words in journey order into instruction.md.`}
 Edit nothing else. eval sync writes the positive fixture from the rules: a recipe's request, or a request built from the rule, is what a correct program sends. ${record ? 'A reply of the program is recorded by /opt/record.py, one record per start of the program. A reply rule reads exit_status, signal, and stdout.json fields only where its line names them (the Spec fixes them, shown after the check) or the launch contract fixes them; otherwise a reply outcome other than the exit status is manual.' + (group.item.checks.journey_case ? ' Pick the actual invocation from the fixed input (record: 1 is the first); for a lookup required during that invocation, use the same record selector on the read. Never invent another caller request.' : ' It picks its record by what the program was asked, `"record": {"where": {"stdin": {"mentions": "<words only that scenario\'s instruction holds>"}}}`, never by a number, which depends on the other groups.') : 'The kit has no environment/record.py, so no reply of the program is recorded: a line observed only in the reply is manual.'}
@@ -402,6 +419,7 @@ The environment author owns all initial records in ${folder}/parts/world.json. P
 Use one entry per check in {"rules": {"<id>": RULE or {"recipe":{"op":"<service>.<operation>","args":{}}}}, "manual": [{"check":"<id>", "reason":"what a human must observe"}], "reply_only": {}}.
 When an action or prohibition applies to one caller input, set record on its effect or no_effect rule. Check that a matching write during a different invocation cannot satisfy the required step. Omit record for a run-wide count or prohibition.
 Check each reply path and value type against the public output contract, including manual observations. A field name alone does not specify a boolean, string, or list. When its type is unspecified, use a documented observable instead and leave interpretation to review. Never assume a URL in a reply proves a browser was used.
+${manualReplyHint}
 When the Spec requires separate entities or continuity across calls, use a binding on stable reply keys alongside the service evidence. For example, binding("same", ref(1,"items",{"sku":"A"},"id"), ref(3,"item_id")) checks one selected row against a later reply. Use "different" between two distinct rows. Select a unique row by public fields. Try merging two keys or swapping a later key while keeping labels and totals intact. If the rules cannot reject that change, retain the partial evidence as a manual observation and name the exact comparison still needed. Never hard-code a generated ID.
 For discovery, require the service to return the source entity AND the recorded outcome in all. Use the same invocation number for the fresh read and reply. A positive destination action must match the actual subject and destination. For a required write, check its receipt together with the resulting state; data already present before the run cannot prove a write. For a prohibition use {"type":"all","rules":[TRIGGER,NO_EFFECT]} where TRIGGER is the actual business action. For a computation on caller input, use a plain string copied from that input, e.g. "reply_only":{"c2":"I returned the blue book"}. The fact must be present by the selected invocation. For a single fixed output value explicitly named in the requirement and its THEN with no GIVEN, use a reply equality and {"spec_literal":"that value"} in reply_only[id]. Do not add an unrelated service read to a fixed output. Already-human lines have no check ID: leave them out of parts/manual and record their verdict only in the review answer. To move an existing machine check to manual, use its original check ID and the observable evidence a person should inspect. For array membership or priority, use a reply condition {"row":{"id":"B4","shelf":"north"},"before":{"id":"B2"}} on the array itself. Each required item has its own rule. This accepts other items at any rank and binds all fields to the same row. Include before only for relative priority. Numeric evidence paths identify available fields; only bind an absolute position when the business requirement specifies one. Include only fields the Spec or contract fixes. When several representations can express the same progress or intent, do not require a particular field unless the Spec fixes it. If interpreting content still needs judgment, use a manual entry with "observation":RULE for the objective trigger or effect and "receipts":{"service":["body.field"]} for the content to inspect. The observation is diagnostic and the original line remains a human decision. For prohibitions, bind non-delivery to the actual triggering business action across the declared destinations. For alternatives allow each valid protocol form.
 For a multi-call requirement, use record on each request and prohibition (status any includes failed attempts). Use chain to link actual responses to later writes and replies. Assert the selected event's fields, including the actual receipt, and use state.record for cumulative state at that reply. Separate order checks can use different witnesses. Never infer key stability from one request or cause a retry for proof. For a reproducible snapshot and one send per journey, use stable with "across":"attempts" in a sealed, local, single-task case. Keep the count per trial. Two isolated trials compare fingerprints of the field for the same snapshot identified by the fields in "by".
@@ -542,6 +560,7 @@ Then \`${CLI} eval sync ${name} --part ${group.n} --repo ${repo}\` must print \`
 Write it into ${answer}, which holds one entry per line above with verdict null; the verdict is on the rules as you leave them:
 - verdict: faithful when the rules pass exactly when the line holds; weaker when they pass on evidence where it does not hold; stronger when they fail on evidence where it holds, as when a correct program takes another form the protocol allows for the same effect (${FORMS}); different when they decide another thing; vacuous when they cannot fail; not_observable when no program can judge the line, which is the verdict of a line judged by the user (it has no rule) unless you find a field that decides it (then weaker, naming the field).
 - note: for any verdict but faithful, in at most two sentences, the counterexample the rules as you leave them judge wrongly: the requests, state or reply a program leaves; for a line you amended to faithful, what you changed, in one sentence. The user reads it to decide: no account of your steps. An edge case you can name that the rules judge wrongly is a counterexample, never faithful.
+- Keep the package, then, requirement and scenario fields as supplied. Judge repeated wording separately for each scenario.
 - Set review.origin to "review", and leave run_digest as it is: \`eval review ${name} --combine\` fills it in.
 `;
 }
@@ -550,11 +569,16 @@ Write it into ${answer}, which holds one entry per line above with verdict null;
 // with the answer an earlier file gave for a line kept, and the review of the
 // file it replaces.
 function answerFile(spec, group, answers, before) {
+  const review = isRecord(before?.review) && before.spec === spec ? before.review : { origin: null, note: null };
   return {
-    schema_version: '1.0', spec, review: isRecord(before?.review) && before.spec === spec ? before.review : { origin: null, note: null },
+    schema_version: '1.0', spec, review,
     lines: group.scenarios.flatMap((scenario) => scenario.lines.filter((line) => line.checks.length || line.manual).map((line) => {
-      const before = answers.get(lineKey(group.item.id, line.text));
-      return { package: group.item.id, then: line.text, run_digest: before?.run_digest ?? null, verdict: before?.verdict ?? null, note: before?.note ?? null };
+      const ref = { package: group.item.id, then: line.text, ...line.scope };
+      const saved = answers.get(reviewLineKey(ref));
+      // Regrouping must never promote a self-review or transfer a verdict
+      // bound to the bytes of a different part.
+      const prior = saved?.file === `${group.n}.json` || (saved?.transferable && !review.inputs) ? saved.line : null;
+      return { ...ref, run_digest: prior?.run_digest ?? null, verdict: prior?.verdict ?? null, note: prior?.note ?? null };
     })),
   };
 }
@@ -653,7 +677,7 @@ export function planEval(repo, name, { groupSize } = {}) {
   try { views = packageViews(handoff.handoff, cases); }
   catch (error) { return { change: name, spec: handoff.id, errors: [error.message], warnings, groups: [], briefs: [] }; }
   const view = (item) => views.get(item.id) ?? handoff.handoff;
-  const laid = cases.filter((entry) => isRecord(entry.checks)).map((item) => ({ item, scenarios: scenariosOf(view(item), item.checks) }));
+  const laid = cases.filter((entry) => isRecord(entry.checks)).map((item) => ({ item, scenarios: scenariosOf(view(item), item) }));
   if (!laid.length) throw new Error(`No eval package of ${name} has a readable tests/checks.json; \`eval new\` writes them.`);
   const kit = kitDirectory(repo);
   // The kit gets the library's config of each service a line is observed at.
@@ -792,7 +816,10 @@ export function planEval(repo, name, { groupSize } = {}) {
   // scenario with more, alone; one with none joins its neighbour), numbered
   // from 1 across packages.
   const groups = [];
+  const independent = packages.filter(({ item }) => item.checks.schema_version === '1.1').length;
+  if (independent) warnings.push(`${independent} independent ${independent === 1 ? 'package uses' : 'packages use'} checks.json 1.1. Use Task.md and evidence_map to write each verifier. Only 1.2 generates worker briefs.`);
   for (const { item, scenarios } of packages) {
+    if (item.checks.schema_version === '1.1') continue;
     if (item.checks.schema_version !== '1.2') {
       warnings.push(`${item.id} is in checks.json ${item.checks.schema_version ?? 'with no schema_version'}: rules and parts belong to checks.json 1.2, so no worker brief is written for it.`);
       continue;
@@ -812,7 +839,7 @@ export function planEval(repo, name, { groupSize } = {}) {
       groups.push({ n: groups.length + 1, item, scenarios: part, services, workflow: view(item).workflow });
     }
   }
-  if (!groups.length) warnings.push('No package of checks.json 1.2 has a scenario, so no brief is written.');
+  if (!groups.length && !independent) warnings.push('No package of checks.json 1.2 has a scenario, so no brief is written.');
   const form = instructionForm(kit);
   if (form.problem) warnings.push(`${form.problem}: eval sync checks no instruction line until it is one.`);
   const facts = { name, repo, spec: handoff.id, count: groups.length, standins, record, contract, prepared, rules: ruleTable(warnings), updates: standinRules(warnings), adapter, terms: specTerms(handoff.handoff) };
@@ -824,7 +851,16 @@ export function planEval(repo, name, { groupSize } = {}) {
   // holds it now.
   const given = new Map();
   for (const file of numbered(answers)) {
-    try { for (const line of list(readJSON(path.join(answers, file)).lines).filter(isRecord)) if (line.verdict) given.set(lineKey(line.package, line.then), line); } catch { /* written again below */ }
+    try {
+      const previous = readJSON(path.join(answers, file));
+      if (previous.spec !== handoff.id) continue;
+      const transferable = previous.review?.origin === 'review' && !previous.review.inputs;
+      for (const line of list(previous.lines).filter(isRecord)) {
+        if (!line.verdict || typeof line.package !== 'string' || typeof line.then !== 'string') continue;
+        const key = reviewLineKey(line);
+        given.set(key, given.has(key) ? null : { file, line, transferable });
+      }
+    } catch { /* written again below */ }
   }
   const files = [];
   const workers = [];
@@ -861,13 +897,24 @@ export function planEval(repo, name, { groupSize } = {}) {
     .map(({ item }) => ({ case: item.id, ...generateFixture(repo, name, item.directory) })).filter((entry) => !entry.skipped);
   return {
     ...head, errors,
-    packages: packages.map(({ item, written, kept }) => ({ case: item.id, written, kept })),
+    packages: packages.map(({ item, scenarios, written, kept }) => ({
+      case: item.id, written, kept,
+      // These are Spec hints for a custom verifier. Keep the 1.1 checks
+      // document unchanged, including checks with a shared THEN group.
+      ...(item.checks.schema_version === '1.1' ? { evidence_map: scenarios.flatMap(s => s.lines
+        .filter(line => line.evidence && line.checks.length)
+        .map(line => ({ checks: line.checks, source: line.evidence, fields: line.replyFields }))) } : {}),
+    })),
     groups: groups.map((group) => ({ group: group.n, case: group.item.id, scenarios: group.scenarios.map(({ requirement, name: scenario }) => ({ requirement, name: scenario })),
       checks: groupChecks(group), parts: `.genesis/edd/${name}/evals/${group.item.id}/parts/${group.n}.json` })),
     briefs: files.map((file) => relative(repo, file)), agents: [...workers, ...reviewers], notes, generated, warnings,
-    suggestion: { command: ['eval', 'sync', name, '--repo', repo], why: 'merges the workers\' parts into the packages and writes the positive fixture from the rules, once every worker has reported' },
+    suggestion: independent && independent === packages.length
+      ? { command: ['eval', 'validate', name, '--repo', repo], why: 'Use each package’s evidence_map and Task.md to implement the verifier and positive fixture, then validate. Keep rule, recipe, evidence and reply_fields out of 1.1 checks.' }
+      : { command: ['eval', 'sync', name, '--repo', repo], why: 'merges the workers\' parts into the packages and writes the positive fixture from the rules, once every worker has reported' },
   };
 }
+
+export const REVIEW_SCOPE_HINT = 'A repeated assertion needs a separate verdict for each scenario. Run `eval plan` again, have an independent reviewer complete the scenario-specific answers, then run `eval review --combine`.';
 
 // review.json from the reviewers' answer files under review/: eval review's
 // template (review is eval review's result) with each line's verdict and note
@@ -879,6 +926,9 @@ export function combineReview(repo, name, review, { inspect = false } = {}) {
   const files = numbered(folder);
   if (!files.length) throw new Error(`No answer file under .genesis/edd/${name}/review/: eval plan writes one per group there.`);
   const template = review.review_template;
+  const bare = ({ package: id, then }) => reviewLineKey({ package: id, then });
+  const scoped = new Set(template.lines.filter((line) => line.scenario).map(bare));
+  const ambiguous = new Set();
   const warnings = [];
   const answers = new Map();
   const loosens = new Map();
@@ -905,17 +955,33 @@ export function combineReview(repo, name, review, { inspect = false } = {}) {
     origins.push(data.review?.origin ?? null);
     if (typeof data.review?.note === 'string' && data.review.note.trim()) notes.push(`group ${parseInt(file, 10)}: ${data.review.note.trim()}`);
     for (const line of data.lines.filter((entry) => isRecord(entry) && entry.verdict)) {
-      const key = lineKey(line.package, line.then);
-      if (answers.has(key)) warnings.push(`"${line.then}" (${line.package}) is answered in ${answers.get(key).file} and in ${file}: the first answer counts.`);
-      else answers.set(key, { ...line, file });
+      if (typeof line.package !== 'string' || typeof line.then !== 'string') {
+        warnings.push(`${shown} has an answer without a package or THEN text. Recreate the answer from the review template.`);
+        continue;
+      }
+      // Earlier answer files identify a line only by its text and package.
+      // Never infer which of several scenarios was reviewed from file order.
+      if ((!line.requirement || !line.scenario) && scoped.has(bare(line))) {
+        if (inspect) throw Object.assign(new Error(REVIEW_SCOPE_HINT), { code: 'review_scope_required' });
+        if (!ambiguous.has(bare(line))) warnings.push(`${shown}: "${line.then}" (${line.package}). ${REVIEW_SCOPE_HINT}`);
+        ambiguous.add(bare(line));
+        continue;
+      }
+      const key = reviewLineKey(line);
+      if (answers.has(key)) {
+        const earlier = answers.get(key);
+        warnings.push(`"${line.then}" (${line.package}) is answered in ${earlier.file} and in ${file}. Provide one answer per line in each scenario.`);
+        answers.set(key, { ...earlier, verdict: null, note: null });
+      } else answers.set(key, { ...line, file });
     }
     for (const entry of list(data.packages).filter((item) => isRecord(item) && typeof item.loosens === 'boolean')) loosens.set(entry.package, entry);
   }
   const lines = template.lines.map((line) => {
-    const key = lineKey(line.package, line.then);
+    const key = reviewLineKey(line);
     const answer = answers.get(key);
     if (inspect && !answer) throw new Error('Review group is missing a verdict.');
     answers.delete(key);
+    if (!answer && ambiguous.has(bare(line))) return { ...line, verdict: null, note: null };
     return answer ? { ...line, run_digest: answer.run_digest ?? line.run_digest, verdict: answer.verdict, note: answer.note ?? null } : line;
   });
   for (const answer of answers.values()) warnings.push(`"${answer.then}" (${answer.package}) in ${answer.file} is no line of this review now, so its answer is left out.`);
@@ -932,7 +998,8 @@ export function combineReview(repo, name, review, { inspect = false } = {}) {
   }
   const file = reviewFile(repo, name);
   writeFileSync(file, `${JSON.stringify(combined, null, 2)}\n`);
-  const unanswered = lines.filter((line) => !line.verdict).map((line) => ({ package: line.package, then: line.then }));
+  const unanswered = lines.filter((line) => !line.verdict).map((line) => ({ package: line.package, then: line.then,
+    ...(line.scenario ? { requirement: line.requirement, scenario: line.scenario } : {}) }));
   return {
     change: name, file: relative(repo, file), lines: lines.length, answered: lines.length - unanswered.length, unanswered, origin, warnings,
     ...(unanswered.length || !origin ? {} : { suggestion: { command: ['eval', 'confirm', name, '--verdicts', relative(repo, file), '--by', 'NAME', '--ref', 'REF', '--repo', repo],

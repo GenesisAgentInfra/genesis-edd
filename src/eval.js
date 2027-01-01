@@ -127,6 +127,21 @@ const passedOn = (gap, layer = 'spec') => {
 // trimmed. Otherwise the text must match character for character.
 export const thenKey = (text) => text.replace(/\s+/g, ' ').trim();
 
+// Existing review files identify a line by package and text. Only a text
+// shared by distinct scenarios in one package needs the two extra fields.
+export const reviewLineKey = (row) => JSON.stringify([row.package ?? row.case, thenKey(String(row.then)), row.requirement, row.scenario]);
+export function scopeReviewLines(lines) {
+  const owners = new Map();
+  const keys = lines.map((row) => {
+    const key = reviewLineKey({ package: row.package ?? row.case, then: row.then });
+    const owner = reviewLineKey(row);
+    if (!owners.has(key)) owners.set(key, owner);
+    else if (owners.get(key) !== owner) owners.set(key, null);
+    return key;
+  });
+  return lines.map(({ requirement, scenario }, i) => owners.get(keys[i]) === null ? { requirement, scenario } : {});
+}
+
 // The packages that still use checks.json 1.0, from validateEval: ids in order.
 export const legacyPackages = (evals) => (evals?.cases ?? []).filter((item) => item.schema_version === '1.0').map((item) => item.id);
 
@@ -1564,6 +1579,22 @@ function receiptSelection(receipts) {
     && fields.every((field) => typeof field === 'string' && /^body(?:\.[^.*\s]+)+$/u.test(field)));
 }
 
+// A manual line can request scalar output fields of one recorded invocation.
+// Keep in sync with manual_reply in the shipped verifier. Never select a whole
+// dynamic object, a recorder field, or all replies of the program.
+const REPLY_SELECTION_ERROR = 'manual reply needs {record: 1, fields: ["id", "items.name"]} with one positive record number and 1–64 distinct public JSON fields. Select only scalars or named columns, without wildcards or credentials.';
+function replySelection(value) {
+  if (!record(value) || Object.keys(value).length !== 2 || !Number.isInteger(value.record) || value.record < 1 || value.record > 9999
+    || !Array.isArray(value.fields) || !value.fields.length || value.fields.length > 64) return false;
+  const fields = new Set(value.fields);
+  const privateKey = /(?:password|passwd|secret|authorization|credential|cookie|apikey|privatekey|accesskey|sessionid|token$|^key$|^stdin$|^stderr$|^stdout$)/i;
+  return fields.size === value.fields.length && value.fields.every((field) => {
+    if (typeof field !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\.[a-zA-Z][a-zA-Z0-9_-]{0,63})?$/.test(field)) return false;
+    const names = field.split('.');
+    return !(names.length > 1 && fields.has(names[0])) && !names.some((name) => privateKey.test(name.replace(/[-_]/g, '')));
+  });
+}
+
 // Enable display capture for new journeys in display-capable kits only.
 // Existing packages and explicit opt-outs retain their original plan.
 function desktopAvailable(kit) {
@@ -1609,12 +1640,49 @@ function evidenceOf(item, index) {
   return evidence ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
 }
 
+// Resolve a journey check to the actual entry in checks.journey. A package
+// generated before checks carried a scenario can still be read when the
+// original generated cN agrees with both its intent and its frozen line.
+export function journeyCheckOwner(handoff, checks) {
+  const lines = new Map();
+  const generated = new Map();
+  const keyOf = (intent, text) => JSON.stringify([intent, thenKey(String(text))]);
+  const entries = new Map((Array.isArray(checks.journey) ? checks.journey : []).filter(namedEntry).map((entry) => [scenarioKey(entry), entry]));
+  // cN was assigned in frozen Spec order. The author may have reordered
+  // journey or moved a check to manual since the package was generated.
+  for (const scenario of handoff ? scenariosOf(handoff) : []) {
+    const entry = entries.get(scenarioKey(scenario));
+    for (const [index, text] of (scenario.then ?? []).entries()) {
+      const key = keyOf(scenario.requirement, text);
+      if (scenario.path !== 'branch' && evidenceOf(scenario, index).evidence !== HUMAN) {
+        generated.set(`c${generated.size + 1}`, { key, entry });
+      }
+      if (!entry) continue;
+      if (!lines.has(key)) lines.set(key, new Set());
+      lines.get(key).add(entry);
+    }
+  }
+  return (check, text) => {
+    const key = keyOf(check.intent, text);
+    const candidates = lines.get(key);
+    if (!candidates) return null;
+    if (check.scenario !== undefined) return [...candidates].find((entry) => entry.name === check.scenario) ?? null;
+    if (candidates.size === 1) return candidates.values().next().value;
+    const slot = generated.get(check.id);
+    return slot?.key === key && slot.entry ? slot.entry : null;
+  };
+}
+
 // Derive exactly the same THEN lines and manual review obligations for a
 // design and a package. A design never supplies rules, verdicts or consent.
 function journeyOutline(plan) {
   const walked = plan.filter((item) => item.path !== 'branch');
-  const checks = walked.flatMap((item) => item.then.flatMap((line, index) => (evidenceOf(item, index).evidence === HUMAN ? []
-    : [{ intent: item.requirement, then: line, expect: line, role: 'gating', ...evidenceOf(item, index) }])))
+  const lines = walked.flatMap((item) => item.then.map((then, i) => ({
+    requirement: item.requirement, scenario: item.name, then, ...evidenceOf(item, i),
+  })));
+  const scope = scopeReviewLines(lines);
+  const checks = lines.flatMap(({ requirement, scenario, then, ...marks }, i) => marks.evidence === HUMAN ? []
+    : [{ intent: requirement, ...(scope[i].scenario ? { scenario } : {}), then, expect: then, role: 'gating', ...marks }])
     .map((check, index) => ({ id: `c${index + 1}`, ...check }));
   return {
     journey: walked.map((item) => ({ requirement: item.requirement, name: item.name,
@@ -1624,10 +1692,41 @@ function journeyOutline(plan) {
   };
 }
 
+const scenarioDetails = ({ case: id, requirement, statement, name, given, when, then, evidence }) =>
+  ({ id, requirement, statement, name, given, when, then, evidence });
+
 const successPath = (walked, workflow) => ({
   ...(workflow ? { workflow } : {}),
-  success_path: walked.map(({ case: id, requirement, statement, name, given, when, then, evidence }) =>
-    ({ id, requirement, statement, name, given, when, then, evidence })),
+  success_path: walked.map(scenarioDetails),
+});
+
+// Keep branches visible to the author without changing the journey, stage
+// bindings, or the frozen list of checks. A branch may be the actual target.
+function scenarioScope(plan) {
+  const branches = plan.filter(s => s.path === 'branch').map(scenarioDetails);
+  return { total: plan.length, success_path: plan.length - branches.length,
+    branches: branches.length, branch_scenarios: branches };
+}
+
+function designNext(brief, name, draft) {
+  const scope = brief.scenario_scope;
+  const steps = [];
+  if (scope.branches) {
+    steps.push(`A journey covers ${scope.success_path} of ${scope.total} scenarios. Review the ${scope.branches} excluded branch ${scope.branches === 1 ? 'scenario' : 'scenarios'} in scenario_scope.branch_scenarios.`);
+    if (scope.independent_command) {
+      steps.push(`To test each scenario independently, run edd ${scope.independent_command.join(' ')} before creating a journey.`);
+    }
+    if (!scope.success_path) return steps.join(' ');
+  }
+  if (brief.workflow) steps.push('For mutually exclusive Workflow outcomes, use a scenario set per references/commands.md.');
+  steps.push(`For a shared journey, write one case covering the success path. Run edd eval design ${name} --case-file case.json${draft ? ' --draft' : ''} --write.`);
+  return steps.join(' ');
+}
+
+const journeyCheckFields = ['rule', 'recipe', 'evidence', 'reply_fields'];
+const independentFormat = () => ({
+  schema_version: '1.1', unsupported_check_fields: [...journeyCheckFields],
+  guidance: 'After Spec export, run eval plan for the evidence_map and Task.md of each package. Read marked fields in your verifier. Leave 1.2-only fields out of tests/checks.json.',
 });
 
 function designOutline(plan, workflow) {
@@ -1867,7 +1966,7 @@ export function designJourney(repo, name, { caseFile, draft = false, write = fal
         evidence_proposals: 'Optional list of {scenario, line, source, observe} for outcomes without Spec EVIDENCE. Count THEN and AND from 1 per scenario. Choose human, desktop, reply, runner or a service bound on that stage. Only reply can add reply_fields, e.g. ["trains.0.id"]. Describe the observation and any cross-check. Proposals remain pending review or proof.' },
       environment: { gaps },
       ...(brief.browser ? { browser: 'Bind each named site on its stage with interface browser, a concrete GET page route and desktop true. A missing page can stay pending in a design. Never infer live access.' } : {}),
-      next: `For mutually exclusive Workflow outcomes, use a scenario set per references/commands.md. Otherwise write one shared case covering the success path. Run edd eval design ${name} --case-file case.json${draft ? ' --draft' : ''} --write.` };
+      next: designNext(brief, name, draft) };
   }
   const source = authoringSource(repo, name, draft);
   const { journeyCase, proposals, bindings } = loadJourneyCase(repo, name, caseFile, source, { design: true });
@@ -1882,7 +1981,7 @@ export function designJourney(repo, name, { caseFile, draft = false, write = fal
   const result = {
     design_version: 1, change: name, spec: source.id, draft: source.draft,
     status: environment.gaps.length ? 'environment_pending' : 'design', executable: false,
-    journey_case: journeyCase, records, ...designOutline(plan, source.handoff.workflow),
+    journey_case: journeyCase, records, scenario_scope: scenarioScope(plan), ...designOutline(plan, source.handoff.workflow),
     input_bindings: bindings === undefined ? [] : bindings,
     input_plan: inputBindingPlan(journeyCase, bindings, records, environment.gaps),
     ...(proposals ? { evidence_proposals: [...proposals.values()] } : {}),
@@ -2082,7 +2181,12 @@ export function newEval(repo, name, options = {}) {
     const publicSettings = record(settings) ? { ...settings } : settings;
     if (record(publicSettings)) delete publicSettings.live_browser;
     const services = Object.keys(local.services).filter((key) => local.services[key].kind === 'kit');
-    const pathItems = scenariosOf(source.handoff).filter((item) => item.path !== 'branch');
+    const all = scenariosOf(source.handoff);
+    const pathItems = all.filter((item) => item.path !== 'branch');
+    const scope = scenarioScope(all);
+    if (!workflow && !requiresBrowser(source.handoff) && !existsSync(path.join(eddDirectory(repo, name), 'evals', JOURNEY))) {
+      scope.independent_command = ['eval', 'new', name, ...(source.draft ? ['--draft'] : [])];
+    }
     const pages = pathItems.flatMap((item) => (item.evidence ?? []).filter(browserEvidence)
       .flatMap((mark) => mark.split(' ').slice(2).map((service) => ({ scenario: item.case, service }))));
     const connectedOrigin = screenServices(settings, pages.map(({ service }) => service));
@@ -2098,7 +2202,7 @@ export function newEval(repo, name, options = {}) {
       throw error;
     }
     return {
-      spec: source.id, ...launch, ...successPath(pathItems, workflow),
+      spec: source.id, scenario_scope: scope, ...launch, ...successPath(pathItems, workflow),
       ...(selected?.length ? { catalog: mockCatalog(selected), environment_catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null) }
         : { catalog: catalogBrief(local, options.cloud ? cloudCatalog() : null) }),
       desktop_default: desktopAvailable(kit),
@@ -2231,6 +2335,7 @@ export function newEval(repo, name, options = {}) {
   return {
     ...(preflight ? { preflight } : {}),
     change: name, spec: source.id, ...launch, draft: source.draft, directory: root, kit, created, kept: [...kept], skipped, unreadable: unnamed, out_of_line: outOfLine, warnings,
+    ...(!journey && created.length ? { package_format: independentFormat() } : {}),
     note: workflow
       ? 'Keep every Workflow stage in order in this shared journey. The final scenario also carries the constraints that apply across the whole run. Verify each trigger and the transfer of each required value between stages.'
       : journey && marked
@@ -2588,19 +2693,19 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     problem(shown, id, `${id} is named ${owner.get(id) === shown ? 'more than once in this part' : `in ${owner.get(id)} too`}: a check belongs to one part, as a rule, a recipe or a manual line.`);
     return false;
   };
-  // The entry of the scenario that holds a check's line: the only one of its
-  // requirement on the journey, else the one whose scenario in the Spec export
-  // the package is bound to has the line.
+  // Moving a check to manual must use the same scenario as validation and planning.
   let handoff;
   const specHandoff = () => {
     const ref = record(next.spec_ref) ? next.spec_ref : {};
     if (handoff === undefined) { try { handoff = boundHandoff(repo, ref.id, ref.sha256, ref.draft === true); } catch { handoff = null; } }
     return handoff;
   };
-  const holderOf = (requirement, text) => {
-    const candidates = entries.filter((entry) => entry.requirement === requirement);
-    if (candidates.length < 2) return candidates[0] ?? null;
-    return candidates.find((entry) => list(findScenario(specHandoff(), entry.requirement, entry.name)?.scenario.then).some((line) => thenKey(String(line)) === thenKey(text))) ?? null;
+  let ownerOf;
+  const holderOf = (check, text) => {
+    const candidates = entries.filter((entry) => entry.requirement === check.intent);
+    if (candidates.length < 2 && check.scenario === undefined) return candidates[0] ?? null;
+    ownerOf ??= journeyCheckOwner(specHandoff(), next);
+    return ownerOf(check, text);
   };
   const markerOf = (holder, text) => {
     if (!holder) return null;
@@ -2615,7 +2720,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     if (check.evidence !== 'reply' || check.reply_fields !== undefined) return false;
     if (!next.spec_ref) return true;
     const lines = check.then ? [check.then] : list(check.then_group);
-    return lines.length > 0 && lines.every((text) => nonempty(text) && ['', 'reply'].includes(markerOf(holderOf(check.intent, text), text)));
+    return lines.length > 0 && lines.every((text) => nonempty(text) && ['', 'reply'].includes(markerOf(holderOf(check, text), text)));
   };
   // A check a part moved to the manual lines, back as a gating check of its
   // lines, with the evidence the Spec's EVIDENCE marker gives its first line.
@@ -2628,25 +2733,28 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     const [evidence, ...fields] = nonempty(given) ? given.trim().split(/\s+/) : [];
     const marks = evidence && evidence !== 'human' ? { evidence, ...(evidence === 'reply' && fields.length ? { reply_fields: fields } : {}) } : {};
     const check = { id, intent: holder.requirement, ...(lines.length > 1 ? { then_group: lines } : { then: lines[0] }), expect: lines.join(' '), role: 'gating', ...marks };
+    if (entries.some((entry) => entry !== holder && list(findScenario(specHandoff(), entry.requirement, entry.name)?.scenario.then)
+      .some((line) => lines.some((text) => thenKey(line) === thenKey(text))))) check.scenario = holder.name;
     all.push(check);
     return check;
   };
   // Moves a check's line to the manual lines: null, or what keeps it from moving.
-  const moveToManual = (id, reason, observation, receipts) => {
-    const details = { reason, ...(observation ? { observation } : {}), ...(receipts ? { receipts } : {}) };
+  const moveToManual = (id, reason, observation, receipts, reply) => {
+    const details = { reason, ...(observation ? { observation } : {}), ...(receipts ? { receipts } : {}), ...(reply ? { reply } : {}) };
     const check = checkOf(id);
     if (!check) {
       const lines = movedLines(id);
       lines.forEach((line) => {
         delete line.observation;
         delete line.receipts;
+        delete line.reply;
         Object.assign(line, details);
       });
       return lines.length ? null : `${id} is no check of the package: a manual entry names a check of this group, and a line already judged by the user (Spec EVIDENCE human) has no check and needs no entry.`;
     }
     const texts = Array.isArray(check.then_group) ? check.then_group : [check.then];
     if (!texts.every(nonempty)) return `${id} names no THEN or AND line to move.`;
-    const holders = texts.map((text) => holderOf(check.intent, text));
+    const holders = texts.map((text) => holderOf(check, text));
     const lost = texts.filter((text, index) => !holders[index]);
     if (lost.length) return `which scenario on the journey holds "${lost.join('", "')}" cannot be told from ${id}'s intent ${check.intent ?? 'none'}.`;
     all.splice(all.indexOf(check), 1);
@@ -2683,7 +2791,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
           && !recipe && !requiresObservation(given, positiveServiceObservation)
           && !suppliedBeforeReply(part.reply_only?.[id], given, checks, kitDirectory(repo), checks.journey_case?.instruction ?? part.instruction)
           && !(part.reply_only?.[id]?.spec_literal && fixedSpecReply(part.reply_only[id], given, check,
-            findScenario(specHandoff(), check.intent, holderOf(check.intent, check.then)?.name)))) {
+            findScenario(specHandoff(), check.intent, holderOf(check, check.then)?.name)))) {
         problem(shown, id, 'this case uses the environment but the reply can pass without a positive service observation. Join the relevant read/effect with the outcome, or put a verbatim excerpt of the caller-supplied data in reply_only[check] when those data suffice. For an explicit contract constant use {"spec_literal":"the value"} with its single reply equality.');
       }
       if (checks.behavior_evidence === true && !recipe && ruleTree(given).some((leaf) => ['no_effect', 'unchanged'].includes(leaf?.type))
@@ -2696,11 +2804,12 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
     }
     if (part.manual !== undefined && !Array.isArray(part.manual)) problem(shown, null, 'manual lists {"check": id, "reason": why only a person can judge its line}.');
     for (const [index, given] of list(part.manual).entries()) {
-      if (!record(given) || !nonempty(given.check) || !nonempty(given.reason) || Object.keys(given).some((key) => !['check', 'reason', 'observation', 'receipts'].includes(key))) {
+      if (!record(given) || !nonempty(given.check) || !nonempty(given.reason) || Object.keys(given).some((key) => !['check', 'reason', 'observation', 'receipts', 'reply'].includes(key))) {
         problem(shown, null, `manual entry ${index + 1} is {"check": id, "reason": why only a person can judge its line}.`);
         continue;
       }
       if (!claim(shown, given.check)) continue;
+      if (given.reply !== undefined && !replySelection(given.reply)) { problem(shown, given.check, REPLY_SELECTION_ERROR); continue; }
       if (given.receipts !== undefined && !receiptSelection(given.receipts)) { problem(shown, given.check, 'manual receipts select only explicit body paths such as body.text, without paths, headers, wildcards or whole bodies.'); continue; }
       let observation = given.observation;
       if (observation === 'rule') {
@@ -2716,7 +2825,7 @@ function partsMerge(repo, directory, checks, standin, leftOut = new Set()) {
         const invalid = ruleProblems(observation, standin).filter((row) => !row.warning);
         if (invalid.length) { invalid.forEach((row) => problem(shown, given.check, row.text)); continue; }
       }
-      const kept = moveToManual(given.check, given.reason.trim(), observation, given.receipts);
+      const kept = moveToManual(given.check, given.reason.trim(), observation, given.receipts, given.reply);
       if (kept) problem(shown, given.check, kept);
       else manual.push(given.check);
     }
@@ -5296,9 +5405,18 @@ function validateCase(context, item, fail, warn, issue) {
     fail(`${NEW_CHECK_FIELDS.join(', ')} of a check, scenario.manual, and origin, note, then, kind and patch of a fixture belong to checks.json 1.1. Set schema_version to "1.1", or remove them.`);
   }
   const journeyPackage = checks.journey !== undefined;
-  if (checks.schema_version !== '1.2' && (journeyPackage || checks.out_of_scope !== undefined || checks.happened !== undefined
-    || list(checks.checks).some((check) => record(check) && ['rule', 'recipe', 'evidence', 'reply_fields'].some((key) => check[key] !== undefined)))) {
-    fail('rule, recipe, evidence and reply_fields of a check, and happened, journey and out_of_scope belong to checks.json 1.2. Set schema_version to "1.2", or remove them.');
+  if (checks.schema_version !== '1.2') {
+    const misplaced = list(checks.checks).flatMap((check, index) => {
+      const fields = journeyCheckFields.filter(key => record(check) && check[key] !== undefined);
+      return fields.length ? [`${check.id || 'check ' + (index + 1)} (${fields.join(', ')})`] : [];
+    });
+    if (journeyPackage || checks.out_of_scope !== undefined || checks.happened !== undefined || misplaced.length) {
+      if (checks.schema_version === '1.1' && !journeyPackage && misplaced.length) {
+        fail(`checks.json 1.1 cannot use 1.2-only fields on ${misplaced.join(', ')}. Keep the scenario's THEN lines and remove those fields. ${independentFormat().guidance}`);
+      } else {
+        fail('rule, recipe, evidence and reply_fields of a check, and happened, journey and out_of_scope belong to checks.json 1.2. Set schema_version to "1.2", or remove them.');
+      }
+    }
   }
   if (!['draft', 'confirmed'].includes(checks.status)) fail('status must be draft or confirmed.');
   summary.status = checks.status ?? null;
@@ -5395,23 +5513,23 @@ function validateCase(context, item, fail, warn, issue) {
       targets.push({ ...summary.scenario, scenario: target, manual: scenario.manual, label: 'scenario.manual' });
     }
   }
-  // The THEN and AND lines by their key, each with its first text: a line
-  // written twice in the Spec is one line, and so is a line of two scenarios
-  // on a journey. lineOf gives a journey's line its scenario, and journeyLines
-  // the lines of each requirement on the journey.
+  // A repeated line within a scenario is one obligation. Other scenarios
+  // may need separate checks or manual reviews for exactly the same words.
   const lineTexts = new Map();
   const lineOf = new Map();
   const journeyLines = new Map();
+  const byText = new Map();
+  const lineId = (owner, key) => journeyPackage ? JSON.stringify([owner.requirement, owner.name, key]) : key;
   for (const target of targets) {
     for (const text of target.scenario.then ?? []) {
       const key = thenKey(text);
-      if (!journeyPackage) { if (!lineTexts.has(key)) lineTexts.set(key, text); continue; }
+      const id = lineId(target, key);
+      if (lineTexts.has(id)) continue;
+      lineTexts.set(id, text);
+      byText.set(key, [...(byText.get(key) ?? []), id]);
+      if (!journeyPackage) continue;
       journeyLines.set(target.requirement, (journeyLines.get(target.requirement) ?? new Set()).add(key));
-      const first = lineOf.get(key);
-      if (!first) { lineTexts.set(key, text); lineOf.set(key, { requirement: target.requirement, scenario: target.name }); }
-      else if (first.scenario !== target.name || first.requirement !== target.requirement) {
-        warn(`${item.id}: "${text}" is a THEN or AND line of both scenario "${first.scenario}" and scenario "${target.name}" on the journey. Checks bind the text, so the copies count as one line, of "${first.scenario}".`);
-      }
+      lineOf.set(id, { requirement: target.requirement, scenario: target.name });
     }
   }
   const setup = new Set(targets.flatMap((target) => [...(target.scenario.given ?? []), ...(target.scenario.when ?? [])]).map(thenKey));
@@ -5426,13 +5544,28 @@ function validateCase(context, item, fail, warn, issue) {
     if (!nonempty(value)) { fail(`${label}: then must be one THEN or AND line of the scenario.`); return null; }
     if (!targets.length) return null;
     const key = thenKey(value);
-    if (lineTexts.has(key)) return key;
+    if (byText.has(key)) return key;
     const bare = thenKey(value.replace(KEYWORD, ''));
     // The keyword hint names only the keywords a THEN or AND line carries.
     const word = value.match(KEYWORD)?.[1].toUpperCase();
-    const hint = (word === 'THEN' || word === 'AND') && lineTexts.has(bare) ? ' The THEN or AND keyword is not part of the line.'
+    const hint = (word === 'THEN' || word === 'AND') && byText.has(bare) ? ' The THEN or AND keyword is not part of the line.'
       : setup.has(key) || setup.has(bare) ? ' That is a GIVEN or WHEN line, which sets the scenario up; a check verifies a THEN or AND line.' : '';
     fail(`${label}: then "${value}" is not a THEN or AND line of ${lineScope}.${hint} Its lines, exactly: ${quoted([...lineTexts.values()])}.`);
+    return null;
+  };
+  const ownerOf = journeyPackage ? journeyCheckOwner(handoff, checks) : null;
+  const bindCheck = (label, check, value) => {
+    const key = bind(label, value);
+    if (!journeyPackage || key === null) return key;
+    if (check.role === 'gating' && !journeyLines.get(check.intent)?.has(key)) {
+      if (journeyLines.has(check.intent)) fail(`${label}: "${value}" is a THEN or AND line of the journey, but of no scenario of ${check.intent}, its intent.`);
+      return null;
+    }
+    const ids = byText.get(key);
+    if (ids.length === 1 && check.scenario === undefined) return ids[0];
+    const owner = ownerOf(check, value);
+    if (owner) return lineId(owner, key);
+    fail(`${label}: specify scenario, the name of the scenario of ${check.intent} that "${value}" verifies.`);
     return null;
   };
   // The lines the user judges, each with its reason.
@@ -5445,11 +5578,13 @@ function validateCase(context, item, fail, warn, issue) {
       if (!record(entry)) { fail(`${label} needs then, the line, and reason, why no program can judge it.`); continue; }
       if (!nonempty(entry.reason)) fail(`${label} needs reason: why no program can judge the line.`);
       if (entry.check !== undefined && !(typeof entry.check === 'string' && /^[A-Za-z0-9_-]+$/.test(entry.check))) fail(`${label}: check is the id of the check a part moved here, as \`eval sync\` writes it.`);
-      const key = bind(label, entry.then);
-      if (key === null) continue;
-      if (journeyPackage && !(target.scenario.then ?? []).some((text) => thenKey(text) === key)) fail(`${label}: "${lineTexts.get(key)}" is no THEN or AND line of scenario "${target.name}".`);
+      const text = bind(label, entry.then);
+      if (text === null) continue;
+      const key = lineId(target, text);
+      if (!lineTexts.has(key)) fail(`${label}: "${entry.then}" is no THEN or AND line of scenario "${target.name}".`);
       else if (manual.has(key)) fail(`${label}: "${lineTexts.get(key)}" is in ${journeyPackage ? 'the manual lines of the journey' : 'scenario.manual'} more than once.`);
-      else manual.set(key, nonempty(entry.reason) ? entry.reason.trim() : null);
+      else manual.set(key, { ...(nonempty(entry.reason) ? { reason: entry.reason.trim() } : {}),
+        ...(replySelection(entry.reply) ? { reply: entry.reply } : {}) });
     }
   }
   // The checks that verify each line, the diagnostic ones that cite it, and
@@ -5509,6 +5644,8 @@ function validateCase(context, item, fail, warn, issue) {
   const standin = standinReader(kit.directory, directory);
   const report = (label, problem) => (problem.warning ? warn(`${item.id}: ${label}: ${problem.text}`) : fail(`${label}: ${problem.text}`));
   for (const line of manualEntries(checks).filter(record)) {
+    if (line.reply !== undefined && !replySelection(line.reply)) fail(REPLY_SELECTION_ERROR);
+    if (line.reply !== undefined && checks.schema_version !== '1.2') fail('manual reply requires checks.json 1.2 and its shipped verifier.');
     if (line.receipts !== undefined && !receiptSelection(line.receipts)) fail('manual receipts select only explicit body paths such as body.text, without paths, headers, wildcards or whole bodies.');
     if (line.observation !== undefined) {
       for (const problem of ruleProblems(line.observation, standin)) report(`manual observation for ${line.then}`, problem);
@@ -5588,18 +5725,12 @@ function validateCase(context, item, fail, warn, issue) {
         fail(`${label} cites ${check.intent ?? 'no requirement'}, which is not in the Spec. Every check needs a source.`);
       }
       if (kind === JUDGE) fail(`${label} is a judge, so its role is diagnostic: the user makes the line it judges gating when confirming the checks.`);
-      // A line bound, or null when it is a journey's line of another requirement.
-      const ownLine = (key) => {
-        if (!journeyPackage || key === null || !journeyLines.has(check.intent) || journeyLines.get(check.intent).has(key)) return key;
-        fail(`${label}: "${lineTexts.get(key)}" is a THEN or AND line of the journey, but of no scenario of ${check.intent}, its intent.`);
-        return null;
-      };
       let group = null;
       if (check.then_group !== undefined) {
         if (!Array.isArray(check.then_group) || check.then_group.length < 2 || check.then_group.length > GROUP_LIMIT) {
           fail(`${label}: then_group lists 2 to ${GROUP_LIMIT} THEN or AND lines of its scenario that can only fail together.`);
         } else {
-          const keys = check.then_group.map((value, index) => ownLine(bind(`${label} then_group entry ${index + 1}`, value)));
+          const keys = check.then_group.map((value, index) => bindCheck(`${label} then_group entry ${index + 1}`, check, value));
           if (keys.every((key) => key !== null)) {
             if (new Set(keys).size !== keys.length) fail(`${label}: then_group names a line more than once.`);
             else group = keys;
@@ -5609,7 +5740,7 @@ function validateCase(context, item, fail, warn, issue) {
       const codeKind = kind === CODE_TEST ? { kind: CODE_TEST } : {};
       if (check.then === undefined && check.then_group === undefined) fail(`${label} is gating, so it needs then: the THEN or AND line of its scenario it verifies.`);
       else if (check.then !== undefined) {
-        const key = ownLine(bind(label, check.then));
+        const key = bindCheck(label, check, check.then);
         if (key !== null && group && !group.includes(key)) fail(`${label}: then "${check.then}" is not one of its then_group lines.`);
         else if (key !== null && !group) add(bound, key, { check: check.id, expect: check.expect, ...codeKind });
       }
@@ -5623,7 +5754,7 @@ function validateCase(context, item, fail, warn, issue) {
       if (current && check.then_group !== undefined) fail(`${label}: then_group belongs to a gating check; a diagnostic check covers no line.`);
       // A diagnostic check may cite a line, but it covers none. A judge's line is the user's.
       if (current && check.then !== undefined && kind !== JUDGE) {
-        const key = bind(label, check.then);
+        const key = bindCheck(label, check, check.then);
         if (key !== null) add(cited, key, { check: check.id, expect: check.expect });
       }
       if (!current && check.role === 'gating' && summary.scenario && requirements.has(check.intent) && check.intent !== summary.scenario.requirement) {
@@ -5644,7 +5775,7 @@ function validateCase(context, item, fail, warn, issue) {
       let key = null;
       if (check.then === undefined) fail(`${label} is a judge, so it needs then: the line of scenario.manual it judges.`);
       else {
-        key = bind(label, check.then);
+        key = bindCheck(label, check, check.then);
         if (key !== null && !manual.has(key)) fail(`${label} is a judge, so then names a line the user judges, and "${lineTexts.get(key)}" is not in scenario.manual.`);
       }
       if (key !== null && manual.has(key)) add(judgedBy, key, { check: check.id, ...(program ? { program } : {}) });
@@ -5682,12 +5813,11 @@ function validateCase(context, item, fail, warn, issue) {
     }
   }
   summary.manual = manual.size;
-  const keyed = [...lineTexts].map(([key, text]) => {
+  summary.lines = [...lineTexts].map(([key, text]) => {
     const status = !current ? 'unbound' : bound.has(key) ? 'gating' : manual.has(key) ? 'manual' : 'uncovered';
-    return [key, { ...(journeyPackage ? lineOf.get(key) : {}), then: text, status, gating: bound.get(key) ?? [], diagnostic: cited.get(key) ?? [], judges: judgedBy.get(key) ?? [],
-      ...(status === 'manual' && manual.get(key) ? { reason: manual.get(key) } : {}) }];
+    return { ...lineOf.get(key), then: text, status, gating: bound.get(key) ?? [], diagnostic: cited.get(key) ?? [], judges: judgedBy.get(key) ?? [],
+      ...(status === 'manual' ? manual.get(key) : {}) };
   });
-  summary.lines = keyed.map(([, row]) => row);
   const allManual = lineTexts.size > 0 && [...lineTexts.keys()].every((key) => manual.has(key));
   if (!summary.gating && !(current && allManual)) {
     fail(!current ? 'At least one gating check is required.' : journeyPackage ? 'At least one gating check is required, unless the manual lines of the journey list every THEN and AND line of it.'
@@ -5744,12 +5874,12 @@ function validateCase(context, item, fail, warn, issue) {
   const gatingIds = gatingChecks.map((check) => check.id);
   const codeIds = new Set(gatingChecks.filter((check) => check.kind === CODE_TEST).map((check) => check.id));
   const ruledIds = new Set(gatingChecks.filter((check) => record(check.rule) && (check.kind ?? 'verifier') === 'verifier').map((check) => check.id));
-  for (const [key, row] of keyed) {
+  for (const row of summary.lines) {
     if (row.status !== 'gating') { row.counterexamples = []; continue; }
     const own = new Set(row.gating.map((entry) => entry.check));
     const grouped = row.gating.some((entry) => entry.group);
     const code = row.gating.some((entry) => entry.kind === CODE_TEST);
-    row.counterexamples = reviewed.filter((fixture) => (fixture.line === null ? fixture.then === undefined && !grouped : fixture.line === key)
+    row.counterexamples = reviewed.filter((fixture) => (fixture.line === null ? fixture.then === undefined && !grouped : fixture.line === thenKey(row.then))
       && (!code || fixture.patch)
       && gatingIds.every((id) => (own.has(id) ? fixture.expect[id] === 'fail'
         : codeIds.has(id) && !fixture.patch && fixture.expect[id] === undefined ? true : ['pass', 'unknown'].includes(fixture.expect[id]))))
@@ -6015,8 +6145,7 @@ export function validateEval(repo, name, { proofProvider = changeEnvironment(rep
         `${item.id} is bound to a Spec draft (${short(bound)}), not to an export: it can be validated and proved, and nothing confirms, baselines or runs it until it is bound to an export.`,
         { case: item.id, path: `${where}/tests/checks.json`, draft: bound }));
     }
-    // A journey package's rows are each of the scenario on its journey the
-    // line is first of.
+    // Collect each journey row under the scenario its check or manual line belongs to.
     for (const scenario of summary.journey ?? (summary.scenario ? [summary.scenario] : [])) {
       const key = scenarioKey(scenario);
       const own = summary.journey ? rows.filter((row) => row.requirement === scenario.requirement && row.scenario === scenario.name) : rows;
