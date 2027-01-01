@@ -38,6 +38,10 @@ writes it.
 - `edd eval design <change> [--draft]` reads the offline brief. Supply
   `--case-file case.json --write` to save the shared journey in
   `.genesis/edd/<change>/design.json`. Omit `--write` for a dry run.
+  Compare `scenario_scope.total` with `scenario_scope.success_path`.
+  `branch_scenarios` lists the examples a success journey would exclude.
+  When each example needs its own input, follow `scenario_scope.independent_command`
+  if offered. For a Workflow use [independent Workflow scenarios](#independent-workflow-scenarios).
   A proposed HTTPS origin on a browser need describes a required destination.
   Only the project owner can authorize it. A missing page can remain pending.
   Missing stages, API requirements and invalid bindings still need correction.
@@ -83,6 +87,12 @@ writes it.
   It never rewrites a package or renames a folder. With `--draft` the
   packages bind to a valid Spec draft (kept under `spec-drafts/`): they can
   be validated and proved, never confirmed or run.
+  These packages use checks.json 1.1. Read `package_format` at creation and
+  each package's `evidence_map` in `eval plan`. It maps check IDs to marked
+  Spec evidence and reply fields. Use those fields in the verifier and test
+  it against the positive fixture. Keep the original THEN lines. The 1.2
+  fields `rule`, `recipe`, `evidence` and `reply_fields` are invalid on 1.1
+  checks. Leave the version unchanged and run `edd eval validate <change>`.
   - `--trace-input /path/in/container.json`: the caller supplies a JSON
     object read-only at that path. Implement `evaluate(trace)` in
     `tests/assess.py`, returning each check id mapped to
@@ -544,8 +554,18 @@ formal runs this way. Leave transport recovery to the client.
 
 For `outcome_unknown` or an interrupted job, keep the check directory and
 run `--plan-upload` yourself. Preview checks admission using GET, including
-when a job ID was lost. `recover_existing` entries are bound to their original
-jobs; they consume no new starts. A closed, never-accepted request is recorded
+when a job ID was lost. Each `recover_existing` entry reuses its original
+job and consumes no new start. A completed worker can still have an
+interrupted download (`result_unavailable`). Keep its original logs, even
+if the server already confirmed cleanup. Preview again in the same project
+without `--case`. Check both the recovery entries and `max_jobs`. When all
+remaining work is recovery, the reviewed Check command still takes the
+approval flags and only retrieves existing results. It verifies the
+expected fixture or probe before recording a proof. For older records
+missing local proof metadata (`proof_required`), use this Check path so EDD
+can rebuild the original request. Stop if the package or job binding differs.
+
+A closed, never-accepted request is recorded
 in `confirmed_unaccepted` with source `cloud`. Recheck `admission_pending`
 after the admission window (up to two minutes). Never retry manually or ask
 the user to transfer job files, IDs or digests. Never infer non-acceptance

@@ -6,7 +6,7 @@ import { recordedCode } from './spec.js';
 import {
   changeTier, confirmationFile, confirmationId, confirmationMatch, digestsAt, eddDirectory, entryDigests, evalSnapshot, evidenceReview, exportScenarioDigest, fullTierByUser, kitSettings,
   latestConfirmation, matchFiles, networkUndeclared, networkUndeclaredText, packagesBetween, proposedTier, readConfirmation, requireSpec, reviewFile, samePackage, scenariosNamed,
-  thenKey, unboundDigest, validateEval, variabilitySignals,
+  reviewLineKey, scopeReviewLines, thenKey, unboundDigest, validateEval, variabilitySignals,
 } from './eval.js';
 import {
   CODE_KIND, JUDGE_KIND, activeLoop, attemptsUndecided, changeLock, codeIdentity, codeSnapshot, commitCode, declare, draftBound, estimateRuns, isInterrupted, isLost, isTrial, judgeKey,
@@ -48,7 +48,18 @@ const loopPhaseOf = (state) => {
   if (state.phase === undefined) state.phase = state.loop ? phaseOf(state.repo, state.name) : null;
   return state.phase;
 };
-const lineKey = (id, then) => `${id}\n${thenKey(then)}`;
+// Full coverage and confirmation rows carry scenario information for all
+// lines. Compact review files need it only where the text is ambiguous.
+const bareLine = (row) => ({ package: row.package ?? row.case, then: row.then });
+function reviewReferences(rows) {
+  const scopes = scopeReviewLines(rows);
+  const shared = new Set(rows.filter((_, i) => scopes[i].scenario).map((row) => reviewLineKey(bareLine(row))));
+  const ref = (row) => {
+    const line = bareLine(row);
+    return shared.has(reviewLineKey(line)) ? { ...line, requirement: row.requirement, scenario: row.scenario } : line;
+  };
+  return { ref, key: (row) => reviewLineKey(ref(row)) };
+}
 // Files named in a message: the first ten, then how many more.
 const named = (files) => (files.length > 10 ? `${files.slice(0, 10).join(', ')} and ${files.length - 10} more` : files.join(', '));
 // Kept to four significant digits, as the strength of an acceptance is.
@@ -109,7 +120,7 @@ function reviewState(repo, name) {
   // `case:then`.
   const judgeGating = Array.isArray(latest?.judge_gating) ? latest.judge_gating.map(String) : [];
   return { repo, name, handoff, evals, spec, root, snapshot, read, entries, latest, match, answers, expectations, expectationsError, loop, runsDirectory, runs, usable, base, kit, ready,
-    declared, lines, proofs, judgeGating, pool: sameCodeResults(repo, runsDirectory, spec, runs), signals: variabilitySignals(repo, name), ledger: ledgerState(runsDirectory) };
+    declared, lines, proofs, judgeGating, ...reviewReferences(evals.then_lines), pool: sameCodeResults(repo, runsDirectory, spec, runs), signals: variabilitySignals(repo, name), ledger: ledgerState(runsDirectory) };
 }
 
 // A line of scenario.manual that a judge check judges, and its judge checks.
@@ -125,7 +136,7 @@ const judgeHeld = (row, judgeGating) => judgedLine(row) && judgeGating.includes(
 // user judges, unless judgeGating made its judge check gating.
 function proofOf(state, row, judgeGating = state.judgeGating) {
   if (row.status !== 'gating' && !judgeHeld(row, judgeGating)) return null;
-  const proof = state.proofs.get(proofKey(row.case, row.then));
+  const proof = state.proofs.get(proofKey(row));
   return proof ? { sources: proof.sources, baseline: proof.baseline, counterexamples: proof.counterexamples, ...(proof.missing ? { missing: proof.missing } : {}) }
     : { sources: [], baseline: null, counterexamples: [], missing: ['no proof could be read'] };
 }
@@ -295,7 +306,7 @@ function reboundSince(state, id, from) {
 // answers only whether the diff of a changed package loosens a THEN line.
 function carried(state, row) {
   const lineOf = (source) => {
-    const line = (source.lines ?? []).find((entry) => entry.package === row.case && nonempty(entry.then) && thenKey(entry.then) === thenKey(row.then));
+    const line = (source.lines ?? []).find((entry) => nonempty(entry.then) && state.key(entry) === state.key(row));
     return line ? { verdict: line.verdict ?? null, note: line.note ?? null, origin: source.review?.origin ?? null } : null;
   };
   // A package carried from an earlier export keeps the verdicts of the
@@ -360,7 +371,7 @@ function carriedPackages(state) {
   state.carried = reboundPackages(state).flatMap((bound) => {
     const source = entries.find((entry) => entry.packages?.[bound.package] && reboundSince(state, bound.package, entry.spec.sha256));
     if (!source) return [];
-    const keys = (rows, own) => [...new Set(rows.filter((row) => own(row)).map((row) => thenKey(String(row.then))))].sort();
+    const keys = (rows, own) => [...new Set(rows.filter((row) => own(row)).map(state.key))].sort();
     const was = (source.lines ?? []).filter((line) => isRecord(line) && line.package === bound.package && nonempty(line.then));
     const now = keys(state.lines, (row) => row.case === bound.package);
     if (!was.length || was.some((line) => !VERDICTS.includes(line.verdict)) || JSON.stringify(keys(was, () => true)) !== JSON.stringify(now)) return [];
@@ -383,7 +394,7 @@ const carriedShown = (state) => carriedPackages(state).map(({ source, ...entry }
 function answered(state, row) {
   const answers = state.answers;
   if (!isRecord(answers) || !Array.isArray(answers.lines) || answers.spec !== state.spec || answers.review?.origin !== 'review') return null;
-  const line = answers.lines.find((entry) => isRecord(entry) && entry.package === row.case && nonempty(entry.then) && thenKey(entry.then) === thenKey(row.then)
+  const line = answers.lines.find((entry) => isRecord(entry) && nonempty(entry.then) && state.key(entry) === state.key(row)
     && VERDICTS.includes(entry.verdict) && answersPackage(entry, state, row.case));
   return line ? { verdict: line.verdict, note: line.note ?? null } : null;
 }
@@ -401,7 +412,7 @@ function template(state) {
     review: { origin: null, note: null },
     lines: state.lines.map((row) => {
       const before = carried(state, row) ?? answered(state, row);
-      return { package: row.case, then: row.then, run_digest: state.snapshot.run_digest?.[row.case] ?? null, verdict: before?.verdict ?? null, note: before?.note ?? null };
+      return { ...state.ref(row), run_digest: state.snapshot.run_digest?.[row.case] ?? null, verdict: before?.verdict ?? null, note: before?.note ?? null };
     }),
     ...(revised.length ? { packages: revised.map((entry) => ({ package: entry.id, run_digest: state.snapshot.run_digest?.[entry.id] ?? null, loosens: null, note: null })) } : {}),
   };
@@ -847,11 +858,11 @@ function reviewLines(state, answers) {
       if (!isRecord(fixture) || !nonempty(fixture.name)) continue;
       (fixtures[fixture.origin] ?? fixtures.author).push(fixture.name);
     }
-    const answer = given?.lines.find((entry) => isRecord(entry) && entry.package === row.case && nonempty(entry.then) && thenKey(entry.then) === thenKey(row.then)
+    const answer = given?.lines.find((entry) => isRecord(entry) && nonempty(entry.then) && state.key(entry) === state.key(row)
       && answersPackage(entry, state, row.case));
     const before = carried(state, row);
     return {
-      requirement: row.requirement, scenario: row.scenario, package: row.case, then: row.then, status: row.status,
+      requirement: row.requirement, scenario: row.scenario, ...state.ref(row), status: row.status,
       checks: [...row.gating.map((entry) => ({ id: entry.check, expect: entry.expect, role: 'gating' })),
         ...row.diagnostic.map((entry) => ({ id: entry.check, expect: entry.expect, role: 'diagnostic' }))],
       diagnostic: row.diagnostic.map((entry) => entry.check), fixtures, counterexamples: row.counterexamples ?? [],
@@ -874,37 +885,41 @@ function mustDecideOf(state, lines) {
   const { evals, match } = state;
   const mustDecide = [];
   for (const row of evals.then_lines.filter((entry) => entry.status === 'uncovered')) {
-    mustDecide.push({ code: 'then_uncovered', package: row.case, then: row.then,
+    mustDecide.push({ code: 'then_uncovered', ...state.ref(row),
       message: `No gating check verifies "${row.then}" (${row.case}) and scenario.manual does not list it for the user to judge, so the checks cannot be confirmed.` });
   }
   for (const row of evals.then_lines.filter((entry) => entry.status === 'manual')) {
-    mustDecide.push({ code: 'manual_line', package: row.case, then: row.then, reason: row.reason ?? null,
-      message: `No check verifies "${row.then}" (${row.case}): ${row.reason ?? 'no reason given'}. The user judges it at acceptance, from what the evaluated agent produced. They agree to that, or ask for a check.` });
+    const retention = row.reply
+      ? `The verifier will save public JSON fields ${row.reply.fields.join(', ')} from reply ${row.reply.record} in behavior.json for review. Check that these fields may be retained.`
+      : 'No JSON reply fields have been selected for manual review. Identify another source of evidence or select the necessary public fields before running.';
+    mustDecide.push({ code: 'manual_line', ...state.ref(row), reason: row.reason ?? null,
+      ...(row.reply ? { reply: row.reply } : {}),
+      message: `No check verifies "${row.then}" (${row.case}): ${row.reason ?? 'no reason given'}. ${retention} The user judges it at acceptance, from what the evaluated agent produced. They agree to that, or ask for a check.` });
   }
   // Gating checks whose expect is worded otherwise than their line, in one
   // item: the user reads whether each says the same.
   const reworded = evals.then_lines.filter((entry) => entry.status === 'gating').flatMap((row) => row.gating
-    .filter((entry) => thenKey(entry.expect) !== thenKey(row.then)).map((entry) => ({ package: row.case, then: row.then, check: entry.check, expect: entry.expect })));
+    .filter((entry) => thenKey(entry.expect) !== thenKey(row.then)).map((entry) => ({ ...state.ref(row), check: entry.check, expect: entry.expect })));
   if (reworded.length) {
     mustDecide.push({ code: 'expect_differs', lines: reworded,
       message: `${reworded.length === 1 ? 'The expect of this gating check is' : 'The expects of these gating checks are'} worded otherwise than ${reworded.length === 1 ? 'its line' : 'their lines'}: ${reworded.map((entry) => `${entry.package}/${entry.check} expects "${entry.expect}" for "${entry.then}"`).join('; ')}. The user reads whether each says the same, no less and no more.` });
   }
   for (const row of evals.then_lines.filter((entry) => entry.status === 'gating' && entry.counterexamples?.length
     && entry.counterexamples.every((item) => item.origin === 'self-review'))) {
-    mustDecide.push({ code: 'self_review_only', package: row.case, then: row.then,
+    mustDecide.push({ code: 'self_review_only', ...state.ref(row),
       message: `Only a self-review counterexample stands behind "${row.then}" (${row.case}): the author wrote it without a second reader. The user decides whether that is enough.` });
   }
   // A line a program checks that the reviewer found asks less, or more, than
   // it says: the agent fixes the check or moves the line to scenario.manual,
   // or the user accepts the check as it is (--accept-verdict, with a reason).
   for (const row of lines.filter((entry) => entry.status === 'gating' && ACCEPTABLE.includes(entry.review?.verdict))) {
-    mustDecide.push({ code: 'verdict_acceptable', package: row.package, then: row.then, verdict: row.review.verdict, note: row.review.note ?? null,
+    mustDecide.push({ code: 'verdict_acceptable', ...state.ref(row), verdict: row.review.verdict, note: row.review.note ?? null,
       message: `The reviewer found that the checks of "${row.then}" (${row.package}) ask ${row.review.verdict === 'weaker' ? 'less' : 'more'} than the line says${nonempty(row.review.note) ? `: ${row.review.note.trim()}` : ''}. The check is fixed, or the line moves to scenario.manual, or the user accepts the check as it is, with a reason, and the acceptance says so for this line.` });
   }
   // The author's own verdicts on whether the checks say what a line says.
   const selfJudged = lines.filter((row) => row.review?.verdict && row.review.origin === 'self-review');
   if (selfJudged.length) {
-    mustDecide.push({ code: 'self_review_verdict', lines: selfJudged.map((row) => ({ package: row.package, then: row.then, verdict: row.review.verdict, carried: row.review.carried })),
+    mustDecide.push({ code: 'self_review_verdict', lines: selfJudged.map((row) => ({ ...state.ref(row), verdict: row.review.verdict, carried: row.review.carried })),
       message: `The author judged ${selfJudged.length === 1 ? 'this line' : 'these lines'} without a second reader (review.origin self-review): ${selfJudged.map((row) => `"${row.then}" (${row.package}) ${row.review.verdict}`).join('; ')}. The user decides whether that is enough.` });
   }
   for (const entry of match?.packages ?? []) {
@@ -1014,7 +1029,8 @@ function mustDecideOf(state, lines) {
   // the verdict faithful for it and a proof that its check can fail.
   const gatingJudges = new Set(state.judgeGating);
   for (const entry of kindChecks(state, JUDGE_KIND)) {
-    const proof = entry.then === null ? null : state.proofs.get(proofKey(entry.package, entry.then)) ?? null;
+    const judged = state.lines.find((row) => row.case === entry.package && judgeChecksOf(row).includes(entry.check));
+    const proof = judged ? state.proofs.get(proofKey(judged)) ?? null : null;
     mustDecide.push({ code: 'judge_check', package: entry.package, check: entry.check, then: entry.then, gating: gatingJudges.has(judgeKey(entry.package, entry.then)),
       proof: proof ? { sources: proof.sources, baseline: proof.baseline, counterexamples: proof.counterexamples, ...(proof.missing ? { missing: proof.missing } : {}) } : null,
       message: `${entry.package}/${entry.check} judges "${entry.then ?? 'its line'}" with the project's own judging program. Its result is diagnostic and needs no proof unless the user makes the line gating at confirmation (--judge-gating ${entry.package}:THEN). Made gating, it counts in a run's verdict like any gating check, and \`eval confirm\` takes the line only with the verdict faithful, not not_observable, and with a proof that the check can fail: its failure, with evidence, at a baseline that expected fail, or a reviewer's counterexample naming the line in its then that \`eval check\` proved. ${proof?.sources.length ? `That proof holds now (${proof.sources.join(', ')}).` : `No such proof holds now${proof?.missing?.length ? ` (${proof.missing.join('; ')})` : ''}.`}` });
@@ -1130,19 +1146,19 @@ export function reviewEval(repo, name) {
     : deliveryProblem ? 'invalid' : staleAnswers.length ? 'stale' : 'ready',
     problems: deliveryProblem ? [deliveryProblem] : staleAnswers };
   const repair = delivery.state !== 'ready' ? [] : state.lines.flatMap((row) => {
-    const answer = answers.lines.find((entry) => lineKey(entry.package, entry.then) === lineKey(row.case, row.then));
+    const answer = answers.lines.find((entry) => reviewLineKey(entry) === state.key(row));
     const acceptable = row.status === 'gating' || judgeHeld(row, state.judgeGating)
       ? ['faithful', ...ACCEPTABLE].includes(answer.verdict) : row.status === 'manual' && answer.verdict === 'not_observable';
-    return acceptable ? [] : [{ package: row.case, then: row.then, verdict: answer.verdict }];
+    return acceptable ? [] : [{ ...state.ref(row), verdict: answer.verdict }];
   });
-  const open = (row) => proposed.lines.find((entry) => entry.package === row.case && thenKey(entry.then) === thenKey(row.then))?.verdict === null;
+  const open = (row) => proposed.lines.find((entry) => reviewLineKey(entry) === state.key(row))?.verdict === null;
   // A judged line the latest confirmation made gating is asked about as a
   // line its judge check verifies.
   const checkedBy = (row) => (row.status === 'gating' ? row.gating.map((entry) => entry.check) : judgeChecksOf(row));
   const questions = [
     ...state.lines.filter(open).map((row) => (row.status === 'gating' || judgeHeld(row, state.judgeGating)
-      ? { package: row.case, then: row.then, ask: `${checkedBy(row).length === 1 ? 'Does' : 'Do'} ${checkedBy(row).join(', ')} of ${row.case} say what "${row.then}" says, no weaker and no stronger? Answer faithful, weaker, stronger, different, vacuous or not_observable, with a note.` }
-      : { package: row.case, then: row.then, ask: `No check verifies "${row.then}" of ${row.case}: ${row.reason ?? 'no reason given'}. Answer not_observable when no program can judge it; otherwise say how one could, with the verdict a check would get.${judgedLine(row) ? ` Its judge check ${judgeChecksOf(row).join(', ')} is diagnostic; a confirmation that makes it gating (--judge-gating) takes the line only with the verdict faithful for that judge.` : ''}` })),
+      ? { ...state.ref(row), ask: `${checkedBy(row).length === 1 ? 'Does' : 'Do'} ${checkedBy(row).join(', ')} of ${row.case} say what "${row.then}" says, no weaker and no stronger? Answer faithful, weaker, stronger, different, vacuous or not_observable, with a note.` }
+      : { ...state.ref(row), ask: `No check verifies "${row.then}" of ${row.case}: ${row.reason ?? 'no reason given'}. Answer not_observable when no program can judge it; otherwise say how one could, with the verdict a check would get.${judgedLine(row) ? ` Its judge check ${judgeChecksOf(row).join(', ')} is diagnostic; a confirmation that makes it gating (--judge-gating) takes the line only with the verdict faithful for that judge.` : ''}` })),
     ...revisedPackages(state).map((entry) => ({ package: entry.id,
       ask: `Read the diff of ${entry.id} since the checks were confirmed (${named(matchFiles({ packages: [entry], kit: match.kit })) || 'its package or the kit'}). Does it loosen a THEN line? Answer loosens true or false, with a note.` })),
   ];
@@ -1197,11 +1213,11 @@ export function reviewEval(repo, name) {
   // a group check covers always needs its own. A judged line the latest
   // confirmation made gating needs one while it has no proof.
   const lacking = state.lines.filter((row) => (row.status === 'gating' && !(row.counterexamples ?? []).length
-    && (!light || !state.proofs.get(proofKey(row.case, row.then))?.sources.length))
-    || (judgeHeld(row, state.judgeGating) && !state.proofs.get(proofKey(row.case, row.then))?.sources.length));
+    && (!light || !state.proofs.get(proofKey(row))?.sources.length))
+    || (judgeHeld(row, state.judgeGating) && !state.proofs.get(proofKey(row))?.sources.length));
   // Counterexamples written but not proved yet wait for `eval check`.
   const unproved = light ? state.lines.filter((row) => row.status === 'gating' && (row.counterexamples ?? []).length
-    && !state.proofs.get(proofKey(row.case, row.then))?.sources.length) : [];
+    && !state.proofs.get(proofKey(row))?.sources.length) : [];
   // In a new project no package runs before it is connected, so no
   // counterexample can be proved yet: the reviewer judges the checks now, and
   // writes and proves the counterexamples once the packages are connected.
@@ -1253,7 +1269,7 @@ export function reviewEval(repo, name) {
       : `Then read the verifier and answer each question into review.json, from the review_template of this review (\`eval review --template FILE\` writes it to FILE, outside the project)${lacking.length && !finished ? ', which the reviewer gets with the questions once the counterexamples are proved' : ''}: a verdict and a note for every line${diffs}. The template names each package by its run_digest, which a counterexample leaves as it was; a fix to the verifier changes the package, and the template of the review before it no longer answers for it.${keptLines ? ` ${keptLines} line${keptLines === 1 ? ' keeps its' : 's keep their'} verdict from the last confirmation in the template (must_show.lines[].carried), since what ${keptLines === 1 ? 'its package checks' : 'their packages check'} did not change: checks.json without fixtures, the rest of tests/ and the kit's verifier/.${revisedNow ? ` For ${keptLines === 1 ? 'it' : 'them'}, the question left is whether the diff of a changed package loosens a THEN line.` : ''}` : ''}${light ? ' For a line proved by its failure before the change, the baseline must have failed for the behavior this line changes, not for another reason.' : ''} Set review.origin to review, or to self-review when the author reviews alone.`,
     evidence_review: evidenceReview,
     // The lines that need a counterexample.
-    lines: later || finished ? [] : lacking.map((row) => ({ package: row.case, then: row.then })),
+    lines: later || finished ? [] : lacking.map(state.ref),
     // What the reviewer may read from the start. An entry here inside a
     // withheld folder, as what the program wrote at the baseline is, is given.
     give: [...new Set([relative(path.join(repo, 'openspec/changes', name, 'specs')), ...given, KIT_NOTES, ...kitGiven, ...evidence])],
@@ -1332,19 +1348,24 @@ function unreadableReview(answers) {
 // The same identity and coverage checks for a delivered review and for the
 // user's confirmation. Call only after unreadableReview has accepted it.
 function staleReview(state, answers) {
-  const wanted = new Map(state.lines.map((row) => [lineKey(row.case, row.then), row]));
+  const wanted = new Map(state.lines.map((row) => [state.key(row), row]));
   const given = new Set();
   const stale = [];
   if (answers.spec !== state.spec) stale.push(`it answers for another Spec export (${answers.spec.slice(7, 19)})`);
   for (const line of answers.lines) {
-    const key = lineKey(line.package, line.then);
+    const key = reviewLineKey(line);
     const row = wanted.get(key);
-    if (!row) stale.push(`"${line.then}" (${line.package}) is no line of these packages`);
+    if (!row && Object.hasOwn(state.ref(line), 'scenario') && !line.scenario) {
+      stale.push(`"${line.then}" (${line.package}) occurs in multiple scenarios. Recreate the review and answer each scenario separately.`);
+    } else if (!row) stale.push(`"${line.then}" (${line.package}) is no line of these packages`);
     else if (given.has(key)) stale.push(`"${line.then}" (${line.package}) is answered twice`);
     else if (!answersPackage(line, state, row.case)) stale.push(`"${line.then}" (${line.package}) was answered for another version of the package`);
     given.add(key);
   }
-  for (const [key, row] of wanted) if (!given.has(key)) stale.push(`"${row.then}" (${row.case}) has no answer`);
+  for (const [key, row] of wanted) if (!given.has(key)) {
+    const where = state.ref(row).scenario ? `${row.case}, ${row.requirement} / ${row.scenario}` : row.case;
+    stale.push(`"${row.then}" (${where}) has no answer`);
+  }
   for (const entry of revisedPackages(state)) {
     const answer = (answers.packages ?? []).find((item) => item.package === entry.id);
     if (!answer) stale.push(`${entry.id} changed since the checks were confirmed, and no answer says whether its diff loosens a THEN line`);
@@ -1360,7 +1381,7 @@ function staleReview(state, answers) {
 // The items that refuse a confirmation (then_uncovered, network_undeclared)
 // never reach a written entry.
 function decisionOf(item, plan, judgeGating, accepted = new Map()) {
-  if (item.code === 'verdict_acceptable') return { decision: accepted.has(lineKey(item.package, item.then)) ? 'accepted' : 'not_accepted' };
+  if (item.code === 'verdict_acceptable') return { decision: accepted.has(reviewLineKey(item)) ? 'accepted' : 'not_accepted' };
   if (item.code === 'judge_check') return { decision: judgeGating.includes(judgeKey(item.package, item.then)) ? 'gating' : 'diagnostic' };
   if (item.code === 'plan_changed_since_confirmation') return { decision: { agent: plan.agent ?? null, model: plan.model ?? null } };
   if (item.code === 'baseline_plan_recorded') return { decision: { attempts: plan.attempts ?? null, agent: plan.agent ?? null, model: plan.model ?? null } };
@@ -1406,7 +1427,7 @@ export function confirmEval(repo, name, options = {}) {
   if (reasonsGiven.length > 1 && reasonsGiven.length !== acceptGiven.length) throw new Error('Give one --accept-reason for all the lines of --accept-verdict, or one for each, in the same order.');
   const accepted = new Map(acceptGiven.map((entry, index) => {
     const at = entry.indexOf(':');
-    return [lineKey(entry.slice(0, at), entry.slice(at + 1)), { package: entry.slice(0, at), then: entry.slice(at + 1).trim(), reason: reasonsGiven.length === 1 ? reasonsGiven[0] : reasonsGiven[index] }];
+    return [reviewLineKey({ package: entry.slice(0, at), then: entry.slice(at + 1) }), { package: entry.slice(0, at), then: entry.slice(at + 1).trim(), reason: reasonsGiven.length === 1 ? reasonsGiven[0] : reasonsGiven[index] }];
   }));
   const state = reviewState(repo, name);
   const { evals, spec, snapshot, latest } = state;
@@ -1428,6 +1449,11 @@ export function confirmEval(repo, name, options = {}) {
   // A line made gating needs a judge check bound to it.
   const judges = new Set(kindChecks(state, JUDGE_KIND).map((entry) => judgeKey(entry.package, entry.then)));
   const unknownJudges = judgeGating.filter((entry) => !judges.has(entry));
+  for (const row of state.lines.filter(judgedLine)) {
+    if (judgeGating.includes(judgeKey(row.case, row.then)) && state.ref(row).scenario) {
+      throw new Error(`--judge-gating ${row.case}:${row.then} names multiple scenarios. Give the judged lines distinct text.`);
+    }
+  }
   if (unknownJudges.length) {
     gaps.push({ ...gap('judge_gating_unknown', `--judge-gating names ${unknownJudges.join(', ')}, and no judge check of that package verifies that line.`, 'agent', 'artifact', 'package'), entries: unknownJudges });
   }
@@ -1450,17 +1476,18 @@ export function confirmEval(repo, name, options = {}) {
   if (why) {
     gaps.push(gap('review_unreadable', `${shownFile} cannot be read as a review: ${why}. It is written from \`eval review\`'s review_template, which \`eval review --template FILE\` writes to FILE.`));
   } else {
-    const wanted = new Map(state.lines.map((row) => [lineKey(row.case, row.then), row]));
-    const given = new Map(answers.lines.map((line) => [lineKey(line.package, line.then), line]));
+    const wanted = new Map(state.lines.map((row) => [state.key(row), row]));
+    const given = new Map(answers.lines.map((line) => [reviewLineKey(line), line]));
     const stale = staleReview(state, answers);
     if (stale.length) {
       gaps.push(gap('review_stale', `${shownFile} was written for other packages: ${stale.join('; ')}. Any edit to what a package runs changes its run_digest; a fixture added or changed, such as a counterexample, does not. The review_template of \`eval review\`, which \`--template FILE\` writes to FILE, answers for the packages as they are now.`));
     } else {
       // A weaker or stronger line the user accepted stands; any other line
       // --accept-verdict names is refused, with why.
-      const acceptedHere = (row) => accepted.has(lineKey(row.case, row.then)) && ACCEPTABLE.includes(given.get(lineKey(row.case, row.then)).verdict);
+      const acceptedHere = (row) => accepted.has(state.key(row)) && ACCEPTABLE.includes(given.get(state.key(row)).verdict);
       const misnamed = [...accepted.entries()].flatMap(([key, entry]) => {
         const row = wanted.get(key);
+        if (!row && Object.hasOwn(state.ref(entry), 'scenario')) return [`${entry.package} "${entry.then}" names multiple scenarios. Review each check separately.`];
         if (!row || !(row.status === 'gating' || held(row))) return [`${entry.package} "${entry.then}" is not a line a gating check verifies`];
         const verdict = given.get(key)?.verdict;
         if (verdict === 'faithful') return [`${entry.package} "${entry.then}" is faithful, so there is nothing to accept`];
@@ -1468,19 +1495,19 @@ export function confirmEval(repo, name, options = {}) {
         return [];
       });
       if (misnamed.length) gaps.push({ ...gap('verdict_not_acceptable', `--accept-verdict takes a line whose checks the reviewer found weaker or stronger than it: ${misnamed.join('; ')}.`, 'agent', 'artifact', 'package'), entries: misnamed });
-      const unfaithful = state.lines.filter((row) => (row.status === 'gating' || held(row)) && given.get(lineKey(row.case, row.then)).verdict !== 'faithful' && !acceptedHere(row));
+      const unfaithful = state.lines.filter((row) => (row.status === 'gating' || held(row)) && given.get(state.key(row)).verdict !== 'faithful' && !acceptedHere(row));
       if (unfaithful.length) {
         gaps.push({ ...gap('line_not_faithful', `The reviewer judged these lines not faithful: ${unfaithful.map((row) => {
-          const answer = given.get(lineKey(row.case, row.then));
+          const answer = given.get(state.key(row));
           return `${row.case} "${row.then}"${held(row) ? ` (judged by ${judgeChecksOf(row).join(', ')}, made gating)` : ''}: ${answer.verdict}${nonempty(answer.note) ? ` (${answer.note.trim()})` : ''}`;
         }).join('; ')}. A line a program checks is confirmed only with a faithful verdict, a line whose judge check is made gating included, or with a weaker or stronger one the user accepts (--accept-verdict CASE:THEN with --accept-reason); a line no program can judge belongs in scenario.manual.`, 'agent', 'artifact', 'package'),
         cases: [...new Set(unfaithful.map((row) => row.case))] });
       }
       // A scenario.manual line whose judge check is made gating is no longer
       // the user's to judge: it takes faithful, above.
-      const disputed = state.lines.filter((row) => row.status === 'manual' && !held(row) && given.get(lineKey(row.case, row.then)).verdict !== 'not_observable');
+      const disputed = state.lines.filter((row) => row.status === 'manual' && !held(row) && given.get(state.key(row)).verdict !== 'not_observable');
       if (disputed.length) {
-        gaps.push({ ...gap('manual_disputed', `The reviewer thinks a program can judge these scenario.manual lines: ${disputed.map((row) => `${row.case} "${row.then}": ${given.get(lineKey(row.case, row.then)).verdict}`).join('; ')}. A scenario.manual line is confirmed only with the verdict not_observable.`, 'agent', 'artifact', 'package'),
+        gaps.push({ ...gap('manual_disputed', `The reviewer thinks a program can judge these scenario.manual lines: ${disputed.map((row) => `${row.case} "${row.then}": ${given.get(state.key(row)).verdict}`).join('; ')}. A scenario.manual line is confirmed only with the verdict not_observable.`, 'agent', 'artifact', 'package'),
           cases: [...new Set(disputed.map((row) => row.case))] });
       }
       const loosened = (answers.packages ?? []).filter((item) => item.loosens === true && revisedPackages(state).some((entry) => entry.id === item.package));
@@ -1580,9 +1607,9 @@ export function confirmEval(repo, name, options = {}) {
     warnings.push(`--verdicts names ${shownFile}, not ${reviewShown}, which \`eval review\` reads: what the user saw with the review may not carry these answers, and shown is the digest of the review with them. confirmed.json records that as shown_source.`);
   }
   const ready = new Set(state.ready.map((item) => item.id));
-  const given = new Map(answers.lines.map((line) => [lineKey(line.package, line.then), line]));
+  const given = new Map(answers.lines.map((line) => [reviewLineKey(line), line]));
   const lines = state.lines.map((row) => {
-    const answer = given.get(lineKey(row.case, row.then));
+    const answer = given.get(state.key(row));
     const judgedGating = held(row);
     return { package: row.case, requirement: row.requirement, scenario: row.scenario, then: row.then, status: row.status,
       checks: judgedGating ? judgeChecksOf(row) : row.gating.map((entry) => entry.check), expect: row.gating.map((entry) => entry.expect), counterexamples: row.counterexamples ?? [],
@@ -1591,7 +1618,7 @@ export function confirmEval(repo, name, options = {}) {
       // What proves that the line's checks can fail, as the user saw it.
       ...(row.status === 'gating' || judgedGating ? { proof: (({ missing, ...proof }) => proof)(proofOf(state, row, judgeGating)) } : {}),
       verdict: answer.verdict, note: nonempty(answer.note) ? answer.note.trim() : null, ...(row.reason ? { reason: row.reason } : {}),
-      ...(accepted.has(lineKey(row.case, row.then)) ? { accepted_by_user: { reason: accepted.get(lineKey(row.case, row.then)).reason } } : {}) };
+      ...(accepted.has(state.key(row)) ? { accepted_by_user: { reason: accepted.get(state.key(row)).reason } } : {}) };
   });
   // The weaker or stronger lines the user accepted, as the acceptance shows them.
   const acceptedVerdicts = lines.filter((line) => line.accepted_by_user).map((line) => ({ package: line.package, then: line.then, verdict: line.verdict, note: line.note,

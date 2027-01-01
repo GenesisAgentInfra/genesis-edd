@@ -8,6 +8,10 @@ Cloud checkout to also compare its public catalog vectors, protocol fixture,
 validators and ledger with the client;
 the optional comparison never starts a server or invokes a Cloud provider.
 
+`run-upload.test.js` verifies read-only baseline, head and trial previews,
+archive contents and digests, explicit consent, concurrent execution and
+rejection of stale inputs before submission. Its HTTP transport is synthetic.
+
 Run `node --test tests/windows-cloud.test.js tests/hosted-job.test.js` in native
 PowerShell after `npm ci --ignore-scripts`. The Windows job in
 `.github/workflows/test.yml` also selects the portable Prepare, Verify,
@@ -73,6 +77,11 @@ iterating, and run `npm test` before a commit.
   review and the confirmation; `confirm-rules.test.js` the proofs each tier
   needs, accepted verdicts, the must_decide items and what a confirmation
   records.
+- `scenario-brief.test.js` checks branch visibility, selection of separate
+  packages and the mapping from Spec evidence to checks.json 1.1 verifiers.
+- `runtime-hosted.test.js` and `eval-check-hosted.test.js` cover local sign-in
+  blockers, generated build inputs, proof batching, shared source inventories
+  and drift between preview and dispatch.
 - `loop.test.js` covers the main loop; `loop-<topic>.test.js` cover the rest of
   the loop by topic: `loop-review.test.js` the final review, the report and
   the user's decisions on the main path; `loop-consent.test.js` loop start

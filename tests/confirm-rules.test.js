@@ -12,12 +12,13 @@ import { digest, initProject, projectRoot } from '../src/project.js';
 import { exportSpec, newSpec } from '../src/spec.js';
 import { newEval, rebindEval, reviewFile, syncEval, validateEval } from '../src/eval.js';
 import { checkEval, startRun } from '../src/run.js';
+import { planEval } from '../src/plan.js';
 import { confirmEval, reviewEval } from '../src/confirm.js';
 import { endLoop, startLoop as startLoopBare } from '../src/loop.js';
 import { readDecisions } from '../src/records.js';
 import { workflowStatus } from '../src/workflow.js';
 import {
-  AFTER, AGENT, BEFORE, CHANGE, REF, SPECS, USER, actionOf, assertGapShape, assertNoRoutes, cli, commit, confirmChecks, connect, dropCheck, editChecks, git, harborWhile,
+  AFTER, AGENT, BEFORE, CHANGE, REF, SPECS, USER, actionOf, assertGapShape, assertNoRoutes, buildFromProject, cli, commit, confirmChecks, connect, dropCheck, editChecks, git, harborWhile,
   readyProject, reviewFixtures, setResults, startLoop, toLegacy, useFakeTools, writeExpectations, writeFixtureScripts, writeSpec,
 } from './helpers/edd.js';
 
@@ -62,6 +63,51 @@ function touchPackage(root, id) {
   const file = path.join(root, 'evals', id, 'environment/Dockerfile');
   writeFileSync(file, `${readFileSync(file, 'utf8')}RUN true\n`);
 }
+
+test('review and confirmation keep the proofs and decisions for identical outcomes separate', (t) => {
+  const { repo, root } = readyProject(t, { spec: 'example', check: false, layout: 'project' });
+  rmSync(path.join(root, 'evals'), { recursive: true });
+  writeSpec(repo, SPECS.example.replace('revision: 1', 'revision: 2').trimEnd() + `
+
+#### Scenario: 提交超时
+
+- **WHEN** 提交超时
+- **THEN** ${LINE_FAILURE}
+`);
+  exportSpec(repo, CHANGE);
+  newEval(repo, CHANGE, { journey: true });
+  planEval(repo, CHANGE);
+  connect(repo, 'journey');
+  buildFromProject(repo, 'journey');
+  const checks = editChecks(repo, 'journey', (data) => {
+    data.fixtures = data.checks.map(({ id, then }) => ({
+      name: `review-${id}`, then, origin: 'review', note: `Counterexample for ${id}.`,
+      expect: Object.fromEntries(data.checks.map((check) => [check.id, check.id === id ? 'fail' : 'pass'])),
+    }));
+  });
+  assert.deepEqual(checks.checks.map((check) => check.scenario), ['提交失败', '提交超时']);
+  writeFixtureScripts(repo, 'journey', checks.fixtures.map((fixture) => fixture.name));
+  assert.equal(checkEval(repo, CHANGE).passed, true);
+  const first = reviewEval(repo, CHANGE);
+  assert.deepEqual(first.lines.map((row) => row.proof.counterexamples), [['review-c1'], ['review-c2']]);
+  assert.deepEqual(first.questions.map((row) => row.scenario), ['提交失败', '提交超时']);
+  const answers = first.review_template;
+  answers.review.origin = 'review';
+  for (const line of answers.lines) Object.assign(line, { verdict: 'faithful', note: line.scenario });
+  answers.lines.reverse();
+  const write = () => writeFileSync(reviewFile(repo, CHANGE), JSON.stringify(answers));
+  answers.lines[0].verdict = 'different';
+  write();
+  assert.deepEqual(reviewEval(repo, CHANGE).delivery.repair.map((line) => line.scenario), ['提交超时']);
+  assert.throws(() => confirm(repo), refusedWith('line_not_faithful'));
+  answers.lines[0].verdict = 'faithful';
+  write();
+  const confirmed = confirm(repo).confirmation;
+  assert.deepEqual(confirmed.lines.map((line) => [line.scenario, line.note, line.proof.counterexamples]),
+    [['提交失败', '提交失败', ['review-c1']], ['提交超时', '提交超时', ['review-c2']]]);
+  rmSync(reviewFile(repo, CHANGE));
+  assert.deepEqual(reviewEval(repo, CHANGE).review_template.lines.map((line) => line.note), ['提交失败', '提交超时']);
+});
 
 // Readiness: the probe, counterexamples and fixtures by tier.
 

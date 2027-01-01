@@ -22,9 +22,10 @@ import { cloudCatalog, liveBrowserNeeds, screenCompatible } from './capabilities
 import { browserControl, ownerLoginSteps } from './browser-tools.js';
 import { archiveConfirmed, evalInterruption, inspectAttempt, interruption, missingJobReason, paused, reconciliations, reviewedInputs, reviewStamp } from './check-admission.js';
 import { checkpointAttempt, checkpointOptions, initializeCheckpoint, planResume, resumeSource } from './run-recovery.js';
-import { hostedCall, hostedCompatibility, hostedInputDigest, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
+import { previewRunUpload, reviewBindings, runUploadPlan, uploadPackage, validateRunUpload } from './run-upload.js';
+import { cloudAccess, hostedCall, hostedCompatibility, hostedInputDigest, runnerQuota, runnerTools, stageInstaBox } from './instabox.js';
 import { cloudBlocked } from './hosted-job.js';
-import { checkProofInputs, proofBatch, proofInputs } from './proof-batch.js';
+import { checkProofInputs, probeBuildContext, proofBatch, proofCost, proofInputs } from './proof-batch.js';
 import { reserveRepair } from './seed-repairs.js';
 import { preflightShell } from './eval-shell.js';
 import { hostedBaselineBindings, stageHostedEval } from './hosted-eval.js';
@@ -33,7 +34,7 @@ import { dockerignore, stringify } from './dependencies.js';
 import { ROOT, applicationDigest, codeState, digest, genesisRuleGap, isGenerated, listFiles, localPath, readJSON, requireProject, writeJSON } from './project.js';
 import {
   PROBE_FOLDER, readCases, casesDigests, checksConfirmation, composeDemands, composeFacts, confirmationById, confirmationOf, digestsAt, draftBound as boundToDraft, eddDirectory, entryDigests, evalFilesChanged, evalSnapshot,
-  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, thenKey,
+  fixtureDigest, fixturePatch, fixturesProvedFor, isLive, kitDirectory, kitScope, manualEntries, packageSteps, parseToml, probeHolds, projectReads, readCheckRecord, reportedModelUse, samePackage, sharedCodeMismatches, reviewLineKey, thenKey,
   browserNetworkDisabled, inspectStages, requireSpec, savePackageProof, sealedOf, taskToml, validateEval,
 } from './eval.js';
 import { buildDigests, buildIdentities, identityDifference, identityFacts } from './identity.js';
@@ -1942,7 +1943,10 @@ function proofCall(item, target, options, proof) {
   try {
     const directory = stageDaytonaTask(item, { scratch, tree: options.repo, files: options.files, harness: options.harness });
     if (options.probeDigest && proofInputs(directory).digest !== options.probeDigest) throw cloudBlocked('upload_plan_changed');
-    const recoverJobs = options.batch && checkProofInputs(options.batch, item.id, directory, proof, options.attempts ?? 1);
+    // A private copy's source is immutable through hosted Compose rewriting.
+    // Only reuse source hashes from this call's own successful plan check.
+    const checkedSource = options.batch && new Map();
+    const recoverJobs = options.batch && checkProofInputs(options.batch, item.id, directory, proof, options.attempts ?? 1, checkedSource);
     const { hosts, cloud } = stageHostedEval(directory, { catalog: options.catalog ?? cloudCatalog, uploadAuthorized: true });
     const kit = path.join(scratch, '.proof-adapter');
     mkdirSync(kit);
@@ -1950,7 +1954,10 @@ function proofCall(item, target, options, proof) {
     if (proof.kind === 'package_fixture') copyFileSync(path.join(ROOT, 'src/harbor/genesis_fixture.py'), path.join(kit, 'genesis_fixture.py'));
     if (options.batch && proof.kind === 'package_fixture' && digest(readFileSync(path.join(kit, 'genesis_fixture.py'))) !== options.batch.adapter.digest) throw cloudBlocked('upload_plan_changed');
     if (!proof.context_sha256) {
-      const files = listFiles(directory).sort().map((file) => [path.relative(directory, file), digest(readFileSync(file))]);
+      const files = listFiles(directory).sort().map(file => {
+        const name = path.relative(directory, file);
+        return [name, checkedSource?.get(name) ?? digest(readFileSync(file))];
+      });
       proof = { ...proof, context_sha256: digest(JSON.stringify([item.id, proof, files])).slice(7) };
     }
     const call = harborCall(null, { id: item.id, directory, hosts }, target, { backend: 'instabox', cloud, proof, recoverJobs,
@@ -2137,10 +2144,28 @@ export function callbackObservations(directory, stages, verifiers = [path.join(d
   });
 }
 
+// Keep output values only in the verifier archive. Point the user to the
+// exact attempt and file, without repeating potentially sensitive answers
+// in CLI output or treating a retained reply as a successful manual review.
+function manualReplyFiles(target, verifiers) {
+  return verifiers.flatMap((folder) => {
+    try {
+      const file = localPath(path.resolve(target), path.resolve(folder, 'behavior.json'));
+      if (!statSync(file).isFile()) return [];
+      const raw = readFileSync(file);
+      const { manual_replies: rows } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+      if (!Array.isArray(rows) || !rows.length) return [];
+      return [{ file: path.relative(target, file), digest: digest(raw) }];
+    } catch { return []; }
+  });
+}
+
 // What a Harbor call left: every attempt with its results, read from the
 // trial folders, and the package's combined results, written beside them.
 export function readCase(call, item, checks, result) {
   const { target, logs, attempts } = call;
+  const pendingManual = manualEntries(item).filter((line) => item.journey_case || line?.reply);
+  const needsReplies = pendingManual.some((line) => line?.reply);
   const job = path.join(logs, 'harbor');
   // Each trial's result.json is read once. Unless the private browser
   // identifies the trial, order by start time or by name when unavailable.
@@ -2245,6 +2270,10 @@ export function readCase(call, item, checks, result) {
     }
     // A package with steps has a verifier for each step.
     const { folders: verifiers, results: read } = verifierResults(trial.directory, layout);
+    if (needsReplies) {
+      entry.manual_reply_evidence = manualReplyFiles(target, verifiers);
+      if (!entry.manual_reply_evidence.length) warnings.add(`${item.id} attempt ${entry.attempt}: no manual reply evidence was returned. The selected fields remain unverified.`);
+    }
     const interactions = callbackObservations(trial.directory, item.journey_case?.stages ?? [], verifiers);
     if (interactions.length) {
       entry.interactions = interactions;
@@ -2383,7 +2412,6 @@ export function readCase(call, item, checks, result) {
   }
   // Its minutes are those of its attempts.
   const usage = usageOf(unaccountedAttempts(entries, call.checkpoint));
-  const pendingManual = item.journey_case ? manualEntries(item) : [];
   // A complete video can show a sign-in page or a network error. Even
   // incidental live pages without a Spec marker need independent review.
   for (const origin of new Set(liveBrowserNeeds(item.journey_case).map((need) => need.origin))) {
@@ -2415,8 +2443,11 @@ function caseResult(directory, outcome) {
   return { ...outcome.summary, business_verdict: verdict === 'pass' && pending.length ? 'unknown' : verdict,
     ...(pending.length ? { pending_manual: pending } : {}), checks: outcome.results,
     trials: outcome.attempts.map(({ attempt, trial, status, reason, results, blocked, reward, rewards,
-      desktop_recording, desktop_recording_status, desktop_metadata, desktop_recording_error, interactions }) => ({
+      desktop_recording, desktop_recording_status, desktop_metadata, desktop_recording_error, interactions, manual_reply_evidence }) => ({
       ...(interactions ? { interactions } : {}),
+      ...(manual_reply_evidence ? { manual_reply_evidence: manual_reply_evidence.map(({ file, digest }) => ({
+        file: path.join(directory, outcome.id, file), digest,
+      })) } : {}),
       attempt, status, ...(reason ? { reason } : {}), results, ...(blocked ? { blocked } : {}), reward, ...(rewards ? { rewards } : {}),
       ...(desktop_recording ? { desktop_recording: path.join(directory, outcome.id, desktop_recording) } : {}),
       ...(desktop_recording_status ? { desktop_recording_status } : {}),
@@ -2522,7 +2553,7 @@ export function latestValidBaseline(runs, spec) {
 }
 
 // The key of a line's proof in what lineProofs returns.
-export const proofKey = (id, then) => `${id}\n${thenKey(then)}`;
+export const proofKey = (row) => reviewLineKey(row);
 
 // What proves, for each line a program checks, that its checks can fail:
 // { sources, baseline, counterexamples, missing } by proofKey. sources lists
@@ -2664,7 +2695,7 @@ export function lineProofs(repo, name, evals, { base = null, head = null } = {})
     const unmissed = !judge && row.near_miss === true && !grouped.length ? checks.filter((check) => !nearMisses(check)) : null;
     if (unmissed?.length) missing.push(`the last \`eval check\` of ${row.case} as it is proved no generated near miss of ${unmissed.join(', ')}`);
     const sources = [...(failed ? ['baseline_failure'] : []), ...(proved.length ? ['counterexample'] : []), ...(unmissed && !unmissed.length ? ['near_miss'] : [])];
-    proofs.set(proofKey(row.case, row.then), { sources, baseline: failed ? base.run_id : null, counterexamples: proved, ...(grouped.length ? { group_checks: grouped } : {}),
+    proofs.set(proofKey(row), { sources, baseline: failed ? base.run_id : null, counterexamples: proved, ...(grouped.length ? { group_checks: grouped } : {}),
       ...(judge ? { judge: true, judge_checks: checks } : {}), ...(sources.length ? {} : { missing }) });
   }
   return proofs;
@@ -2983,6 +3014,7 @@ export function checkEval(repo, name, options = {}) {
   if (hosted && !preview && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
   if (!hosted && options.authorizeUpload) throw new Error('--authorize-upload requires --env instabox.');
   if (hosted && (options.yes === true || options.allowEnv !== undefined)) throw cloudBlocked('cloud_host_env_unsupported');
+  if (options.timeout !== undefined && (!Number.isFinite(options.timeout) || options.timeout <= 0)) throw new Error('--timeout is a positive number of minutes.');
   checkJobs(options);
   allowedNames(options);
   const evals = validateEval(repo, name, { proofProvider: provider });
@@ -3098,7 +3130,7 @@ export function checkEval(repo, name, options = {}) {
     const declaredFixtures = Array.isArray(declared.fixtures) ? declared.fixtures : [];
     const kept = new Map(declaredFixtures.map((fixture) => [fixture.name, keptFixture(fixture)]).filter(([, entry]) => entry));
     const toRun = declaredFixtures.filter((fixture) => !kept.has(fixture.name));
-    const attempts = (fixture) => item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1;
+    const attempts = (fixture) => !patchFixture(item, fixture) && item.stability_attempts && checks.some((check) => acrossAttempts(check) && fixture.expect[check.id] === 'pass') ? 2 : 1;
     const probe = probeNeeded && !keepProbe;
     return { item, directory, declared, checks, target, last, stamps, kept, toRun, keepProbe, probeNeeded, declaredFixtures, attempts,
       fixtures: new Set(toRun.map((fixture) => fixture.name)), probe, starts: toRun.reduce((n, fixture) => n + attempts(fixture), Number(probe)) };
@@ -3108,21 +3140,33 @@ export function checkEval(repo, name, options = {}) {
   const pending = new Map(finished.map((item) => [item.id, inventory(item)]));
   const starts = [...pending.values()].reduce((n, entry) => n + entry.starts, 0);
   const reviewDigest = hosted && starts ? reviewedInputs(repo, name, root) : null;
+  // Local inventories remain reviewable offline. A pending Cloud submission
+  // still needs an authenticated lookup to rule out a duplicate job.
+  let access = preview && starts ? cloudAccess() : null;
   const { entries: reconciled, recovering } = reconciliations(root, finished, options.confirmedUnaccepted ?? [],
-    hosted && (preview || scoped) ? pending : null);
+    hosted && (preview || scoped) ? pending : null, () => {
+      access ??= cloudAccess();
+      if (access.status !== 'authenticated') throw blocked(access.message, repo, name, runnerTools(access).gaps);
+    });
+  const applicationFiles = preview ? new Map() : undefined;
   if (preview || scoped) {
-    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled, recovering,
+    batch = proofBatch(repo, name, root, kit, finished, { ...options, pending, reviewDigest, reconciled, recovering, applicationFiles,
       patchSource: (task, fixture, scratch) => patchedSource(task, fixture, run, scratch) });
     if (scoped && batch.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
     run.batch = batch;
   }
   if (hosted) {
     if (starts && !preview) needTools();
-    const quota = runnerQuota(starts - recovering.length);
+    const required = starts - recovering.length;
+    const quota = access && access.status !== 'authenticated'
+      ? { required, status: 'unavailable', reason: 'runner_access_missing' } : runnerQuota(required);
     const stop = quota.status === 'ready' ? null : paused(quota.status === 'unavailable' ? 'cloud_quota_unavailable' : 'self_service_hourly_limit', quota);
-    if (preview) return { status: 'preview', upload_authorized: false, plan: batch, quota, already_proved: current,
-      next: stop?.next ?? (batch.seed_revision ? 'Covered by the approved seed repair limit. Keep --repair-of and use this fresh --approved-plan with --authorize-upload.' :
-        starts ? 'Ask once for the batch and any explicit seed allowance. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep all other flags.' : 'No Cloud proof jobs are pending.') };
+    if (preview) return { status: 'preview', upload_authorized: false, ...(access ? { cloud_access: access } : {}),
+      plan: batch, quota, cost: proofCost(batch, pending, jobs, aloneReasons, nextWave, applicationFiles), already_proved: current,
+      next: access?.message ?? stop?.next ?? (batch.seed_revision ? 'Covered by the approved seed repair limit. Keep --repair-of and use this fresh --approved-plan with --authorize-upload.' :
+        required ? 'Ask once for the batch and any explicit seed allowance. Only after approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload; keep all other flags.'
+          : recovering.length ? 'Only existing jobs need recovery. After approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload. Recovery uses GET only and starts no new jobs.'
+            : 'No Cloud proof jobs are pending.') };
     if (stop) return { ...stop, change: name, provider, already_proved: current, cases: [], proved: [] };
   }
   const allowRevision = reserveRepair(root, batch);
@@ -3491,6 +3535,7 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
   const seeds = boundProbeSeeds(repo, prepared.runtime, receipt);
   if (seeds && (receipt.mode !== 'verify' || cases.length)) throw runtimeProblem('runtime_probe_seeds_invalid', 'Seeds belong to one verification probe only.');
   if (hosted && seeds && !planUpload && approvedPlan === undefined) throw cloudBlocked('upload_plan_required');
+  const access = planUpload ? cloudAccess() : null;
   const options = { allowEnv, env, authorizeUpload };
   allowedNames(options);
   const bindings = runtimeBindings(prepared.runtime);
@@ -3532,17 +3577,33 @@ export function runRuntimeTasks(repo, prepared, { name, timeout = 10, allowEnv, 
     if (planUpload || approvedPlan !== undefined) {
       const review = mkdtempSync(path.join(scratch, 'review-'));
       const portable = stageDaytonaTask(task.item, { scratch: review, tree, files: options.files, harness: kit });
-      const inputs = proofInputs(portable);
+      const applicationFiles = planUpload ? new Map() : undefined;
+      // Keep preview metadata out of the approval hash. The ordered portable
+      // files already bind inputs.digest and the adapter is in harness.digest.
+      const inventory = planUpload ? [] : undefined;
+      const inputs = proofInputs(portable, { applicationFiles, inventory });
       const plan = { ...receipt, harness_digest: harness.digest, source_digest: facts.source_digest,
         application_files: options.files, services: task.services, timeout_minutes: timeout, inputs, attempts: 1 };
       plan.digest = digest(JSON.stringify(plan));
-      if (planUpload) return { status: 'preview', execution_status: 'not_run', upload_authorized: false, plan };
+      if (planUpload) {
+        const adapter = harness.files['genesis_runtime.py'];
+        return { status: 'preview', execution_status: 'not_run', upload_authorized: false,
+          cloud_access: access, build_context: probeBuildContext(inputs, applicationFiles),
+          inventory: { files: inventory, adapter: { path: 'kit/genesis_runtime.py', bytes: Buffer.byteLength(adapter), digest: digest(adapter) } },
+          plan, next: access.message ??
+            'After upload approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.' };
+      }
       if (plan.digest !== approvedPlan) throw cloudBlocked('upload_plan_changed');
       options.probeDigest = inputs.digest;
       facts.approved_plan = approvedPlan;
     }
     const tools = runTools(env);
-    if (tools.gaps.length) return runtimeBlocked('tools', tools.gaps);
+    if (tools.gaps.length) {
+      const blocker = runtimeBlocked('tools', tools.gaps);
+      if (!hosted) return blocker;
+      return { ...blocker, execution_status: 'not_run', submitted: false, cloud_access: tools.cloud_access,
+        ...(approvedPlan !== undefined ? { approved_plan: approvedPlan } : {}) };
+    }
     facts.harbor = tools.harbor;
     beforeRun?.();
     const verified = runtimeTask(context, task);
@@ -3672,10 +3733,13 @@ function openRunLock(file) {
 }
 
 export function startRun(repo, name, options = {}) {
-  if (options.modelConfig !== undefined) options = interactiveModelOptions(options);
+  if (options.planUpload !== undefined && typeof options.planUpload !== 'boolean') throw cloudBlocked('upload_plan_invalid');
   const resuming = options.resume !== undefined;
+  const preview = options.planUpload === true;
+  const planned = !resuming && options.mode !== 'verify' && (preview || options.approvedPlan !== undefined);
+  if (options.modelConfig !== undefined && !planned) options = interactiveModelOptions(options);
   if (resuming) {
-    if (options.env && options.env !== 'instabox' || options.mode || options.retryAfter || options.unavailable || options.browserOrigin) {
+    if (options.env && options.env !== 'instabox' || options.mode || options.retryAfter || options.unavailable || options.browserOrigin || options.planUpload) {
       throw cloudBlocked('checkpoint_invalid');
     }
     options = { ...options, env: 'instabox' };
@@ -3683,16 +3747,17 @@ export function startRun(repo, name, options = {}) {
   // Programmatic callers must not accidentally run locally when the change
   // selected Cloud. Reading the saved choice never grants an upload.
   if (options.env === undefined && options.defer === undefined && options.unavailable === undefined) {
-    const env = changeEnvironment(repo, name);
-    if (env === 'instabox' && options.authorizeUpload !== true && !(options.mode === 'verify' && options.planUpload)) throw cloudBlocked('upload_not_authorized');
+    const env = changeEnvironment(repo, name) ?? (planned ? 'instabox' : undefined);
+    if (env === 'instabox' && options.authorizeUpload !== true && !preview) throw cloudBlocked('upload_not_authorized');
     if (env) options = { ...options, env };
   }
   if (options.mode === 'verify') return verifyRuntime(repo, name, options);
+  if (planned) validateRunUpload(options);
   const held = [];
   const session = {};
   let lock, cloudLock;
   try {
-    if (options.env === 'instabox' && !options.browserOrigin && options.unavailable === undefined) {
+    if (!preview && options.env === 'instabox' && !options.browserOrigin && options.unavailable === undefined) {
       const runs = localPath(eddDirectory(repo, name), 'runs');
       if (resuming && !existsSync(runs)) throw cloudBlocked('checkpoint_unavailable');
       mkdirSync(runs, { recursive: true });
@@ -3708,9 +3773,9 @@ export function startRun(repo, name, options = {}) {
       }
     }
     const inputs = !options.trial && !options.baseline ? parallelRunInputs(repo, name) : null;
-    if (!inputs) {
-      if (options.retryAfter !== undefined) throw new Error('--retry-after belongs to a joined candidate run.');
-      return recordRun(repo, name, options, session, held);
+    if (!inputs || preview) {
+      if (!inputs && options.retryAfter !== undefined) throw new Error('--retry-after belongs to a joined candidate run.');
+      return recordRun(repo, name, options, session, held, inputs);
     }
     // SQLite owns the lock for the lifetime of this connection. The OS releases
     // it even when a host kills a worker between the join and the run receipt.
@@ -3852,6 +3917,10 @@ function selectionCheck(outcomes, referenceFor) {
 
 function recordRun(repo, name, options, session, held, joined = null) {
   const backend = options.env ?? 'docker';
+  const preview = options.planUpload === true;
+  const reviewed = preview || (!session.source && options.approvedPlan !== undefined);
+  const uploadTools = reviewed ? runnerTools() : null;
+  if (!preview && uploadTools?.gaps.length) throw blocked(uploadTools.gaps[0].message, repo, name, uploadTools.gaps);
   const modelAccess = modelSelection(repo, options);
   const modelConfig = modelAccess?.baseUrl || modelAccess?.mapping ? digest(JSON.stringify(modelAccess)) : null;
   if (!['docker', 'daytona', 'instabox'].includes(backend)) throw new Error('--env must be docker, instabox or daytona.');
@@ -3917,10 +3986,17 @@ function recordRun(repo, name, options, session, held, joined = null) {
   }
   const spec = { id: name, sha256: evals.spec };
   let liveCatalog;
-  const catalogForRun = () => liveCatalog ??= cloudCatalog();
-  const runtimeCatalog = backend === 'instabox' && !options.unavailable &&
-    changeRuntime(repo, name)?.runtime.services?.some((entry) => entry.service_version) ? catalogForRun() : undefined;
-  const prepared = changeRuntime(repo, name, { check: options.atStart || options.unavailable ? null : 'candidate', catalog: runtimeCatalog });
+  const catalogForRun = () => {
+    if (uploadTools?.gaps.length) throw blocked(uploadTools.gaps[0].message, repo, name, uploadTools.gaps);
+    return liveCatalog ??= cloudCatalog();
+  };
+  const pinnedServices = backend === 'instabox' && !options.unavailable &&
+    changeRuntime(repo, name)?.runtime.services?.some((entry) => entry.service_version);
+  const runtimeCatalog = pinnedServices && !preview ? catalogForRun() : undefined;
+  // Pinned services can be inventoried offline. Only submission can establish
+  // that the current catalog and runtime still satisfy them.
+  const deferCatalog = preview && pinnedServices;
+  const prepared = changeRuntime(repo, name, { check: options.atStart || options.unavailable || deferCatalog ? null : 'candidate', catalog: runtimeCatalog });
   if (joined && joined.runtime !== prepared?.digest) throw new Error('The joined runtime changed before the run started.');
   const all = readRuns(runs);
   const earlier = all.filter((run) => run.spec_snapshot?.sha256 === spec.sha256);
@@ -4150,6 +4226,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     throw blocked(`No package is ready to run.${waiting.length ? ` Waiting: ${waiting.join(', ')}.` : ''}`, repo, name, [noRunnableCase(Boolean(loop), { unchecked: waitsCheck })]);
   }
   const executes = !options.unavailable && ready.length > 0;
+  if (reviewed && !executes) throw cloudBlocked('upload_plan_not_ready');
   // A kit can describe a screen without authorizing a session. Only the
   // explicit run option may select it, for exactly one sealed package.
   let browserOrigin;
@@ -4341,9 +4418,10 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // With --affected the approval is asked for the packages that run, once
   // they are known, and never for a run that runs nothing.
   const approval = options.approvedBy !== undefined ? { by: options.approvedBy.trim(), ref: options.ref.trim(), at: new Date().toISOString() } : null;
+  const callsModel = items => executes && Boolean(model || modelAccess || items.some(liveCase));
+  const needsApproval = items => callsModel(items) && !(!modelAccess && confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator');
   const costGate = (items, counts = perCase) => {
-    const modelCalling = executes && (Boolean(model) || modelAccess || items.some(liveCase));
-    if (!modelCalling || (!modelAccess && confirmation.latest && confirmation.latest.confirmed?.actor !== 'evaluator') || approval) return;
+    if (!needsApproval(items) || approval) return;
     const live = items.filter(liveCase).map((item) => item.id);
     throw blocked('Model use for this run needs approval.', repo, name, [{ code: 'cost_unapproved', kind: 'business', owner: 'user', layer: 'confirmation',
       model: modelAccess?.mapping?.name ?? model ?? null, live,
@@ -4361,7 +4439,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   if (options.launchCases && Object.entries(perCase).some(([id, n]) => !options.launchCases.includes(id) || n > options.attempts)) {
     throw cloudBlocked('launch_scope_changed');
   }
-  if (!options.affected && !session.source) costGate(ready);
+  if (!options.affected && !session.source && !reviewed) costGate(ready);
   const attempts = trial ? options.attempts ?? 1
     : role === 'screen' || (partial && options.attempts === undefined) ? 1 : options.attempts ?? plan.attempts ?? 1;
   // A final run runs first the packages whose gating checks failed before,
@@ -4379,8 +4457,8 @@ function recordRun(repo, name, options, session, held, joined = null) {
       throw blocked('No agent adapter is configured.', repo, name, [{ code: 'harness_missing', kind: 'artifact', owner: 'agent', layer: 'kit',
         message: 'No evaluated agent is named for Harbor: --agent, or .genesis/edd/harness/harness.json with {"agent": "module:Class"}, names it.' }]);
     }
-    tools = runTools(backend);
-    if (tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
+    tools = uploadTools ?? runTools(backend);
+    if (!preview && tools.gaps.length) throw blocked(tools.gaps.map((gap) => gap.message).join(' '), repo, name, tools.gaps);
   }
   // How many packages run at the same time, and the packages that run alone
   // whatever that number is, each with why.
@@ -4426,6 +4504,9 @@ function recordRun(repo, name, options, session, held, joined = null) {
       && (earlierRun.environment_ref?.model_config_sha256 ?? null) === modelConfig
       && earlierRun.environment_ref?.harbor === tools.harbor && JSON.stringify(earlierRun.host_env) === JSON.stringify(hostRecord(host))) {
       verifyCandidateRecord(repo, name, earlierRun);
+      if (preview) return { status: 'preview', execution_status: 'not_run', upload_authorized: false,
+        reused: true, run_id: earlierRun.run_id, next: 'This candidate already has a result. Read it with run show.' };
+      if (reviewed) throw cloudBlocked('upload_plan_changed');
       return { ...earlierRun, directory: path.join(runs, earlierRun.run_id), reused: true, disposition: parallelDisposition(earlierRun) };
     }
   }
@@ -4440,7 +4521,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     }
   }
   const rebuilt = options.atStart ? rebuildStart(repo, name, pin, held) : null;
-  if (rebuilt && prepared) changeRuntime(repo, name, { check: 'candidate', source: rebuilt.tree, catalog: runtimeCatalog });
+  if (rebuilt && prepared && !deferCatalog) changeRuntime(repo, name, { check: 'candidate', source: rebuilt.tree, catalog: runtimeCatalog });
   // A package builds from the rebuilt code with the kit as it is now.
   if (rebuilt) overlayCurrent(repo, rebuilt.tree);
   // The code this run executes: the rebuilt start code, whose snapshot is the
@@ -4649,7 +4730,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     progress(`affected: ${ready.length} of ${ready.length + notRun.length} packages run (${ready.map((item) => item.id).join(', ')}); ${notRun.length} not run`);
   }
   const started = new Date();
-  if (modelAccess && executes && !session.source) requireModelSource(repo, modelAccess);
+  if (modelAccess && executes && !session.source && !reviewed) requireModelSource(repo, modelAccess);
   const remoteTasks = new Map();
   if (browserOrigin) {
     const { status } = browserControl('status', { origin: browserOrigin });
@@ -4670,7 +4751,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // Recheck the selected backend before uploading the task or creating a
   // machine. Older packages keep the VM's original compatibility checks.
   const stagedCases = executes ? order.filter((item) => item.journey_case?.stages) : [];
-  if (stagedCases.length) {
+  if (stagedCases.length && !preview) {
     const catalog = backend === 'instabox' ? catalogForRun() : null;
     const handoff = requireSpec(repo, name).handoff;
     const views = packageViews(handoff, readCases(path.join(eddDirectory(repo, name), 'evals')));
@@ -4698,7 +4779,9 @@ function recordRun(repo, name, options, session, held, joined = null) {
             task.browserOrigin = browserOrigin;
           } else {
             Object.assign(task, stageHostedEval(staged, { catalog: catalogForRun, modelProvider: modelAccess?.provider, modelMapping: modelAccess?.mapping,
-              baseline: hostedBaselineBindings(base, item.id), uploadAuthorized: options.env === 'instabox' }));
+              baseline: hostedBaselineBindings(base, item.id), uploadAuthorized: !preview && options.env === 'instabox',
+              previewBindings: preview ? services => reviewBindings(services, prepared?.runtime,
+                () => readCheckRecord(repo, name, item.id, { proofProvider: backend })) : undefined }));
           }
         }
         remoteTasks.set(item.id, task);
@@ -4714,14 +4797,33 @@ function recordRun(repo, name, options, session, held, joined = null) {
     browserOrigin: remoteTasks.get(item.id)?.browserOrigin, cloud: remoteTasks.get(item.id)?.cloud,
     model, modelAccess, modelRepo: repo, withheld: host.left_out, timeout: options.timeout ?? 30,
     harness: harnessDirectory, repo: rebuilt?.tree ?? repo, attempts: perCase[item.id] });
-  const savedOptions = checkpointed ? checkpointOptions(repo, options) : null;
-  const inputs = checkpointed ? Object.fromEntries(order.map(item => {
+  const savedOptions = checkpointed || reviewed ? checkpointOptions(repo, options) : null;
+  const inventory = [];
+  const inputs = checkpointed || reviewed ? Object.fromEntries(order.map(item => {
     const staged = { ...item, ...remoteTasks.get(item.id) };
-    return [item.id, hostedInputDigest(staged, taskOptions(item), packageSteps(staged.directory).length || 1)];
+    const steps = packageSteps(staged.directory).length || 1;
+    if (!reviewed) return [item.id, hostedInputDigest(staged, taskOptions(item), steps)];
+    const entry = uploadPackage(staged, taskOptions(item), steps, alone.has(item.id));
+    inventory.push(entry);
+    return [item.id, entry.input_sha256];
   })) : null;
-  const binding = checkpointed ? digest(JSON.stringify({ spec: spec.sha256, code: codeIdentity(code.snapshot, repo),
+  const binding = checkpointed || reviewed ? digest(JSON.stringify({ spec: spec.sha256, code: codeIdentity(code.snapshot, repo),
     runtime: prepared?.digest, cases: order.map(item => item.id), perCase, digests, runDigests, buildDigest, inputs,
     plan, side, role, finalOf, partial, loop: loop?.started_at, base: base?.run_id, declared, modelAccess, savedOptions })) : null;
+  if (reviewed) {
+    const upload = runUploadPlan({ change: name, side, role, scope: partial ? 'partial' : 'full', binding,
+      at_start: Boolean(options.atStart), all_packages: Boolean(options.allPackages), base_run: base?.run_id ?? null,
+      ...(parallel ? { join: parallel.join, retry_after: parallel.retry_after } : {}),
+      skipped: skipped.map(({ case: id, reason }) => ({ case: id, reason })),
+      jobs: jobs.value, timeout_minutes_per_attempt: options.timeout ?? 30,
+      models: callsModel(ready), cost_approval_required: needsApproval(ready), model: modelAccess?.mapping?.name ?? model ?? null,
+      ...(modelAccess ? { model_access: { provider: modelAccess.provider, source: modelAccess.source,
+        api_root: modelAccess.baseUrl ?? 'provider default' } } : {}) }, inventory);
+    if (preview) return previewRunUpload(upload, tools.cloud_access);
+    if (upload.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
+    costGate(ready);
+    if (modelAccess) requireModelSource(repo, modelAccess);
+  }
   let resume, approvedAttempts = perCase;
   let newCases = order, newAttempts = order.reduce((sum, item) => sum + perCase[item.id], 0);
   if (session.source) {
@@ -4796,7 +4898,8 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // run.json goes, it still counts.
   if (parallel) parallel.live_cases = order.filter(liveCase).map((item) => item.id);
   const checkpoint = checkpointed ? initializeCheckpoint(runs, runId, savedOptions, binding, inputs, perCase, resume) : null;
-  const linkage = resume ? { resumed_from: session.source.run_id, recovery: resume.summary } : {};
+  const linkage = resume ? { resumed_from: session.source.run_id, recovery: resume.summary }
+    : reviewed ? { approved_plan: options.approvedPlan } : {};
   appendRunIndex(runs, { event: 'start', ...(checkpoint ? { checkpoint } : {}), ...linkage, ...(cloud ? { backend } : {}), ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
     loop: side === 'base' ? null : loopRef, spec: spec.sha256, code: { identity: codeIdentity(snapshot, repo), snapshot },
     cases: executes ? order.map((item) => item.id) : [], task_digest: digests, run_digest: runDigests,
@@ -4851,7 +4954,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
       // A baseline on the rebuilt start code builds every image from that folder.
       const task = cloud ? { ...item, ...remoteTasks.get(item.id) } : item;
       return harborCall(backend === 'instabox' ? null : harborCommand(), task, path.join(directory, item.id),
-        { ...taskOptions(item), checkpoint: checkpoint?.cases[item.id] });
+        { ...taskOptions(item), checkpoint: checkpoint?.cases[item.id], approvedInput: reviewed ? inputs[item.id] : undefined });
     });
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run', session.key);

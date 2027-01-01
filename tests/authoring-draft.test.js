@@ -106,6 +106,8 @@ test('a missing site and a JSON API allow a complete design, never a package or 
   const brief = designJourney(repo, change);
   assert.equal(brief.spec, sha);
   assert.equal(brief.status, 'environment_pending');
+  assert.equal(brief.scenario_scope.independent_command, undefined);
+  assert.equal(brief.scenario_scope.branches, 1);
   assert.match(brief.next, /eval design .*--case-file/);
   assert.deepEqual(brief.missing_browser_pages, [page, archive].map(({ service }) => ({ scenario: 'compare-s1', service })));
   assert.throws(() => designJourney(repo, change, { write: true }), /--case-file/);
@@ -170,9 +172,14 @@ test('evidence targets are recomputed for older or edited designs without invent
   ]);
   const saved = readJSON(file);
   delete saved.evidence_plan;
+  const expectedScope = saved.scenario_scope;
+  delete saved.scenario_scope; // Earlier designs did not include a coverage summary.
   writeFileSync(file, JSON.stringify(saved));
   const reload = () => designJourney(repo, change, { caseFile: file, write: true });
-  assert.deepEqual(reload().evidence_plan, evidence_plan);
+  const restored = reload();
+  assert.deepEqual(restored.evidence_plan, evidence_plan);
+  assert.deepEqual(restored.scenario_scope, expectedScope);
+  assert.equal(restored.scenario_scope.branches, 1);
   const collection = { service: 'timetable', collection: 'saved', evidence: 'state' };
   install('timetable', { ...service, collections: { saved: [] } });
   saved.journey_case.stages[1].needs = [collection];

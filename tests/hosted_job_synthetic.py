@@ -80,6 +80,56 @@ def artifact(receipt, files=None, name='instabox.json', duplicate=False, raw_rec
 
 
 class RecoveryTransportTests(unittest.TestCase):
+    def test_known_job_status_and_result_reconnect_with_one_timeout_budget(self):
+        data, outer = artifact(vm_receipt())
+        for suffix, value in [('', outer), ('/result', data)]:
+            path = '/v1/jobs/'+JOB+suffix
+            with self.subTest(path=path), patch.object(client, 'build_opener') as opener, \
+                    patch.object(client.time, 'monotonic') as now, patch.object(client.time, 'sleep') as sleep:
+                now.return_value = 100
+                def pause(seconds):
+                    now.return_value += seconds
+                sleep.side_effect = pause
+                short = io.BytesIO(b'partial')
+                short.headers = {'Content-Length': '256'}
+                complete = io.BytesIO(data if suffix else json.dumps(outer).encode())
+                complete.headers = {}
+                transport = opener.return_value.open
+                transport.side_effect = [
+                    client.URLError(OSError(client.errno.ENETUNREACH, 'private')),
+                    client.HTTPError(RUNNER[0]+path, 408, 'private', {}, None),
+                    client.HTTPError(RUNNER[0]+path, 429, 'private', {'Retry-After': '3'}, None),
+                    short, complete]
+                self.assertEqual(client.request('GET', path, runner=RUNNER, timeout=10), value)
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 1, 3, 4])
+                self.assertEqual([c.kwargs['timeout'] for c in transport.call_args_list], [10, 9.5, 8.5, 5.5, 1.5])
+                for call in transport.call_args_list:
+                    req = call.args[0]
+                    self.assertEqual((req.method, req.full_url, req.data), ('GET', RUNNER[0]+path, None))
+
+    def test_known_job_outages_are_bounded_and_do_not_expand_other_retries(self):
+        route = '/v1/jobs/'+JOB
+        for method, path, failure, timeout, attempts in [
+                ('GET', route, client.SSLEOFError(), 60, 5),
+                ('GET', route+'/result', TimeoutError(), 0.4, 1),
+                ('GET', route, client.HTTPError('', 503, '', {'Retry-After': '30'}, None), 10, 1),
+                ('GET', route, client.HTTPError('', 401, '', {}, None), 60, 1),
+                ('GET', route+'/result', client.HTTPError('', 404, '', {}, None), 60, 1),
+                ('GET', route+'/model-key', client.HTTPError('', 408, '', {}, None), 60, 1),
+                ('GET', client.RECOVERY, client.SSLEOFError(), 6, 3),
+                ('POST', client.GUARDED, client.HTTPError('', 408, '', {}, None), 60, 1),
+                ('POST', route+'/model-key', client.SSLEOFError(), 60, 1),
+                ('DELETE', route, client.SSLEOFError(), 60, 1)]:
+            with self.subTest(method=method, path=path), patch.object(client, 'build_opener') as opener, \
+                    patch.object(client.time, 'sleep') as sleep:
+                opener.return_value.open.side_effect = failure
+                with self.assertRaises(client.RunnerTransportError) as raised:
+                    client.request(method, path, runner=RUNNER, timeout=timeout)
+                self.assertEqual(opener.return_value.open.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts-1)
+                if path == client.GUARDED:
+                    self.assertFalse(raised.exception.transient)
+
     def test_real_header_transport_waits_for_a_bound_job_before_model_callback(self):
         key = 'g1.100000.'+'a'*32+'.'+'b'*64
         fingerprint = hashlib.sha256(json.dumps(dict(client.cloud_options(options()),
@@ -406,6 +456,90 @@ class ClientTests(unittest.TestCase):
             run()
         self.assertEqual(sum(method == 'POST' for method, _ in calls), 2)
         self.assertEqual(sum(route.endswith('/result') for _, route in calls), 2)
+
+    def test_proof_recovery_uses_only_local_expectations_after_interrupted_result(self):
+        root = Path(self.temp.name)
+        task, kit = root/'task', root/'kit'
+        task.mkdir()
+        kit.mkdir()
+        proof = dict(kind='package_fixture', fixture='negative', steps=['one', 'two'], context_sha256='a'*64)
+        cfg = dict(proof=proof, cloud=options(), services={'gitlab': '127.0.0.2'},
+                   agent='genesis_fixture:FixtureAgent', desktop=False, steps=2)
+        digest = hashlib.sha256(client.bundle(task, kit, cfg)).hexdigest()
+        folder = root/'attempt-1'
+        ledger, cache = folder/'job.json', folder/'result.tgz'
+        files = {'harbor/trial/result.json': b'{"verifier_result":{"rewards":{"reward":0}}}'}
+        def result(echo):
+            vm = seal(vm_receipt(input_sha256=digest, proof=echo), files)
+            data, outer = artifact(vm, files)
+            # Even a matching status and VM echo cannot define our expectation.
+            return data, dict(outer, input_sha256=digest, proof=echo)
+        data, remote = result(proof)
+        calls = []
+        def send(method, route, body=None, **kwargs):
+            calls.append((method, route))
+            if method == 'POST':
+                self.assertEqual(client.read_cloud_state(ledger)['expected_proof'], proof)
+                self.assertEqual(hashlib.sha256(body).hexdigest(), digest)
+                return {'job': JOB}
+            self.assertEqual(method, 'GET')
+            if route.endswith('/result'):
+                if len(calls) == 3:
+                    raise TimeoutError('private')
+                return data
+            return remote
+        def run(opts):
+            argv = ['client', str(task), str(kit), str(root), '1', json.dumps(opts)]
+            with patch.object(sys, 'argv', argv):
+                client.main()
+        def recover():
+            original = ledger.read_bytes()
+            report = client.reconcile_attempt(folder, recover=True, runner=RUNNER)
+            self.assertEqual(ledger.read_bytes(), original)
+            self.assertNotIn('expected_proof', report)
+            return report['result']
+        with patch.object(client, 'access', return_value=RUNNER), patch.object(client, 'request', side_effect=send):
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'result_unavailable'):
+                run(cfg)
+            state = client.read_cloud_state(ledger)
+            self.assertEqual((state['state'], state['error'], state['receipt']['stage']),
+                             ('blocked', 'result_unavailable', 'complete'))
+            self.assertFalse(cache.exists())
+            data, remote = result(dict(proof, steps=['two', 'one']))
+            self.assertEqual(recover(), 'vm_proof_mismatch')
+            self.assertFalse(cache.exists())
+            data, remote = result(proof)
+            remote['audit']['cleanup_verified'] = False
+            self.assertEqual(recover(), 'machine_cleanup_unverified')
+            self.assertFalse(cache.exists())
+            remote['audit']['cleanup_verified'] = True
+            self.assertEqual(recover(), 'verified_cache')
+            self.assertEqual(cache.read_bytes(), data)
+            self.assertFalse((root/'harbor').exists())
+            requests = len(calls)
+            client.save_cloud_state(ledger, dict(state, expected_proof=dict(proof, fixture='changed')))
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'job_binding_mismatch'):
+                run(cfg)
+            client.save_cloud_state(ledger, dict(state, expected_proof=None))
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'proof_invalid'):
+                recover()
+            self.assertEqual(len(calls), requests)
+
+            # No trust-on-first-use for older attempts. Recreate the exact
+            # original bundle through Check, without starting another job.
+            cache.unlink()
+            del state['expected_proof']
+            client.save_cloud_state(ledger, state)
+            self.assertEqual(recover(), 'proof_required')
+            self.assertFalse(cache.exists())
+            resume = dict(cfg, recover_jobs={'attempt-1': JOB})
+            with self.assertRaisesRegex(client.CloudJobBlocked, 'job_binding_mismatch'):
+                run(dict(resume, proof=dict(proof, fixture='changed')))
+            run(resume)
+            self.assertEqual(client.read_cloud_state(ledger)['expected_proof'], proof)
+            self.assertEqual(client.read_cloud_state(ledger)['state'], 'complete')
+            self.assertEqual((root/'harbor/trial/result.json').read_bytes(), files['harbor/trial/result.json'])
+            self.assertEqual(sum(method == 'POST' for method, _ in calls), 1)
 
     def test_running_client_has_a_single_submit_lock(self):
         def send(method, *a, **k):

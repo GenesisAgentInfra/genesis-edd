@@ -3,6 +3,28 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.29.0
+
+- Preview a sealed Cloud baseline, head run or trial with
+  `run start --plan-upload`. Review the file hashes, archive sizes, selected
+  cases and job limits. After approval, use the returned digest with
+  `--approved-plan` and `--authorize-upload`. Changed inputs require a new plan.
+- Inspect generated task files and the runtime adapter in Verify previews.
+  Check previews now show planned workers, concurrency, waves and repeated
+  input bytes. `cloud status` accepts an optional `--repo` for project launchers.
+- Recover interrupted Check downloads from the original jobs. Keep the Check
+  directory and preview again to see which results can be recovered and
+  how many new workers are needed. Transient status and result reads use
+  bounded retries without resubmitting the job.
+- Select public JSON reply fields for manual review, including when a
+  business check fails. Incomplete evidence stays inconclusive.
+- Keep repeated checks tied to the right scenario during review. Authoring
+  briefs show evidence sources and the scope of independent cases and
+  shared journeys.
+- Carry the first-use fixes from the 0.28.1 work on main into a tagged
+  release, including stable Codex hooks for Git-backed marketplace installs
+  and clearer setup for new Direct projects.
+
 ## 0.28.1
 
 - Keep the installed Codex plugin unchanged during first use. Pinned

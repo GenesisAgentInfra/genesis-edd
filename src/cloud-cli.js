@@ -123,7 +123,10 @@ function call([command, ...args], cwd) {
 export function cloudMain(argv) {
   const [action] = argv;
   if (['login', 'status', 'logout'].includes(action)) {
-    const { values } = parseArgs({ args: argv.slice(1), options: action === 'login' ? { url: text } : {}, strict: true });
+    // Project launchers can append --repo. Status is still account-wide:
+    // never read a repository to choose the runner or its credentials.
+    const options = { login: { url: text }, status: { repo: text }, logout: {} }[action];
+    const { values } = parseArgs({ args: argv.slice(1), options, strict: true });
     if (action === 'login') return login(values.url);
     return call([...pythonCommand(), '-I', client, action === 'status' ? '--cloud-status' : '--cloud-logout'], process.cwd());
   }

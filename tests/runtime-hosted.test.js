@@ -99,6 +99,74 @@ test('hosted verification requires per-upload consent; promotes a real trial and
   assert.ok(!existsSync(local));
 });
 
+test('Cloud access is checked before approval and again on submit without consuming a blocked probe attempt', (t) => {
+  const { repo, run, file, put, proposal, input, dir, status, local } = project(t);
+  const verify = (...args) => cli(['run', 'verify', CHANGE, '--repo', repo, '--env', 'cloud', ...args]);
+  const expired = '1234567890.NEVER_SEND';
+  const history = file(`${dir}/agent.json`);
+  const latest = file(`${dir}/latest.json`);
+  process.env.GENESIS_EDD_RUNNER_TOKEN = expired;
+  const preview = verify('--proposal', proposal, '--plan-upload');
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  assert.equal(preview.json.status, 'preview');
+  const { plan, cloud_access: access } = preview.json;
+  assert.equal(access.status, 'expired');
+  assert.equal(access.remaining_seconds, 0);
+  assert.match(preview.json.next, /expired.*edd cloud login.*reuse.*fresh upload approval/);
+  assert.doesNotMatch(preview.stdout + preview.stderr, /NEVER_SEND|synthetic\.invalid/);
+  assert.equal(existsSync(file(`${dir}/environment.json`)), false);
+  const args = ['--proposal', proposal, '--approved-plan', plan.digest, '--authorize-upload'];
+  const blocked = verify(...args);
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.equal(blocked.json.status, 'blocked');
+  assert.equal(blocked.json.stage, 'tools');
+  assert.equal(blocked.json.gaps[0].code, 'runner_access_missing');
+  assert.equal(blocked.json.execution_status, 'not_run');
+  assert.equal(blocked.json.submitted, false);
+  assert.equal(blocked.json.cloud_job, undefined);
+  assert.equal(blocked.json.approved_plan, plan.digest);
+  const { feedback } = blocked.json;
+  assert.equal(feedback.attempt, null);
+  assert.equal(feedback.started, false);
+  assert.equal(feedback.attempts_used, 0);
+  assert.equal(feedback.remaining, 3);
+  assert.equal(feedback.retry, false);
+  assert.match(feedback.resume, /No attempt used.*fresh upload approval/);
+  assert.doesNotMatch(blocked.stdout + blocked.stderr, /NEVER_SEND|synthetic\.invalid/);
+  for (const log of [history, latest, process.env.PROBE_TEST_TRACE, local]) assert.ok(!existsSync(log));
+  const until = Math.floor(Date.now() / 1000) + 3600;
+  process.env.GENESIS_EDD_RUNNER_TOKEN = `${until}.NEVER_SEND`;
+  const restored = verify('--proposal', proposal, '--plan-upload').json;
+  assert.equal(restored.cloud_access.status, 'authenticated');
+  assert.equal(restored.cloud_access.expires_at, until);
+  assert.ok(restored.cloud_access.remaining_seconds > 0 && restored.cloud_access.remaining_seconds <= 3600);
+  assert.deepEqual(restored.plan, plan);
+  const result = verify(...args);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.feedback.attempt, 1);
+  assert.equal(result.json.feedback.attempts_used, 1);
+  assert.equal(result.json.feedback.remaining, 2);
+  assert.equal(result.json.feedback.started, true);
+  assert.equal(status().application_verified, true);
+  const records = [history, latest].map(log => readFileSync(log));
+  const direct = verify('--input', input, '--plan-upload').json;
+  delete process.env.GENESIS_EDD_RUNNER_TOKEN;
+  const offline = verify('--input', input, '--plan-upload').json;
+  assert.equal(offline.cloud_access.status, 'not_authenticated');
+  assert.deepEqual(offline.plan, direct.plan);
+  const missing = verify('--input', input, '--approved-plan', direct.plan.digest, '--authorize-upload').json;
+  assert.equal(missing.status, 'blocked');
+  assert.equal(missing.submitted, false);
+  const again = run({ approvedPlan: plan.digest });
+  assert.equal(again.feedback.attempt, null);
+  assert.equal(again.feedback.attempts_used, 1);
+  assert.equal(again.feedback.remaining, 2);
+  assert.deepEqual([history, latest].map(log => readFileSync(log)), records);
+  assert.equal(status().application_verified, true);
+  put(proposal, { ...readJSON(file(proposal)), probe: { changed: true } });
+  assert.equal(status().status, 'stale');
+});
+
 test('a seeded probe previews both entry points offline, binds the approved package and never promotes the seed', (t) => {
   const { repo, put, file, proposal, input, dir, status, local } = project(t);
   const source = readJSON(file(proposal));
@@ -118,7 +186,28 @@ test('a seeded probe previews both entry points offline, binds the approved pack
   assert.equal(preview.status, 0, preview.stderr + preview.stdout);
   assert.equal(preview.json.status, 'preview');
   assert.equal(preview.json.upload_authorized, false);
-  const { plan } = preview.json;
+  const { plan, build_context: context } = preview.json;
+  const { digest: approved, ...scope } = plan;
+  assert.equal(approved, digest(JSON.stringify(scope)));
+  assert.deepEqual(context.generated_files.map(row => row.path), [
+    '.genesis/edd/harness/environment/Dockerfile', '.genesis/edd/harness/environment/Dockerfile.dockerignore',
+  ]);
+  assert.equal(context.source_bytes, plan.application_files.reduce((sum, name) => sum + readFileSync(file(name)).length, 0));
+  assert.equal(context.generated_bytes, context.generated_files.reduce((sum, row) => sum + row.bytes, 0));
+  assert.equal(context.total_bytes, context.source_bytes + context.generated_bytes);
+  assert.equal(context.total_bytes, plan.inputs.bytes.application);
+  const { files, adapter } = preview.json.inventory;
+  for (const [kind, bytes] of Object.entries(plan.inputs.bytes)) {
+    const selected = files.filter(entry => entry.kind === kind);
+    assert.equal(selected.reduce((sum, entry) => sum + entry.bytes, 0), bytes);
+  }
+  assert.equal(new Set(files.map(entry => entry.path)).size, files.length);
+  assert.equal(digest(JSON.stringify(files.map(entry => [entry.path, entry.mode, entry.digest]))), plan.inputs.digest);
+  assert.equal(files.find(entry => entry.path === 'instruction.md').digest, plan.input_digest);
+  assert.ok(files.some(entry => entry.path === 'environment/standins/notion.json'));
+  assert.ok(files.some(entry => entry.path === 'tests/verify_runtime.py'));
+  assert.ok(files.some(entry => entry.path === 'environment/.edd-kit/environment/record.py'));
+  assert.equal(adapter.path, 'kit/genesis_runtime.py');
   assert.deepEqual(plan.probe_seeds.collections, { notion: { pages: 1 } });
   assert.equal(plan.probe_seeds.digest, digest(readFileSync(file(seeds))));
   assert.ok(plan.inputs.bytes.application && plan.inputs.bytes.kit && plan.inputs.bytes.task);
@@ -139,6 +228,14 @@ test('a seeded probe previews both entry points offline, binds the approved pack
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.json.status, 'verified');
   assert.equal(result.json.approved_plan, plan.digest);
+  const runtimeAgent = readFileSync(file('.genesis/edd/harness/genesis_runtime.py'));
+  assert.equal(adapter.digest, digest(runtimeAgent));
+  assert.equal(adapter.bytes, runtimeAgent.length);
+  for (const generated of context.generated_files) {
+    const bytes = readFileSync(file(generated.path));
+    assert.equal(generated.bytes, bytes.length);
+    assert.equal(generated.digest, digest(bytes));
+  }
   assert.equal(status().services.notion, 'observed');
   for (const key of [`${dir}/agent.json`, `${dir}/latest.json`, '.genesis/edd/harness/standins/notion.json']) {
     assert.doesNotMatch(readFileSync(file(key), 'utf8'), /PROBE_ONLY|probe-page/);
@@ -146,6 +243,8 @@ test('a seeded probe previews both entry points offline, binds the approved pack
   const args = ['--input', input];
   const direct = verify(...args, '--plan-upload');
   assert.equal(direct.status, 0, direct.stderr + direct.stdout);
+  assert.deepEqual(direct.json.build_context, context);
+  assert.deepEqual(direct.json.inventory, preview.json.inventory);
   const sent = submit(args, direct.json.plan.digest);
   assert.equal(sent.status, 0, sent.stderr + sent.stdout);
   assert.equal(status().application_verified, true);
@@ -231,6 +330,10 @@ for (const mode of ['shape', 'unbound', 'swapped']) test(`hosted ${mode} failure
   assert.ok(existsSync(process.env.PROBE_TEST_TRACE), JSON.stringify(result));
   assert.equal(result.status, 'blocked');
   assert.equal(result.stage, mode === 'shape' ? 'shape' : 'cloud');
+  assert.equal(result.feedback.started, true);
+  assert.equal(result.feedback.attempt, 1);
+  assert.equal(result.feedback.remaining, 2);
+  assert.notEqual(result.submitted, false);
   assert.match(result.cloud_job.job, /^[a-f0-9]{32}$/);
   assert.equal(result.cloud_job.state, mode === 'shape' ? 'complete' : 'blocked');
   assert.equal(changeRuntime(repo, CHANGE), null);

@@ -2023,10 +2023,98 @@ def check_external(spec, evidence, observed):
     return "pass", "External result read before all protected actions"
 
 
+def manual_reply(line, replies, remaining):
+    """Project a reviewed selection from one recorder-owned reply. Never copy the record itself."""
+    selection = line.get("reply")
+    invalid = {"status": "invalid_selection"}
+    if not isinstance(selection, dict) or set(selection) != {"record", "fields"}:
+        return invalid
+    number, fields = selection["record"], selection["fields"]
+    if (type(number) is not int or not 1 <= number <= 9999 or not isinstance(fields, list)
+            or not 1 <= len(fields) <= 64 or not all(isinstance(f, str) for f in fields)
+            or len(set(fields)) != len(fields)):
+        return invalid
+    # Mirror replySelection in src/eval.js even for a standalone verifier.
+    private = re.compile(r"password|passwd|secret|authorization|credential|cookie|apikey|privatekey|accesskey|sessionid|token$|^key$|^stdin$|^stderr$|^stdout$", re.I)
+    columns = {}
+    for field in fields:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z][A-Za-z0-9_-]{0,63})?", field):
+            return invalid
+        key, dot, child = field.partition(".")
+        if (dot and key in fields) or any(private.search(re.sub("[-_]", "", name)) for name in (key, child)):
+            return invalid
+        columns.setdefault(key, set())
+        if dot:
+            columns[key].add(child)
+    info = {"record": number}
+    if isinstance(line.get("check"), str):
+        info["check"] = line["check"]
+    if not isinstance(replies, list) or number > len(replies) or not isinstance(replies[number - 1], dict):
+        return dict(info, status="unavailable")
+    text = replies[number - 1].get("stdout")
+    if not isinstance(text, str):
+        return dict(info, status="unavailable")
+
+    def unique(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError("duplicate JSON key")
+        return obj
+
+    def scalar(value):
+        if isinstance(value, (list, dict)):
+            return False
+        # The selector is the privacy boundary. Also withhold common
+        # credential literals accidentally returned in a public column.
+        return not isinstance(value, str) or not re.search(
+            r"-----BEGIN [^-\n]*PRIVATE KEY-----|\bbearer\s+\S+|\b(?:sk-|gh[pousr]_)[a-z0-9_-]{12,}", value, re.I)
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+    try:
+        if len(text) > 65536 or len(text.encode("utf-8")) > 65536:
+            return dict(info, status="too_large")
+        doc = json.loads(text, object_pairs_hook=unique)
+        # Reject non-finite numbers, invalid Unicode and decoder replacement
+        # characters. An ambiguous or truncated answer cannot prove absence.
+        encoded = json.dumps(doc, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if b"\xef\xbf\xbd" in encoded:
+            return dict(info, status="invalid_json")
+    except (ValueError, RecursionError, OverflowError):
+        return dict(info, status="invalid_json")
+    if not isinstance(doc, dict):
+        return dict(info, status="non_object")
+
+    observed = {}
+    omitted = len(doc.keys() - columns.keys())
+    for key, selected in columns.items():
+        if key not in doc:
+            continue
+        value = doc[key]
+        if not selected:
+            if scalar(value):
+                observed[key] = value
+            else:
+                omitted += 1
+            continue
+        rows = value if isinstance(value, list) else [value]
+        if not all(isinstance(row, dict) for row in rows):
+            omitted += 1
+            continue
+        projection = [{k: v for k, v in row.items() if k in selected and scalar(v)} for row in rows]
+        omitted += sum(len(row) - len(kept) for row, kept in zip(rows, projection))
+        observed[key] = projection if isinstance(value, list) else projection[0]
+    result = dict(info, status="partial" if omitted else "complete", observed=observed,
+                  missing=sorted(columns.keys() - doc.keys()), omitted=omitted)
+    return result if size(result) <= remaining else dict(info, status="too_large")
+
+
 def journey_behavior(spec, evidence, problem):
     case = spec.get("journey_case")
     selected = dict(case.get("receipts", {})) if isinstance(case, dict) else {}
-    manual = []
+    manual, replies = [], []
+    remaining = 256 * 1024
     scenarios = spec.get("journey")
     for scenario in scenarios if isinstance(scenarios, list) else [spec.get("scenario")]:
         if not isinstance(scenario, dict) or not isinstance(scenario.get("manual"), list):
@@ -2034,6 +2122,10 @@ def journey_behavior(spec, evidence, problem):
         for line in scenario.get("manual", []):
             if not isinstance(line, dict):
                 continue
+            if "reply" in line:
+                row = manual_reply(line, None if problem else evidence["replies"], remaining)
+                replies.append(row)
+                remaining -= len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
             for service, fields in line.get("receipts", {}).items():
                 selected[service] = sorted(set(selected.get(service, [])) | set(fields))
             if "observation" in line:
@@ -2058,6 +2150,8 @@ def journey_behavior(spec, evidence, problem):
                     result["invocations"][n - 1]["stdin_sha256"] = hashlib.sha256(value.encode()).hexdigest()
     if manual:
         result["manual_observations"] = manual
+    if replies:
+        result["manual_replies"] = replies
     return result
 
 
