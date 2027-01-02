@@ -132,6 +132,9 @@ def send(method, route, body=None, *, metadata=None, **kwargs):
         usage = {'agent_result': {'cost_usd': attempt / 10}} if not proof and os.getenv('PACKAGE_TEST_USAGE') == 'yes' else {}
         files = {trial+'result.json': raw(dict(exception_info=None, verifier_result={'rewards': {'reward': reward}}, **usage)),
                  verifier+'reward.json': raw(dict(reward=reward)), verifier+'check-results.json': raw(dict(results=rows))}
+        if mode == 'application-model' and not proof:
+            files[verifier+'behavior.json'] = raw({'observed': {'usage': {
+                'prompt_tokens': 17, 'completion_tokens': 6, 'total_tokens': 23, 'cost_usd': 9}}})
         if generated:
             files[verifier+'nearmiss.json'] = raw(dict(checks=generated))
         identity = dict(cfg['cloud'], input_sha256=hashlib.sha256(body).hexdigest(), job=job)

@@ -124,8 +124,12 @@ test('shared world and review briefs show only bound kit defaults without seedin
     const briefs = plan.agents.filter((agent) => (agent.role === 'environment' && agent.group === 'journey')
       || (agent.role === 'reviewer' && groups.includes(agent.group)));
     assert.equal(briefs.length, 3);
-    for (const { brief } of briefs) {
+    for (const { brief, role } of briefs) {
       const text = readFileSync(path.join(repo, brief), 'utf8');
+      if (role === 'reviewer') {
+        assert.match(text, /valid recommendation followed by deferral/);
+        assert.match(text, /judge or human review for free-text meaning/);
+      }
       assert.match(text, /## Kit defaults .*\n- archive: none\n- reports: drafts=1, pending=2\n\n/);
       assert.match(text, /omitted.*inherit/i);
       assert.match(text, /\[\].*clear.*collection.*only when/i);

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { main } from '../src/cli.js';
 import { AFTER, BEFORE, CHANGE, confirmChecks, expectationsOf, readyProject, setResults, startLoop, writeExpectations } from './helpers/edd.js';
 import { offlinePool, offlineSpawn } from './helpers/hosted-pool.js';
 import { checkEval, startRun } from '../src/run.js';
@@ -206,10 +207,22 @@ sys.exit(1)`);
   const spawn = offlineSpawn('package-proof-runner.py');
   const original = childProcess.spawnSync;
   let dialogs = 0, submissions = 0, cancel = true, temp, interruptAt;
+  const publicFields = [];
   const mock = t.mock.method(childProcess, 'spawnSync', (program, args, opts) => {
     if (['powershell.exe', 'zenity', 'osascript'].includes(path.basename(program))) {
+      const message = JSON.stringify([args, opts.input]);
+      if (publicFields.length) {
+        const { step, answer } = publicFields.shift();
+        assert.match(message, step === 1 ? /1\/2.*Preview only/ : /2\/2.*Preview only/);
+        assert.doesNotMatch(message, /hidden answer|--hide-text|UseSystemPasswordChar = \$true/);
+        assert.equal(opts.env.OPENAI_API_KEY, undefined);
+        assert.equal(opts.timeout, 300000);
+        if (answer === 'timeout') return { status: null, error: Object.assign(new Error(), { code: 'ETIMEDOUT' }) };
+        return { status: answer ? 0 : 1, stdout: Buffer.from(answer ?? '') };
+      }
       dialogs++;
-      assert.match(JSON.stringify([args, opts.input]), /relay.example/);
+      assert.match(message, /relay.example/);
+      assert.match(message, /hidden answer|--hide-text|UseSystemPasswordChar = \$true/);
       assert.equal(opts.env.OPENAI_API_KEY, undefined);
       temp = Buffer.from('FAKE-LOCAL-KEY');
       return { status: cancel ? 1 : 0, stdout: temp };
@@ -253,7 +266,46 @@ sys.exit(1)`);
   assert.equal(existsSync(path.join(runs, 'index.jsonl')), false);
   cancel = false;
   process.env.PACKAGE_TEST_MODE = 'application-model';
-  const trial = startRun(repo, CHANGE, { ...approved, trial: true, baseline: false, expect: undefined });
+  const args = ['run', 'start', CHANGE, '--repo', repo, '--trial', '--env', 'cloud', '--jobs', '1'];
+  const mapping = 'base=LLM_BASE_URL,key=LLM_API_KEY,model=LLM_MODEL';
+  const route = ['--model-config', 'prompt', '--model-env', mapping];
+  function previewRoute(...answers) {
+    publicFields.push(...answers.map((answer, i) => ({ step: i + 1, answer })));
+    return main([...args, ...route, '--plan-upload']);
+  }
+  assert.throws(() => previewRoute(null), /reopen/);
+  assert.throws(() => previewRoute(request.modelBaseUrl, 'timeout'), /reopen/);
+  for (const answers of [['sk-NEVER_SEND'], [request.modelBaseUrl, 'sk-NEVER_SEND']]) {
+    assert.throws(() => previewRoute(...answers), (error) => {
+      assert.match(error.message, /API root|model identifier/);
+      assert.doesNotMatch(error.message, /NEVER_SEND/);
+      return true;
+    });
+  }
+  const routePreview = previewRoute('https://relay.example/v1/', 'vendor/chat-1');
+  assert.equal(routePreview.execution_status, 'not_run');
+  assert.equal(routePreview.upload_authorized, false);
+  assert.equal(routePreview.plan.model, 'vendor/chat-1');
+  assert.equal(routePreview.plan.model_access.api_root, request.modelBaseUrl);
+  assert.deepEqual(routePreview.model_args, ['--model-provider', 'openai', '--model-source', 'prompt',
+    '--model-base-url', request.modelBaseUrl, '--model-name', 'vendor/chat-1', '--model-env', mapping]);
+  assert.doesNotMatch(JSON.stringify(routePreview), /FAKE-LOCAL-KEY|NEVER_SEND/);
+  assert.deepEqual(main([...args, ...routePreview.model_args, '--plan-upload']).plan, routePreview.plan);
+  const flags = ['--authorize-upload', '--approved-plan', routePreview.plan.digest];
+  const consent = ['--approved-by', 'tester', '--ref', 'approved trial'];
+  assert.throws(() => main([...args, ...flags, ...route, ...consent]), /model_args/);
+  assert.throws(() => main([...args, ...flags, ...routePreview.model_args]), error => error.gaps.some(g => g.code === 'cost_unapproved'));
+  for (const [value, replacement] of [[request.modelBaseUrl, 'https://other.example/v1'],
+    ['vendor/chat-1', 'vendor/chat-2'], [mapping, mapping.replace('LLM_MODEL', 'OTHER_MODEL')]]) {
+    const changed = routePreview.model_args.map(arg => arg === value ? replacement : arg);
+    assert.throws(() => main([...args, ...changed, ...flags, ...consent]), { code: 'upload_plan_changed' });
+  }
+  assert.equal(publicFields.length, 0);
+  assert.equal(dialogs, 1, 'no new key prompt before approval and a matching plan');
+  assert.equal(submissions, 0);
+  assert.equal(existsSync(path.join(runs, 'index.jsonl')), false);
+  const trial = main([...args, ...routePreview.model_args, ...flags, ...consent]);
+  assert.equal(trial.approved_plan, routePreview.plan.digest);
   assert.equal(trial.execution_status, 'completed', JSON.stringify(trial.cloud_pause));
   assert.equal(trial.cloud_pause, undefined);
   assert.equal(trial.model_access.attempts, trial.cases.length);
@@ -261,6 +313,11 @@ sys.exit(1)`);
   assert.equal(trial.model_access.key_consumed, trial.cases.length);
   assert.equal(trial.model_access.results_verified, trial.cases.length);
   assert.equal(trial.model_access.model_calls, null);
+  assert.equal(trial.usage.verifier_token_attempts, trial.cases.length);
+  assert.equal(trial.usage.n_input_tokens, 17 * trial.cases.length);
+  assert.equal(trial.usage.n_output_tokens, 6 * trial.cases.length);
+  assert.equal(trial.usage.cost_usd, null);
+  assert.ok(trial.cases.every(row => row.usage.verifier_token_attempts === 1 && row.usage.n_input_tokens === 17));
   assert.doesNotMatch(JSON.stringify(trial.model_access), /relay.example|FAKE-LOCAL-KEY/);
   assert.equal(dialogs, 2);
   assert.ok(temp.every(v => !v));

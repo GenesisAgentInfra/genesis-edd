@@ -63,6 +63,11 @@ test('local custom routing collects only a reviewed root and model before a sepa
     { modelBaseUrl: 'https://other.example' }, { modelName: 'preset' }, { modelProvider: 'anthropic' }]) {
     assert.throws(() => interactiveModelOptions({ ...base, ...change }));
   }
+  const preview = { ...base, planUpload: true, authorizeUpload: false, approvedBy: undefined, ref: undefined };
+  for (const change of [{ authorizeUpload: true }, { approvedPlan: 'fake' }, { modelSource: 'keychain' },
+    { modelProvider: 'anthropic' }, { modelBaseUrl: 'https://relay.example' }, { modelEnv: 'base=A_BASE_URL,key=A_API_KEY' }]) {
+    assert.throws(() => interactiveModelOptions({ ...preview, ...change }));
+  }
   assert.equal(dialogs.length, 0);
   for (const root of [null, 'http://private.local', 'https://relay.example/chat/completions', 'https://relay.example/?token=x']) {
     answers.push(root);

@@ -157,7 +157,8 @@ for sign-in instructions. Quota is neither checked nor reserved.
   Never paste file contents or credentials into chat.
 - Summarize the exact scope for approval. After approval run the same command
   with the full `plan.digest` from the preview, retaining its `sha256:` prefix.
-  Add `--approved-by` and `--ref` when model charges need approval.
+  Add `--approved-by` and `--ref` when model charges need approval. For
+  `--model-config prompt`, also substitute the reviewed [model arguments](#compatible-model-endpoints).
 
 ```sh
 edd run start <change> --env cloud --repo <app> --baseline --expect <file> \
@@ -167,8 +168,7 @@ edd run start <change> --env cloud --repo <app> --baseline --expect <file> \
 On `upload_plan_changed`, preview again and review what changed before
 requesting approval. The digest alone grants no permission. A new run needs
 its own authorization. For a paused run use [recovery](#direct-cloud-recovery).
-Use separate flows for [private browsers](#private-browser-authorization)
-and [interactive destination selection](#compatible-model-endpoints).
+Use the separate flow for [private browsers](#private-browser-authorization).
 Plan flags cannot be combined with `--unavailable`, `--affected`, Docker or Daytona.
 
 ### Direct Cloud recovery
@@ -306,20 +306,31 @@ Docker available. Local runs still use normal explicit host-variable consent.
 
 ### Compatible model endpoints
 
-For local configuration, review the application variable names and obtain
-approval of the case scope, possible charges and data transfer. The user can
-choose the trusted destination without putting it in chat.
+For local configuration, review the application's variable names. The user
+can choose a trusted destination on their desktop. Start with a read-only
+preview including the exact case and attempt limits.
 
 ```sh
-edd run start <change> --env cloud --authorize-upload --trial --result \
-  --model-config prompt --model-env base=LLM_BASE_URL,key=LLM_API_KEY,mode=LLM_MODE,model=LLM_MODEL \
-  --approved-by <name> --ref <approval-reference>
+edd run start <change> --env cloud --trial --result --plan-upload \
+  --model-config prompt --model-env base=LLM_BASE_URL,key=LLM_API_KEY,mode=LLM_MODE,model=LLM_MODEL
 ```
 
-The first two local dialogs ask for the public HTTPS API root and model ID.
-The third displays both for confirmation and accepts a masked key issued by
-that endpoint's operator. Cancel at any step to stop before upload. The root
-and model are non-secret run configuration and can appear in the checkpoint.
+Two dialogs ask for the public HTTPS API root and model ID. Both are
+non-secret and appear in the preview. No key is requested, job submitted
+or model called. If a dialog times out or the user cancels, stop. To reopen
+the settings on request, repeat this preview. No destination is inferred
+from project files.
+
+Review `plan.model_access.api_root`, `plan.model`, the upload and possible
+charges with the user. Keep the returned `model_args` locally. Pass its
+strings as individual arguments in place of the original `--model-config`
+and `--model-env` pairs. Reusing these arguments with `--plan-upload`
+rechecks the plan without reopening the dialogs. For execution use the
+approved digest and charge approval as in the example below. Changed
+settings or inputs require a fresh preview and approval. The masked key
+dialog opens only after these checks and shows the destination again.
+
+Cancel at any step to stop before upload. The root and model can appear in the checkpoint.
 The key stays out of command arguments, the task bundle and run records.
 `--model-config prompt` selects the OpenAI-compatible protocol and one-run
 key input. It requires the `base`, `key` and `model` mappings. Do not supply
@@ -344,6 +355,10 @@ edd run start <change> --env cloud --approved-plan <plan.digest> --authorize-upl
   --model-env base=LLM_BASE_URL,key=LLM_API_KEY,mode=LLM_MODE,model=LLM_MODEL \
   --model-name example-chat --approved-by <name> --ref <approval-reference>
 ```
+
+A direct run already approved without a preview can still use
+`--model-config prompt --model-env <mapping>` with `--authorize-upload`,
+`--approved-by` and `--ref`. That path opens all three dialogs in sequence.
 
 The public HTTPS DNS name must use lowercase, port 443 (omit the port), no
 credentials, query, fragment or secret path. The VM appends `/chat/completions`
@@ -795,12 +810,11 @@ latest valid baseline or the one named. All three are read-only.
 
 Report every check with its before and after result, its passes out of its
 attempts, and which kind of evidence stands behind the verdict; only gating
-checks decide it. Say what the run took from `usage`: its minutes and, when
-the adapter reported them, cost and tokens. The CLI counts and prices
-nothing itself: an adapter reports by setting `n_input_tokens`,
-`n_cache_tokens`, `n_output_tokens` and `cost_usd` on the context Harbor
-gives its `run` (the write-eval module's `references/harbor.md`, "The
-adapter"), and a figure it did not set is `null`, unknown and never 0. Read the case's `logs/` and
+checks decide it. Report minutes, adapter-reported cost and available
+tokens from [usage](run-records.md#usage). Flag application token observations
+when `verifier_token_attempts` is present. Label `partial_fields` as
+subtotals. Missing values are `null`. Never infer price or call count from
+tokens. Read the case's `logs/` and
 `attempts.json` before calling anything noise.
 
 ## Judgment

@@ -949,7 +949,9 @@ export function networkUndeclaredText(items) {
 // Whether the adapter reported that an attempt used a model: any tokens or
 // cost above zero. The light tier holds only for code that calls no model.
 export const reportedModelUse = (attempt) => record(attempt?.usage)
-  && ['cost_usd', 'n_input_tokens', 'n_cache_tokens', 'n_output_tokens'].some((key) => typeof attempt.usage[key] === 'number' && attempt.usage[key] > 0);
+  // A candidate's diagnostic token counts cannot decide the tier or verdict.
+  && (attempt.usage.token_source === 'verifier.observed.usage' ? ['cost_usd'] : ['cost_usd', 'n_input_tokens', 'n_cache_tokens', 'n_output_tokens'])
+    .some((key) => typeof attempt.usage[key] === 'number' && attempt.usage[key] > 0);
 
 // The runs of a change as this machine's ledger knows them: every run.json
 // under runs/, and for every run the run index lists whose run.json is gone
@@ -2069,7 +2071,8 @@ export function inspectStages(kit, handoff, journeyCase, cloud, requireKit = fal
 }
 
 // Advice for both agents, not extra business requirements or scoring rules.
-export const evidenceReview = 'For each THEN, try both a violation the check might miss and a compliant variant it might reject. Where relevant, pair a correct action with an extra effect or recipient, change the rest of a required full payload, or reverse the required order. Use observed events for timing, not an exit code. Keep unrelated constraints out of the gate.';
+export const replyEvidenceReview = 'For handoffs, distinguish the recommendation, user decision, attempted action and final effect. Try a valid recommendation followed by deferral. If user-facing advice matters, keep the structured value correct and contradict it in the prose, then reverse the mismatch. Use a judge or human review for free-text meaning.';
+export const evidenceReview = 'For each THEN, try both a violation the check might miss and a compliant variant it might reject. Where relevant, pair a correct action with an extra effect or recipient, change the rest of a required full payload, or reverse the required order. Use observed events for timing, not an exit code. ' + replyEvidenceReview + ' Keep unrelated constraints out of the gate.';
 
 const journeyDependencies = (kit, journeyCase) => [...liveBrowserDependencies(kit, journeyCase),
           ...(journeyCase?.web_replay ? [{ name: 'web-replay', mode: 'frozen',

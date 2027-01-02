@@ -77,7 +77,9 @@ function entry(message, hidden) {
   const key = data?.at(-1) === 10 ? data.subarray(0, -1) : data;
   if (result.status !== 0 || !key?.length || key.length > (hidden ? 318 : 512) || key.some(byte => byte < 33 || byte > 126)) {
     data?.fill(0);
-    throw new Error('Local model dialog cancelled, unavailable or invalid input. No run started. Use an interactive desktop (Linux: zenity) or explicitly choose another source. Never send a key in chat.');
+    throw new Error('Local model dialog cancelled, timed out, unavailable or invalid input. No run started. ' +
+      (hidden ? '' : 'Repeat --plan-upload to reopen the public settings. ') +
+      'Use an interactive desktop (Linux: zenity) or explicitly choose another source. Never send a key in chat.');
   }
   if (hidden) return key;
   const value = key.toString('ascii');
@@ -85,11 +87,13 @@ function entry(message, hidden) {
   return value;
 }
 
-export function promptModelRoot() {
+export function promptModelRoot(preview = false) {
+  if (preview) return entry('1/2   Preview only. Enter the public HTTPS API root, including the API path.\nOmit /chat/completions, credentials and query parameters.\nThe preview shows this URL and the model. Never enter a key here.', false);
   return entry('1/3   OpenAI-compatible API root (public HTTPS, including the API path).\nUse a trusted provider. Omit /chat/completions, credentials and query parameters.\nThe URL and model will be recorded with the run. Enter the key only in step 3.', false);
 }
 
-export function promptModelName() {
+export function promptModelName(preview = false) {
+  if (preview) return entry('2/2   Preview only. Enter the exact model ID.\nThis step will not request a key or upload a job.', false);
   return entry('2/3   Model name for the selected endpoint.\nEnter the exact model ID. Enter the API key only in step 3.', false);
 }
 

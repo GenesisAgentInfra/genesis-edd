@@ -1680,7 +1680,10 @@ export function loopStatus(repo, name) {
   const reachable = networkUndeclared(evals.cases.filter(connectedCase));
   if (reachable.length) warnings.push(`${reachable.map((item) => item.id).join(', ')} can reach outside networks but ${reachable.length === 1 ? 'declares' : 'declare'} no live dependency (network_undeclared). This loop goes on with the checks the user confirmed, but the next \`eval confirm\` refuses ${reachable.length === 1 ? 'it' : 'them'}.`);
   // A cost cap counts only the cost an adapter reports.
-  if (typeof budget?.max_cost_usd === 'number' && usage.attempts > usage.reported) {
+  if (typeof budget?.max_cost_usd === 'number' && usage.verifier_token_attempts &&
+      (usage.cost_usd === null || usage.partial_fields?.includes('cost_usd'))) {
+    warnings.push('Some attempts lack adapter-reported cost. The loop cost cap counts only reported charges.');
+  } else if (typeof budget?.max_cost_usd === 'number' && usage.attempts > usage.reported) {
     warnings.push(`The adapter reported no cost for ${usage.attempts - usage.reported} of the ${usage.attempts} attempts of this loop, so its cost cap of ${shownCost(budget.max_cost_usd)} cannot be enforced for them.`);
   }
   // The packages changed since the user's newest checks confirmation of this

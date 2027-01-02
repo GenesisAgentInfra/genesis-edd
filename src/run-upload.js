@@ -11,8 +11,8 @@ export function validateRunUpload(options) {
   if (options.env !== 'instabox' || options.unavailable !== undefined || options.browserOrigin !== undefined || options.affected) {
     throw new Error('Upload plans require a sealed Cloud run without --unavailable, --affected or --browser-origin.');
   }
-  if (options.modelConfig !== undefined) {
-    throw new Error('Upload plans need the model destination in advance. Use --model-provider and --model-source with the reviewed destination instead of --model-config prompt.');
+  if (options.modelConfig !== undefined && !options.planUpload) {
+    throw new Error('Replace --model-config and --model-env with the reviewed preview’s model_args before using --approved-plan.');
   }
   if (options.approvedPlan !== undefined && options.authorizeUpload !== true) throw cloudBlocked('upload_not_authorized');
   if (options.yes || options.allowEnv !== undefined) throw cloudBlocked('cloud_host_env_unsupported');
@@ -67,9 +67,17 @@ export function runUploadPlan(scope, packages) {
   return { ...plan, digest: digest(JSON.stringify(plan)) };
 }
 
-export function previewRunUpload(plan, cloud_access) {
+export function previewRunUpload(plan, cloud_access, access) {
+  // Reuse only the public, validated route. No saved file or project-controlled
+  // settings are consulted when the approved command reconstructs its digest.
+  const route = access?.provider === 'openai' && access.source === 'prompt' && access.baseUrl && access.mapping?.name;
+  const args = route ? ['--model-provider', 'openai', '--model-source', 'prompt',
+    '--model-base-url', access.baseUrl, '--model-name', access.mapping.name,
+    '--model-env', Object.entries(access.mapping.env).map(([role, variable]) => role + '=' + variable).join(',')] : null;
   return { status: 'preview', execution_status: 'not_run', upload_authorized: false, plan,
+    ...(args ? { model_args: args } : {}),
     cloud_access, quota: { status: 'not_checked', required: plan.max_jobs },
-    next: cloud_access.message ?? ('Review the files, scope and limits. After approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.' +
+    next: cloud_access.message ?? ((args ? 'Review the API root and model. Use model_args in place of the model routing flags to request only the masked key after approval. ' : '') +
+      'Review the files, scope and limits. After approval replace --plan-upload with --approved-plan <plan.digest> --authorize-upload.' +
       (plan.cost_approval_required ? ' Also record approval for possible charges with --approved-by and --ref.' : '')) };
 }
