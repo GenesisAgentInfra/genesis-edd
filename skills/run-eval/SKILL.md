@@ -64,11 +64,11 @@ actual package selection, attempts, jobs, timeout, expectations and any known
 model route. Review [the upload inventory](references/runs.md#review-a-cloud-upload)
 and summarize the data, skipped cases and limits. Check `cloud_access` and
 explain that quota is unchecked. This preview writes no run and uploads nothing.
-After approval for that scope, replace only `--plan-upload` with
+After approval for that scope, replace `--plan-upload` with
 `--approved-plan <plan.digest> --authorize-upload`. Use the full digest
 yourself. If the scope or files change, preview again. A Check or Verify
-approval does not cover an Eval. Private browsers and `--model-config prompt`
-have separate interactive approval flows.
+approval does not cover an Eval. For a locally selected model route also
+use the preview's `model_args` below. Private browsers have a separate approval flow.
 
 If the app needs a model, use the [model access handoff](references/runs.md#model-access).
 Confirm the provider, exact trusted API root, model, data transfer and scope of
@@ -79,11 +79,15 @@ attempt may make multiple model calls. Show and respect any existing spend
 limit. A hard cap requires provider enforcement. Do not extend a baseline
 approval to later runs. Reuse explicit approval only within its stated scope.
 
-For a custom OpenAI-compatible service, let the user enter the API root,
-model ID and key on the local desktop. After approval of the run's data and
-cost scope, use `--env cloud --authorize-upload --model-config prompt` with
-the application's reviewed `--model-env` mapping, `--approved-by` and `--ref`.
-The final masked dialog confirms the actual destination before submission.
+For a custom OpenAI-compatible service, preview with
+`--env cloud --plan-upload --model-config prompt` and the application's
+reviewed `--model-env` mapping. The user enters just the public HTTPS API root
+and model ID locally. After cancellation or timeout, reopen the preview on
+request. After approval of the exact route, data and possible charges,
+replace `--model-config prompt` and `--model-env` with the reviewed preview's
+`model_args` array as literal arguments. Keep the other run options and use
+`--approved-plan <plan.digest> --authorize-upload --approved-by <name> --ref <reference>`.
+The masked dialog confirms the selected route and collects the key before submission.
 The provider owns the key. Never send a user to a different provider for one.
 See [compatible endpoints](references/runs.md#compatible-model-endpoints).
 
@@ -321,9 +325,10 @@ of `eval confirm`, what it refuses and what `confirmed.json` keeps:
   its attempts, and which kind of evidence stands behind the verdict; only
   gating checks decide it. Name every check an outside service blocked,
   with its cause (`blocked_checks`): it is unknown, never a code failure
-  or a pass. Say what the run took from `usage`: its minutes
-  and, when the adapter reported them, cost and tokens; a figure it did not
-  report is `null`, unknown and never 0. Say which packages ran and which
+  or a pass. Report minutes, adapter-reported cost and available tokens
+  from [usage](references/run-records.md#usage). Identify application-reported
+  tokens (`verifier_token_attempts`), mark subtotals (`partial_fields`) and
+  keep missing figures unknown. Say which packages ran and which
   did not (`skipped`, `not_run`). Read the case's `logs/` and
   `attempts.json` before calling anything noise. `edd run list`, `run show
   --run <id>` and `run compare --run <id> [--against <base id>]` are

@@ -1069,18 +1069,53 @@ function trialException(outcome) {
   return { info: steps[index].exception_info, step: typeof name === 'string' && name ? name : String(index + 1) };
 }
 
-// What the adapter reported it used in a trial: the trial's agent_result, or,
-// for a trial with steps, where Harbor records an agent result per step and
-// none for the trial, the sum of each step's figures. null when nothing was
-// reported. Model use is read from these figures, so a step's usage counts.
-function trialUsage(outcome) {
-  if (isObject(outcome?.agent_result)) return outcome.agent_result;
-  const steps = (Array.isArray(outcome?.step_results) ? outcome.step_results : []).map((step) => step?.agent_result).filter(isObject);
-  if (!steps.length) return null;
-  return Object.fromEntries(USAGE_KEYS.flatMap((key) => {
-    const values = steps.map((result) => result[key]).filter((value) => typeof value === 'number');
-    return values.length ? [[key, values.reduce((sum, value) => sum + value, 0)]] : [];
-  }));
+const tokenCount = value => Number.isSafeInteger(value) && value >= 0;
+
+// A single-turn application may return provider counters through its verifier
+// instead of Harbor's agent context. Read just that projection. Never treat a
+// reply's price, call count, prose or synthetic fixture as a billing receipt.
+function observedTokens(target, directory) {
+  try {
+    const file = localPath(path.resolve(target), path.resolve(directory, 'verifier/behavior.json'));
+    const info = statSync(file);
+    if (!info.isFile() || info.size > 512 * 1024) return null;
+    const { observed } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)));
+    const data = observed?.usage;
+    if (!isObject(data) || observed.error != null) return null;
+    const chat = data.prompt_tokens !== undefined || data.completion_tokens !== undefined;
+    const input = chat ? data.prompt_tokens : data.input_tokens;
+    const output = chat ? data.completion_tokens : data.output_tokens;
+    const details = chat ? data.prompt_tokens_details : data.input_tokens_details;
+    const cached = details?.cached_tokens;
+    if (!tokenCount(input) || !tokenCount(output) || !Number.isSafeInteger(input + output)
+        || (chat && (data.input_tokens !== undefined || data.output_tokens !== undefined))
+        || (details != null && !isObject(details))
+        || data.n_input_tokens !== undefined || data.n_output_tokens !== undefined
+        || (data.total_tokens != null && data.total_tokens !== input + output)
+        || (cached != null && (!tokenCount(cached) || cached > input))) return null;
+    return { n_input_tokens: input, n_output_tokens: output, ...(cached != null ? { n_cache_tokens: cached } : {}),
+      token_source: 'verifier.observed.usage' };
+  } catch { return null; }
+}
+
+// Prefer Harbor's trial result and otherwise add the step results once. Use
+// verifier counters only when Harbor supplied no tokens for this attempt.
+function trialUsage(outcome, target, directory, allowObserved) {
+  const steps = Array.isArray(outcome?.step_results) ? outcome.step_results : [];
+  const usage = {};
+  for (const key of USAGE_KEYS) {
+    const value = outcome?.agent_result?.[key];
+    const values = value == null ? steps.map(step => step?.agent_result?.[key]).filter(v => v != null) : [value];
+    const valid = key === 'cost_usd' ? v => Number.isFinite(v) && v >= 0 : tokenCount;
+    if (!values.length || !values.every(valid)) continue;
+    const total = values.reduce((a, b) => a + b, 0);
+    if (valid(total)) usage[key] = total;
+  }
+  if (allowObserved && !steps.length &&
+      !USAGE_KEYS.some(key => key !== 'cost_usd' && outcome?.agent_result?.[key] != null)) {
+    Object.assign(usage, observedTokens(target, directory));
+  }
+  return Object.keys(usage).length ? usage : null;
 }
 
 // The attempts Harbor finished for a package whose run stopped before it
@@ -1090,7 +1125,7 @@ function trialUsage(outcome) {
 // { check: result }, started_at, finished_at }]; step names the step that
 // raised. layout says where a package with steps records each check
 // (stepLayout).
-function trialAttempts(folder, layout = null) {
+function trialAttempts(folder, layout = null, modelUsage = false) {
   const job = path.join(folder, 'logs', 'harbor');
   let trials = [];
   try { trials = readdirSync(job, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(); } catch { return []; }
@@ -1101,8 +1136,9 @@ function trialAttempts(folder, layout = null) {
     const results = Object.fromEntries(verifierResults(directory, layout).results.filter((found) => typeof found?.id === 'string' && RESULTS.includes(found.result))
       .map((found) => [found.id, found.result]));
     const raised = trialException(outcome);
+    const usage = trialUsage(outcome, folder, directory, modelUsage && !raised && !layout?.steps?.length);
     return [{ trial, status: raised ? 'error' : 'completed', ...(raised?.step ? { step: raised.step } : {}), results,
-      started_at: outcome?.started_at ?? null, finished_at: outcome?.finished_at ?? null, ...(trialUsage(outcome) ? { usage: trialUsage(outcome) } : {}) }];
+      started_at: outcome?.started_at ?? null, finished_at: outcome?.finished_at ?? null, ...(usage ? { usage } : {}) }];
   });
 }
 
@@ -1336,14 +1372,13 @@ function indexedRun(directory, name, start, finish, state) {
   // for an entry written before it kept one, by the package as it is now.
   const layoutOf = (id) => start.check_steps?.[id] ?? packageLayout(path.dirname(directory), id);
   const counted = usageOf(lost ? [] : cases.flatMap(({ id }) => {
-    const entries = readAttempts(path.join(folder, id, 'attempts.json')) ?? trialAttempts(path.join(folder, id), layoutOf(id));
+    const entries = readAttempts(path.join(folder, id, 'attempts.json')) ?? trialAttempts(path.join(folder, id), layoutOf(id), start.model_usage);
     return unaccountedAttempts(entries, start.checkpoint?.cases?.[id]);
   }));
   const usage = lost
     ? { minutes: typeof finish?.minutes === 'number' ? finish.minutes : null, attempt_minutes: null, attempts: 0, reported: 0,
       ...Object.fromEntries(USAGE_KEYS.map((key) => [key, null])) }
-    : { minutes: counted.minutes, attempt_minutes: counted.minutes, attempts: counted.attempts, reported: counted.reported,
-      ...Object.fromEntries(USAGE_KEYS.map((key) => [key, counted[key]])) };
+    : { ...counted, attempt_minutes: counted.minutes };
   return {
     schema_version: '1.0', run_id: start.run_id, side: start.side ?? null, scope: start.scope ?? 'full', ...(typeof start.selection === 'string' ? { selection: start.selection } : {}), role: start.role ?? null,
     started_at: start.started_at ?? start.at ?? null, ...(finish?.at ? { finished_at: finish.at } : {}),
@@ -1362,6 +1397,7 @@ function indexedRun(directory, name, start, finish, state) {
     ...(start.check_steps && typeof start.check_steps === 'object' ? { check_steps: start.check_steps } : {}),
     ...(Array.isArray(start.expectations) ? { baseline_expectations: start.expectations } : {}),
     ...(start.cost_approval ? { cost_approval: start.cost_approval } : {}),
+    ...(start.model_usage ? { model_usage: true } : {}),
     ...(lost && finish?.selection_check && typeof finish.selection_check === 'object' ? { selection_check: finish.selection_check } : {}),
     ...(lost ? { lost: true } : { interrupted: true }), indexed: true, usage,
     ...(finish ? { recorded_finish: { execution_status: finish.execution_status ?? null, verdict: finish.verdict ?? null } } : {}),
@@ -1645,6 +1681,16 @@ const sumOf = (values, round = (value) => value) => {
 };
 const mean = (values) => values.reduce((total, value) => total + value, 0) / values.length;
 
+// Keep legacy summaries unchanged when only Harbor reported usage. A mixed
+// summary identifies sampled application tokens and incomplete subtotals.
+function tokenSources(usages) {
+  const count = usages.reduce((sum, u) => sum + (u?.token_source === 'verifier.observed.usage' ? 1 : u?.verifier_token_attempts ?? 0), 0);
+  if (!count) return {};
+  const partial = USAGE_KEYS.filter(key => usages.some(u => Number.isFinite(u?.[key]))
+    && usages.some(u => !Number.isFinite(u?.[key]) || u?.partial_fields?.includes(key)));
+  return { verifier_token_attempts: count, ...(partial.length ? { partial_fields: partial } : {}) };
+}
+
 // What attempts took and used: the minutes between each one's start and end,
 // how many attempts there were and how many the adapter reported usage for,
 // and the sums of what it reported. A sum is over the attempts that reported
@@ -1657,6 +1703,7 @@ export function usageOf(attempts) {
     minutes: sumOf(list.map((attempt) => minutesBetween(attempt?.started_at, attempt?.finished_at)), tenths),
     attempts: list.length, reported: reporting.length,
     ...Object.fromEntries(USAGE_KEYS.map((key) => [key, sumOf(reporting.map((attempt) => attempt.usage[key]), key === 'cost_usd' ? money : undefined)])),
+    ...tokenSources(list.map(attempt => attempt?.usage)),
   };
 }
 
@@ -1684,8 +1731,8 @@ export function runUsage(runsDirectory, run) {
   const summed = usageOf(found.flatMap((entry) => entry.attempts ?? []));
   const unread = found.filter((entry) => !entry.attempts)
     .reduce((total, { item }) => total + (run.environment_ref?.attempts_by_case?.[item.id] ?? run.environment_ref?.attempts ?? 1), 0);
-  return { minutes: wall === null ? null : tenths(wall), attempt_minutes: summed.minutes, attempts: summed.attempts + unread, reported: summed.reported,
-    ...Object.fromEntries(USAGE_KEYS.map((key) => [key, summed[key]])) };
+  return { ...summed, minutes: wall === null ? null : tenths(wall), attempt_minutes: summed.minutes, attempts: summed.attempts + unread,
+    ...(unread && summed.verifier_token_attempts ? { partial_fields: USAGE_KEYS.filter(key => summed[key] !== null) } : {}) };
 }
 
 // Usage of several runs together: how many runs, their minutes, and the sums
@@ -1699,7 +1746,8 @@ export function usageOfRuns(runsDirectory, runs) {
   const full = runs.filter((run) => (run.scope ?? 'full') === 'full').length;
   return { runs: runs.length, full_runs: full, partial_runs: runs.length - full, minutes: sumOf(usages.map((usage) => usage.minutes), tenths), attempts: sumOf(usages.map((usage) => usage.attempts)) ?? 0,
     reported: sumOf(usages.map((usage) => usage.reported)) ?? 0,
-    ...Object.fromEntries(USAGE_KEYS.map((key) => [key, sumOf(usages.map((usage) => usage[key]), key === 'cost_usd' ? money : undefined)])) };
+    ...Object.fromEntries(USAGE_KEYS.map((key) => [key, sumOf(usages.map((usage) => usage[key]), key === 'cost_usd' ? money : undefined)])),
+    ...tokenSources(usages.filter(usage => usage.attempts !== 0)) };
 }
 
 // Minutes and money for a message: "1.5", "$0.15".
@@ -2162,7 +2210,7 @@ function manualReplyFiles(target, verifiers) {
 
 // What a Harbor call left: every attempt with its results, read from the
 // trial folders, and the package's combined results, written beside them.
-export function readCase(call, item, checks, result) {
+export function readCase(call, item, checks, result, { modelUsage = false } = {}) {
   const { target, logs, attempts } = call;
   const pendingManual = manualEntries(item).filter((line) => item.journey_case || line?.reply);
   const needsReplies = pendingManual.some((line) => line?.reply);
@@ -2338,10 +2386,7 @@ export function readCase(call, item, checks, result) {
         }
       }
     }
-    // What the adapter reported it used, when it reported anything.
-    const reported = trialUsage(outcome);
-    const usage = Object.fromEntries(['n_input_tokens', 'n_cache_tokens', 'n_output_tokens', 'cost_usd']
-      .filter((key) => reported?.[key] !== null && reported?.[key] !== undefined).map((key) => [key, reported[key]]));
+    const usage = trialUsage(outcome, target, trial.directory, modelUsage && !call.proof && completed && !layout.steps.length);
     const graded = Object.fromEntries(checks.map((check) => {
       const value = results.find((found) => found?.id === check.id)?.result;
       return [check.id, RESULTS.includes(value) ? value : 'unknown'];
@@ -2357,7 +2402,7 @@ export function readCase(call, item, checks, result) {
     return { ...entry, results: completed ? graded : unknown(), ...(!completed && results.length ? { graded } : {}),
       ...(Object.keys(blocked).length ? { blocked } : {}),
       reward, ...(rewards ? { rewards } : {}), started_at: outcome.started_at ?? null, finished_at: outcome.finished_at ?? null,
-      ...(Object.keys(usage).length ? { usage } : {}) };
+      ...(usage ? { usage } : {}) };
   });
   for (const entry of entries) {
     if (!call.connectedBrowser && recording && !entry.trial) {
@@ -3737,7 +3782,6 @@ export function startRun(repo, name, options = {}) {
   const resuming = options.resume !== undefined;
   const preview = options.planUpload === true;
   const planned = !resuming && options.mode !== 'verify' && (preview || options.approvedPlan !== undefined);
-  if (options.modelConfig !== undefined && !planned) options = interactiveModelOptions(options);
   if (resuming) {
     if (options.env && options.env !== 'instabox' || options.mode || options.retryAfter || options.unavailable || options.browserOrigin || options.planUpload) {
       throw cloudBlocked('checkpoint_invalid');
@@ -3746,13 +3790,14 @@ export function startRun(repo, name, options = {}) {
   }
   // Programmatic callers must not accidentally run locally when the change
   // selected Cloud. Reading the saved choice never grants an upload.
-  if (options.env === undefined && options.defer === undefined && options.unavailable === undefined) {
+  if (options.env === undefined && options.defer === undefined && options.unavailable === undefined && options.modelConfig === undefined) {
     const env = changeEnvironment(repo, name) ?? (planned ? 'instabox' : undefined);
     if (env === 'instabox' && options.authorizeUpload !== true && !preview) throw cloudBlocked('upload_not_authorized');
     if (env) options = { ...options, env };
   }
-  if (options.mode === 'verify') return verifyRuntime(repo, name, options);
   if (planned) validateRunUpload(options);
+  if (options.modelConfig !== undefined) options = interactiveModelOptions(options);
+  if (options.mode === 'verify') return verifyRuntime(repo, name, options);
   const held = [];
   const session = {};
   let lock, cloudLock;
@@ -4819,7 +4864,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
       models: callsModel(ready), cost_approval_required: needsApproval(ready), model: modelAccess?.mapping?.name ?? model ?? null,
       ...(modelAccess ? { model_access: { provider: modelAccess.provider, source: modelAccess.source,
         api_root: modelAccess.baseUrl ?? 'provider default' } } : {}) }, inventory);
-    if (preview) return previewRunUpload(upload, tools.cloud_access);
+    if (preview) return previewRunUpload(upload, tools.cloud_access, modelAccess);
     if (upload.digest !== options.approvedPlan) throw cloudBlocked('upload_plan_changed');
     costGate(ready);
     if (modelAccess) requireModelSource(repo, modelAccess);
@@ -4830,7 +4875,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     const prior = session.source;
     resume = planResume(runs, prior, binding, inputs, perCase, Boolean(modelAccess), (id, n) => {
       const folder = localPath(runs, `${prior.run_id}/${id}`);
-      const entries = readAttempts(localPath(folder, 'attempts.json')) ?? trialAttempts(folder, prior.check_steps?.[id]);
+      const entries = readAttempts(localPath(folder, 'attempts.json')) ?? trialAttempts(folder, prior.check_steps?.[id], prior.model_usage);
       return Boolean(entries[n - 1]?.trial);
     });
     const summary = resume.summary;
@@ -4898,6 +4943,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // run.json goes, it still counts.
   if (parallel) parallel.live_cases = order.filter(liveCase).map((item) => item.id);
   const checkpoint = checkpointed ? initializeCheckpoint(runs, runId, savedOptions, binding, inputs, perCase, resume) : null;
+  const modelUsage = executes && Boolean(modelAccess || model);
   const linkage = resume ? { resumed_from: session.source.run_id, recovery: resume.summary }
     : reviewed ? { approved_plan: options.approvedPlan } : {};
   appendRunIndex(runs, { event: 'start', ...(checkpoint ? { checkpoint } : {}), ...linkage, ...(cloud ? { backend } : {}), ...(parallel ? { parallel } : {}), run_id: runId, started_at: started.toISOString(), side, scope, ...(selection ? { selection } : {}), role,
@@ -4907,6 +4953,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     ...(buildDigest ? { build_digest: buildDigest } : {}), agent: executes ? agent ?? null : null,
     model: executes ? model ?? null : null, attempts: executes ? Object.fromEntries(order.map((item) => [item.id, perCase[item.id]])) : {}, run_plan: plan,
     ...(executes && Object.keys(ownAgents).length ? { agents_by_case: ownAgents } : {}),
+    ...(modelUsage ? { model_usage: true } : {}),
     gating: Object.fromEntries(order.map((item) => [item.id, item.checks.filter((check) => check.role === 'gating').map((check) => check.id)])),
     // Where each package with steps records its checks, so the attempts of
     // a run that never finishes are read by the steps it ran.
@@ -4959,7 +5006,7 @@ function recordRun(repo, name, options, session, held, joined = null) {
     calls.push(...begun);
     const ended = runCalls(begun, jobs.value, 'run', session.key);
     for (const [index, item] of wave.entries()) {
-      const outcome = readCase(begun[index], { ...item, withheld: side === 'base' ? [] : withheldBy.get(item.id) ?? [] }, item.checks, ended[index]);
+      const outcome = readCase(begun[index], { ...item, withheld: side === 'base' ? [] : withheldBy.get(item.id) ?? [] }, item.checks, ended[index], { modelUsage });
       outcomes.push(outcome);
       projects[item.id] = trialProjects(path.join(directory, item.id));
       const gate = outcome.summary.gating;
@@ -5034,9 +5081,13 @@ function recordRun(repo, name, options, session, held, joined = null) {
   // built, were always part of a run's minutes.
   const finished = new Date();
   const attemptUsage = usageOf(outcomes.flatMap(outcome => unaccountedAttempts(outcome.attempts, checkpoint?.cases[outcome.id])));
+  const { minutes: attemptMinutes, ...figures } = attemptUsage;
   const usage = { minutes: tenths((minutesBetween(started.toISOString(), finished.toISOString()) ?? 0) + (identity ? identity.seconds / 60 : 0)),
-    ...(identity ? { identity_seconds: identity.seconds } : {}), attempt_minutes: attemptUsage.minutes,
-    attempts: attemptUsage.attempts, reported: attemptUsage.reported, ...Object.fromEntries(USAGE_KEYS.map((key) => [key, attemptUsage[key]])) };
+    ...(identity ? { identity_seconds: identity.seconds } : {}), attempt_minutes: attemptMinutes, ...figures };
+  if (usage.verifier_token_attempts) {
+    warnings.push('Token counts include application-reported verifier observations. Only adapter-reported cost is counted.'
+      + (usage.partial_fields ? ' Partial sums: ' + usage.partial_fields.join(', ') + '.' : ''));
+  }
   // With a model, an adapter that reports nothing leaves the cost unknown.
   const silent = executes && (model || modelAccess) ? outcomes.filter((outcome) => outcome.usage.reported === 0
     && outcome.attempts.some((entry) => entry.status === 'completed')).map((outcome) => outcome.id) : [];
@@ -5394,7 +5445,7 @@ export function showRun(repo, name, { run } = {}) {
   let compare = null;
   try { compare = readJSON(path.join(folder, 'compare.json')); } catch { /* a base record or no comparison */ }
   const attempts = Object.fromEntries((record.cases ?? []).map((item) => [item.id, readAttempts(path.join(folder, item.id, 'attempts.json'))
-    ?? (isInterrupted(record) ? trialAttempts(path.join(folder, item.id), record.check_steps?.[item.id] ?? packageLayout(path.dirname(runsDirectory), item.id)) : null)]));
+    ?? (isInterrupted(record) ? trialAttempts(path.join(folder, item.id), record.check_steps?.[item.id] ?? packageLayout(path.dirname(runsDirectory), item.id), record.model_usage) : null)]));
   const index = readRunIndex(runsDirectory).runs.get(run) ?? { start: null, finish: null };
   return { change: name, run: record, compare, attempts, index, folder_exists: existsSync(folder), usage: runUsage(runsDirectory, record) };
 }

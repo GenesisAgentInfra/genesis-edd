@@ -194,9 +194,12 @@ Project model credentials
       Inspect reads provider hints only. Use the local hidden prompt or a private pipe.
       For one approved Cloud run, run start --env cloud --authorize-upload with
       --model-source prompt opens a masked desktop dialog (no saved key).
-      --model-config prompt asks locally for a custom OpenAI-compatible HTTPS
-      API root, model ID and masked key. Supply --model-env with base, key
-      and model variable names. Confirm the destination before upload.
+      --model-config prompt --plan-upload asks locally for the public
+      OpenAI-compatible HTTPS API root and model ID. Supply --model-env
+      with base, key and model variable names. After approval, replace both
+      model options with the preview's model_args and use --approved-plan
+      with --authorize-upload. Only the masked key dialog opens then.
+      A directly authorized run without plan flags opens all three dialogs.
       --ttl run checks an existing provider environment variable without saving.
       Saved keys default to this project. --shared selects a separate entry in
       this OS user's keychain across projects. Select shared-keychain explicitly

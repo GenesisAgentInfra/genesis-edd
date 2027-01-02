@@ -49,10 +49,11 @@ which provider and route it uses and how long to retain the key locally.
 Use the host's choice control and wait. Recommend **this run only** via
 `--model-source prompt` or offer existing access or deferral. For an
 OpenAI-compatible endpoint offer [local configuration](../run-eval/references/runs.md#compatible-model-endpoints)
-of the URL, model and masked key via `--model-config prompt`. Review the
-application's environment variable names and avoid hardcoding a provider.
-Offer saved
-keys only for official routes on macOS or Linux (1 hour, 24 hours, until removed). Reuse a clear
+of the public URL and model via `--model-config prompt --plan-upload`.
+Run-eval uses the preview's `model_args` for the approved run, when the user
+enters the masked key. Review the application's environment variable names
+and avoid hardcoding a provider. Offer saved keys only for official routes on
+macOS or Linux (1 hour, 24 hours, until removed). Reuse a clear
 answer for this project. The same advisory in the initial design brief is a
 reminder, so ask only once. Explain that only an approved cloud attempt receives
 temporary model access. Saving a key does not choose the backend or approve billing.

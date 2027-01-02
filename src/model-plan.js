@@ -12,7 +12,7 @@ export function inspectModel(repo) {
     ...(providers.length ? { must_decide: { by: 'user', decision: 'model_access',
       question: 'Does the evaluated path need a model key? Choose the protocol, API root, model and local retention before authoring.',
       retention: process.platform === 'win32' ? ['run'] : ['run', '1h', '24h', 'forever'], alternatives: ['already_configured', 'not_required', 'defer'],
-      cloud_retention: 'one attempt in VM memory', input: 'Use --model-config prompt with a reviewed --model-env mapping to enter a custom OpenAI-compatible API root, model and masked key locally. Use --model-source prompt for the key alone. Never paste a key in chat.' } } : {}) };
+      cloud_retention: 'one attempt in VM memory', input: 'Use --model-config prompt --plan-upload with a reviewed --model-env mapping to enter the OpenAI-compatible API root and model locally. Use the preview’s model_args for the approved run. Only then enter the masked key. Never paste a key in chat.' } } : {}) };
 }
 
 // The API root is a run argument, never inferred from the application, its
@@ -90,19 +90,21 @@ export function requireModelSource(repo, { provider, source }) {
 // admission, result binding and recovery all see the same immutable plan.
 // The separate final key dialog still runs only after admission and staging.
 export function interactiveModelOptions(options) {
-  if (options.modelConfig !== 'prompt' || options.env !== 'instabox' || options.authorizeUpload !== true ||
+  const preview = options.planUpload === true;
+  if (options.modelConfig !== 'prompt' || options.env !== 'instabox' || options.approvedPlan !== undefined ||
+      (preview ? options.authorizeUpload : options.authorizeUpload !== true) || options.modelEnv === undefined ||
       options.resume !== undefined || options.mode !== undefined || options.browserOrigin !== undefined || options.unavailable !== undefined ||
       options.modelBaseUrl !== undefined || options.modelName !== undefined ||
       ![undefined, 'openai'].includes(options.modelProvider) || ![undefined, 'prompt'].includes(options.modelSource)) {
-    throw new Error('--model-config prompt requires an explicitly approved OpenAI-compatible Cloud run without preset URL, name or other key source.');
+    throw new Error('--model-config prompt requires --model-env and either --plan-upload or a directly approved OpenAI-compatible Cloud run without preset URL, name or other key source.');
   }
-  if (![options.approvedBy, options.ref].every(value => typeof value === 'string' && value.trim())) {
+  if (!preview && ![options.approvedBy, options.ref].every(value => typeof value === 'string' && value.trim())) {
     throw new Error('Approve the run and possible provider charges with --approved-by and --ref before opening local configuration.');
   }
   mapping(options.modelEnv, 'validation');
-  const modelBaseUrl = upstream(promptModelRoot());
+  const modelBaseUrl = upstream(promptModelRoot(preview));
   if (/\/(?:chat\/completions|responses)$/i.test(modelBaseUrl)) throw new Error('Enter the API root without the operation path. No run started.');
-  const modelName = promptModelName();
+  const modelName = promptModelName(preview);
   if (/^(?:sk-|Bearer|https?:)/i.test(modelName)) throw new Error('Enter a model identifier only. No run started.');
   mapping(options.modelEnv, modelName);
   const { modelConfig, ...rest } = options;

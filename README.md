@@ -66,8 +66,10 @@ Preparing a launch does not upload anything or save a model key.
 
 For an OpenAI-compatible endpoint, use [local model configuration](skills/run-eval/references/runs.md#compatible-model-endpoints).
 The agent supplies the application's variable names with `--model-env` and
-uses `--model-config prompt`. You enter the trusted HTTPS API root and model
-ID, check both in the final dialog and enter the provider's key there.
+uses `--model-config prompt --plan-upload`. Enter the trusted HTTPS API root
+and model ID to preview the run. After approval the agent reuses the
+preview's `model_args` with the exact digest. Check the destination again
+in the masked dialog and enter the provider's key there.
 
 Approve the scope (cases, attempts, and loop limits) and possible charges,
 not a guessed price. Optional `--max-cost` is a loop stop based on reported
