@@ -61,6 +61,21 @@ multiple recipients in one request. For each line, try both directions:
   obligations on their own lines. A diagnostic covers no line; never demote
   a required check to clear a failure.
 
+When reviewing a handoff, try a correct recommendation followed by a
+decision to defer. Compare the reported recommendation with the original
+proposal and the decision with the user's reply. A deferred decision can
+leave the recommendation intact. Read attempts from the complete operation
+trace, including rejected requests, and effects from the service's records.
+Keep these facts separate even when the application uses a single field.
+
+When the user sees advice, test a correct numeric field paired with incorrect
+prose, then reverse the mismatch. For example, a service might require a count
+below 10. Would a field containing 9 let “retry at 10” pass? If the contract
+defines an exact rendering, check the whole visible output against that
+contract. Otherwise route the meaning of independent prose to a judge or
+human review. Distinguish omitted optional advice from missing evidence
+and from an explicit unsafe instruction.
+
 These are review questions, not extra candidate actions. Give the concrete
 counterexample in the verdict if a gap remains. For a [control audit](commands.md#control-audit),
 use the verifier's actual results on isolated copies, not predicted grades.

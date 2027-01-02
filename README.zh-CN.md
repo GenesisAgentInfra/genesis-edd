@@ -151,7 +151,7 @@ Genesis EDD 也可以[从一个已经有改动的分支开始](guide/how-it-work
 
 编写评测用的是你的编码 agent。如果被测应用本身需要调用模型，write-eval 会先问你用哪家模型、密钥要在本机保留多久。你可以选仅本次、1 小时、24 小时或保留到手动删除。选择保存时使用系统钥匙串。到期立即停用，下次查询或使用时尝试删除。授权[云端模型调用](skills/run-eval/references/runs.md#model-access)后，临时云机在本次运行期间使用密钥。请在本机终端输入，勿把密钥发进聊天。
 
-**自定义模型配置。** 使用兼容 OpenAI 的服务时，编码助手根据应用的变量名设置 `--model-env`，用 `--model-config prompt` 启动你批准的运行。你在本机依次填写公网 HTTPS API 根地址和模型 ID，最后核对两项内容并在遮罩框输入该服务商签发的密钥。根地址包含服务商要求的路径，不含 `/chat/completions`。地址和模型会记入运行配置，密钥仅用于当次运行。取消任一步都会在上传前停止。[查看完整示例](skills/run-eval/references/runs.md#compatible-model-endpoints)。
+**自定义模型配置。** 使用兼容 OpenAI 的服务时，编码助手根据应用的变量名设置 `--model-env`，用 `--model-config prompt --plan-upload` 生成预览。你在本机填写公网 HTTPS API 根地址和模型 ID。根地址包含服务商要求的路径，不含 `/chat/completions`。预览取消或超时后可重新打开。你批准后，助手复用预览返回的 `model_args` 和完整摘要。核对地址和模型后，在掩码框输入服务商签发的密钥。地址和模型会记入运行配置，密钥仅用于当次运行。取消任一步都会在上传前停止。[查看完整示例](skills/run-eval/references/runs.md#compatible-model-endpoints)。
 
 ## 由你决定的事
 

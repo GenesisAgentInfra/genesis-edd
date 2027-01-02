@@ -3,6 +3,21 @@
 What changed in each version, and what to do when you update. To update the
 plugin or a checkout, see [Update](guide/setup.md#update).
 
+## 0.30.0
+
+- Use `--model-config prompt --plan-upload` with the application's
+  `--model-env` mapping to preview a Cloud run with an OpenAI-compatible
+  endpoint. Enter the public API root and model ID locally. After approval,
+  reuse the preview's `model_args` and plan digest. The masked key prompt
+  opens only after the checks pass. A cancelled preview can be reopened.
+- When Harbor supplies no token counts for a completed single-step model
+  attempt, EDD can read them from the verifier's `observed.usage`.
+  Reports identify this source and flag partial totals. Only explicit
+  adapter charges count toward cost. Unknown charges remain unknown.
+- Evaluation design and review now distinguish recommendations, decisions,
+  attempted actions and effects. The review guidance covers contradictions
+  between structured fields and the advice a user sees.
+
 ## 0.29.0
 
 - Preview a sealed Cloud baseline, head run or trial with
